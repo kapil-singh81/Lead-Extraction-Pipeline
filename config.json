@@ -93,19 +93,18 @@
     "scroll_delay_min_ms": 1200,
     "scroll_delay_max_ms": 2800,
     "navigation_timeout_ms": 30000,
-    "detail_pane_timeout_ms": 2500,
+    "detail_pane_timeout_ms": 4000,
     "search_url_template": "https://www.google.com/maps/search/{query}?hl=en",
     "default_phone_prefix": "+1",
     "query_cooldown_min_ms": 2500,
     "query_cooldown_max_ms": 5000,
     "lead_origin": "c1_google_maps",
     "geo_grid": {
-      "enabled": false,
-      "center_lat": 32.7767,
-      "center_lon": -96.7970,
-      "grid_size": 2,
+      "enabled": "auto",
+      "grid_size": 3,
       "step_deg": 0.04,
-      "geo_zoom": 13
+      "geo_zoom": 14,
+      "escalate_threshold": 90
     },
     "selectors": {
       "consent_accept_buttons": [

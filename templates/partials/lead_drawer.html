@@ -17,6 +17,12 @@
       <span class="tag-badge rating">★ {{ "%.1f"|format(lead.rating) }} ({{ lead.review_count | default(0) }}
         reviews)</span>
       {% endif %}
+      {% if lead.maps_url %}
+      <a href="{{ lead.maps_url | external_url }}" target="_blank" rel="noopener noreferrer" class="tag-badge"
+        style="text-decoration: none; color: var(--text-secondary);">
+        🗺️ Google Maps ↗
+      </a>
+      {% endif %}
       <span class="priority-badge-sm">Priority {{ lead.priority_score | default(0.0) }}</span>
     </div>
   </div>

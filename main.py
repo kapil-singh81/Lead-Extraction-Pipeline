@@ -40,10 +40,29 @@ def parse_arguments() -> argparse.Namespace:
         help="Target Google Maps search query (e.g. 'commercial roofer Dallas TX')"
     )
     parser.add_argument(
+        "--location",
+        type=str,
+        default=None,
+        help="Optional target city/region combined with --query (e.g. 'Delhi India')"
+    )
+    parser.add_argument(
         "--country",
         type=str,
         default=None,
-        help="Target country code (e.g. 'US') for phone formatting and location parsing"
+        help="Target country code (e.g. 'US', 'IN') for phone formatting and location parsing"
+    )
+    parser.add_argument(
+        "--grid",
+        type=str,
+        choices=["auto", "on", "off"],
+        default=None,
+        help="Geo-grid mode: auto (escalate if saturated), on (force grid), off (single pass)"
+    )
+    parser.add_argument(
+        "--max-results",
+        type=int,
+        default=None,
+        help="Maximum leads to extract per query across all geo-grid tiles"
     )
     parser.add_argument(
         "--skip-scrape",
@@ -92,10 +111,33 @@ async def run_pipeline(
     db_path = config["app"]["db_path"]
     database.init_db(db_path)
 
+    location_arg = getattr(args, "location", None)
     if query:
         query_clean = query.strip()
-        config["scraper_c1"]["target_queries"] = [query_clean]
-        logging.info(f"[RUNTIME OVERRIDE] Target query set to: '{query_clean}'")
+        if location_arg and location_arg.strip():
+            loc_clean = location_arg.strip()
+            combined_query = f"{query_clean} in {loc_clean}"
+            config["scraper_c1"]["target_queries"] = [combined_query]
+            config["scraper_c1"]["target_niche"] = query_clean
+            config["scraper_c1"]["target_city"] = loc_clean
+            logging.info(f"[RUNTIME OVERRIDE] Target query: '{combined_query}' (niche='{query_clean}', city='{loc_clean}')")
+        else:
+            config["scraper_c1"]["target_queries"] = [query_clean]
+            logging.info(f"[RUNTIME OVERRIDE] Target query set to: '{query_clean}'")
+    elif location_arg and location_arg.strip():
+        loc_clean = location_arg.strip()
+        config["scraper_c1"]["target_city"] = loc_clean
+        logging.info(f"[RUNTIME OVERRIDE] Target city set to: '{loc_clean}'")
+
+    grid_arg = getattr(args, "grid", None)
+    if grid_arg:
+        config["scraper_c1"].setdefault("geo_grid", {})["enabled"] = grid_arg
+        logging.info(f"[RUNTIME OVERRIDE] Geo-grid mode set to: '{grid_arg}'")
+
+    max_results_arg = getattr(args, "max_results", None)
+    if max_results_arg is not None and max_results_arg > 0:
+        config["scraper_c1"]["max_results_per_query"] = int(max_results_arg)
+        logging.info(f"[RUNTIME OVERRIDE] Max results per query set to: {int(max_results_arg)}")
 
     if country:
         country_clean = country.strip().upper()

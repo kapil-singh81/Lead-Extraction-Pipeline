@@ -1389,7 +1389,11 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
     try:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT id, clean_phone, business_name, city, review_count, maps_url FROM leads
+            SELECT id, clean_phone, business_name, city, review_count, maps_url,
+                   instagram_url, facebook_url, whatsapp_url, form_url,
+                   dm_email, generic_email, dm_name, dm_title, dm_linkedin,
+                   twitter_url, youtube_url, linkedin_url
+            FROM leads
             WHERE (website_url IS NULL OR TRIM(website_url) = '' OR LOWER(TRIM(website_url)) IN ('none', 'n/a', 'null', 'undefined', 'unknown'))
               AND status = 'new'
         """)

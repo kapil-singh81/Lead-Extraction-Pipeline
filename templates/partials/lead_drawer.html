@@ -25,6 +25,7 @@
       {% endif %}
       <span class="priority-badge-sm">Priority {{ lead.priority_score | default(0.0) }}</span>
     </div>
+    {% include "partials/_v3_badges.html" %}
   </div>
   <div style="display: flex; align-items: center; gap: 8px;">
     <button type="button" class="btn-edit-trigger icon-only" id="btn-drawer-edit-trigger-{{ lead.id }}"
@@ -42,7 +43,7 @@
   {% include "partials/_lead_edit_form.html" %}
 
   <!-- Main Drawer Inspection View Body (Hidden when Edit Form is open) -->
-  <div id="drawer-view-content-{{ lead.id }}" class="drawer-view-body">
+  <div id="drawer-view-content-{{ lead.id }}" data-open-lead-id="{{ lead.id }}" class="drawer-view-body">
 
     <!-- Review Snippet (if available) -->
     {% if lead.review_snippet and lead.review_snippet != 'None' %}
@@ -69,6 +70,36 @@
       </a>
       {% endif %}
     </div>
+
+    <!-- v3 Visual Evidence, Triage, Receipts & Ad Proof -->
+    {% set is_drawer_view = true %}
+    {% include "partials/_v3_evidence.html" %}
+
+    {% if lead.review_highlights %}
+    <!-- v3 Step 7: Review Context Mining Signals -->
+    <div class="review-signals-panel">
+      <div class="section-label">
+        <span>💬</span> Review Signals
+      </div>
+      {% if lead.review_highlights.praised_labels or lead.review_highlights.pain_labels %}
+      <div class="review-themes-row">
+        {% for theme in lead.review_highlights.praised_labels %}
+        <span class="review-theme-pill theme-praised">+ {{ theme }}</span>
+        {% endfor %}
+        {% for theme in lead.review_highlights.pain_labels %}
+        <span class="review-theme-pill theme-pain">! {{ theme }}</span>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if lead.review_highlights.snippets %}
+      <ul class="review-highlights-list">
+        {% for snip in lead.review_highlights.snippets %}
+        <li>"{{ snip }}"</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endif %}
 
     <!-- Detected Conversion Flaws & Pitch Angles -->
     <div class="audit-flaws-section">
@@ -183,6 +214,15 @@
         </a>
         {% endif %}
 
+        <button type="button" class="btn-action btn-send-email-trigger"
+          hx-get="/leads/{{ lead.id }}/email-modal"
+          hx-target="#email-modal-body"
+          hx-swap="innerHTML"
+          onclick="openEmailModal()"
+          title="Review, customize, attach files &amp; send email via SMTP">
+          ✉️ Send Email
+        </button>
+
         <button class="btn-action btn-channel btn-wb-sent"
           hx-post="/api/leads/{{ lead.id }}/action"
           hx-vals='{"action": "contacted", "channel": "whatsapp", "source": "drawer", "stay": "drawer"}'
@@ -233,95 +273,9 @@
       </div>
     </div>
 
-    <!-- Organized Outreach Channel & Status Manager for Contacted Individual Lead Page -->
-    <div class="channel-status-manager" id="drawer-channel-status-manager-{{ lead.id }}" style="margin-top: 20px;">
-      <div class="manager-header">
-        <div class="section-label" style="margin-bottom: 0;">
-          <span>⚙️</span> Outreach Channel & Status Management
-        </div>
-        <span class="status-badge {{ lead.status }}">Status: {{ lead.status | replace('_', ' ') }}</span>
-      </div>
-
-      <form hx-post="/api/leads/{{ lead.id }}/action" hx-target="#lead-drawer-content" hx-swap="innerHTML"
-        hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}"
-        class="status-manager-form">
-        <input type="hidden" name="source" value="drawer">
-        <input type="hidden" name="stay" value="drawer">
-
-        <div class="manager-controls-grid">
-          <div class="ctrl-group">
-            <label class="ctrl-label">Outreach Channel Used</label>
-            {% set current_channel = (lead.last_channel | default('whatsapp') | lower) %}
-            {% if history and history | length > 0 %}
-            {% set current_channel = (history[0].channel | lower) %}
-            {% set current_outcome = (history[0].outcome | default('sent') | lower) %}
-            {% else %}
-            {% if lead.dm_email or lead.email or lead.generic_email %}
-            {% set current_channel = 'email' %}
-            {% elif lead.whatsapp_url %}
-            {% set current_channel = 'whatsapp' %}
-            {% elif lead.phone or lead.clean_phone %}
-            {% set current_channel = 'phone' %}
-            {% elif lead.facebook_url %}
-            {% set current_channel = 'facebook' %}
-            {% elif lead.has_contact_form or lead.form_url %}
-            {% set current_channel = 'form' %}
-            {% else %}
-            {% set current_channel = 'whatsapp' %}
-            {% endif %}
-            {% set current_outcome = 'sent' %}
-            {% endif %}
-            <select id="sel-channel-drawer-{{ lead.id }}" name="channel" class="ctrl-select">
-              <option value="whatsapp" {% if current_channel=='whatsapp' %}selected{% endif %}>💬 WhatsApp</option>
-              <option value="phone" {% if current_channel=='phone' %}selected{% endif %}>📞 Phone Call</option>
-              <option value="email" {% if current_channel=='email' %}selected{% endif %}>✉️ Cold Email</option>
-              <option value="form" {% if current_channel=='form' %}selected{% endif %}>📝 Website Contact Form</option>
-              <option value="facebook" {% if current_channel=='facebook' %}selected{% endif %}>📘 Facebook</option>
-              <option value="sms" {% if current_channel=='sms' %}selected{% endif %}>📱 SMS / Text</option>
-              <option value="linkedin" {% if current_channel=='linkedin' %}selected{% endif %}>💼 LinkedIn</option>
-            </select>
-          </div>
-
-          <div class="ctrl-group">
-            <label class="ctrl-label">Set Pipeline Status</label>
-            {% set current_action = ('defer' if lead.status == 'deferred' else (lead.status if lead.status in
-            ['contacted', 'outreach_ready', 'missing_info', 'disqualified'] else 'contacted')) %}
-            <select id="sel-status-drawer-{{ lead.id }}" name="action" class="ctrl-select">
-              <option value="contacted" {% if current_action=='contacted' %}selected{% endif %}>✓ Mark Contacted</option>
-              <option value="outreach_ready" {% if current_action=='outreach_ready' %}selected{% endif %}>🎯 Keep Outreach Ready</option>
-              <option value="missing_info" {% if current_action=='missing_info' %}selected{% endif %}>🔍 Move to Needs Research</option>
-              <option value="defer" {% if current_action=='defer' %}selected{% endif %}>⏳ Defer 24 Hours</option>
-              <option value="disqualified" {% if current_action=='disqualified' %}selected{% endif %}>❌ Disqualify Lead</option>
-            </select>
-          </div>
-
-          <div class="ctrl-group">
-            <label class="ctrl-label">Outcome / Response</label>
-            {% set current_outcome = (lead.last_outcome | default('sent') | lower) %}
-            <select id="sel-outcome-drawer-{{ lead.id }}" name="outcome" class="ctrl-select">
-              <option value="sent" {% if current_outcome=='sent' %}selected{% endif %}>Sent / Initiated</option>
-              <option value="replied" {% if current_outcome=='replied' %}selected{% endif %}>Replied / Interested</option>
-              <option value="call_scheduled" {% if current_outcome=='call_scheduled' %}selected{% endif %}>Meeting / Call Scheduled</option>
-              <option value="left_voicemail" {% if current_outcome=='left_voicemail' %}selected{% endif %}>Left Voicemail</option>
-              <option value="no_answer" {% if current_outcome=='no_answer' %}selected{% endif %}>No Answer</option>
-              <option value="not_interested" {% if current_outcome=='not_interested' %}selected{% endif %}>Not Interested</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="ctrl-group" style="margin-top: 10px;">
-          <label class="ctrl-label">Outreach Notes / Custom Response</label>
-          <textarea id="txt-notes-drawer-{{ lead.id }}" name="notes" class="ctrl-textarea" rows="2"
-            placeholder="Log notes, prospect response, or specific pitch details...">{% if lead.manual_notes and lead.manual_notes != 'None' %}{{ lead.manual_notes }}{% endif %}</textarea>
-        </div>
-
-        <div class="manager-btn-row">
-          <button type="submit" class="btn-mgr-save" title="Save status & channel updates to SQLite">
-            <span>💾</span> Save Status & Log Touch
-          </button>
-        </div>
-      </form>
-    </div>
+    <!-- Unified Deal Lifecycle, Follow-Up & Multi-Channel Outreach Tracker -->
+    {% set is_drawer = true %}
+    {% include "partials/_deal_stage_manager.html" %}
 
   </div> <!-- End drawer-view-content-{{ lead.id }} -->
 

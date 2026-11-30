@@ -42,7 +42,7 @@
           <span class="mini-chip phone">📞 {{ q_lead.line_type | default('Phone') }}</span>
         {% endif %}
         {% if q_lead.whatsapp_url %}
-          <span class="mini-chip web" style="background: #dcfce7; color: #15803d; font-weight: 600;">💬 WA</span>
+          <span class="mini-chip wa">💬 WA</span>
         {% endif %}
         {% if q_lead.dm_email or q_lead.generic_email %}
           <span class="mini-chip email">✉️ Email</span>
@@ -51,10 +51,10 @@
           <span class="mini-chip web">📝 Form</span>
         {% endif %}
         {% if q_lead.facebook_url %}
-          <span class="mini-chip web" style="background: #eff6ff; color: #1e40af;">📘 FB</span>
+          <span class="mini-chip fb">📘 FB</span>
         {% endif %}
         {% if q_lead.instagram_url %}
-          <span class="mini-chip web" style="background: #fdf2f8; color: #be185d;">📸 IG</span>
+          <span class="mini-chip ig">📸 IG</span>
         {% endif %}
         {% if q_lead.audit and q_lead.audit.flaw_labels and q_lead.audit.flaw_labels | length > 0 %}
           <span class="mini-chip flaw">🚩 {{ q_lead.audit.flaw_labels[0][:20] }}{% if q_lead.audit.flaw_labels[0]|length > 20 %}...{% endif %}</span>

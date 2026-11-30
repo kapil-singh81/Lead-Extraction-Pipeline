@@ -85,7 +85,7 @@
           <input type="text" name="channel_url" placeholder="https://... URL" required
             style="flex: 1; min-width: 140px; padding: 4px 6px; font-size: 11px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-primary);">
           <button type="submit" class="btn-action"
-            style="padding: 4px 8px; font-size: 11px; background: #2563eb; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Add</button>
+            style="padding: 4px 8px; font-size: 11px; background: var(--btn-primary-bg); color: var(--btn-primary-fg); border: none; border-radius: 4px; cursor: pointer;">Add</button>
           <button type="button"
             onclick="{% if is_drawer %}toggleDrawerAddChannelPrompt('{{ lead.id }}'){% else %}toggleAddChannelPrompt('{{ lead.id }}'){% endif %}"
             style="padding: 4px 6px; font-size: 11px; background: transparent; border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-muted); cursor: pointer;">✕</button>
@@ -96,8 +96,8 @@
         style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px;">
         {% if lead.whatsapp_url %}
         <span class="wa-channel-pill-group" style="display: inline-flex; align-items: center; gap: 4px;">
-          <a href="{{ lead.whatsapp_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-            style="text-decoration: none; font-size: 11px; background: #dcfce7; color: #15803d; font-weight: 600;">💬
+          <a href="{{ lead.whatsapp_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip wa"
+            style="text-decoration: none; font-size: 11px;">💬
             WhatsApp ↗</a>
           <button type="button" class="btn-wa-toggle remove"
             hx-post="/api/leads/{{ lead.id }}/toggle-whatsapp{% if is_drawer %}?source=drawer{% endif %}"
@@ -120,33 +120,33 @@
           style="text-decoration: none; font-size: 11px;">📝 Contact Page ↗</a>
         {% endif %}
         {% if lead.facebook_url %}
-        <a href="{{ lead.facebook_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #eff6ff; color: #1e40af;">📘 Facebook ↗</a>
+        <a href="{{ lead.facebook_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip fb"
+          style="text-decoration: none; font-size: 11px;">📘 Facebook ↗</a>
         {% endif %}
         {% if lead.instagram_url %}
-        <a href="{{ lead.instagram_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #fdf2f8; color: #be185d;">📸 Instagram ↗</a>
+        <a href="{{ lead.instagram_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip ig"
+          style="text-decoration: none; font-size: 11px;">📸 Instagram ↗</a>
         {% endif %}
         {% set yt_url = lead.youtube_url or (lead.audit and lead.audit.youtube_url) %}
         {% if yt_url %}
-        <a href="{{ yt_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #fef2f2; color: #b91c1c;">▶️ YouTube ↗</a>
+        <a href="{{ yt_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip yt"
+          style="text-decoration: none; font-size: 11px;">▶️ YouTube ↗</a>
         {% endif %}
         {% if lead.dm_linkedin %}
-        <a href="{{ lead.dm_linkedin | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #f0fdfa; color: #0f766e;">💼 LinkedIn ↗</a>
+        <a href="{{ lead.dm_linkedin | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip li"
+          style="text-decoration: none; font-size: 11px;">💼 LinkedIn ↗</a>
         {% elif lead.audit and lead.audit.linkedin_url %}
-        <a href="{{ lead.audit.linkedin_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #f0fdfa; color: #0f766e;">💼 LinkedIn ↗</a>
+        <a href="{{ lead.audit.linkedin_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip li"
+          style="text-decoration: none; font-size: 11px;">💼 LinkedIn ↗</a>
         {% endif %}
         {% if lead.audit and lead.audit.twitter_url %}
-        <a href="{{ lead.audit.twitter_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #f8fafc; color: #0f172a;">🐦 X/Twitter ↗</a>
+        <a href="{{ lead.audit.twitter_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip tw"
+          style="text-decoration: none; font-size: 11px;">🐦 X/Twitter ↗</a>
         {% endif %}
         {% if lead.audit and lead.audit.custom_channels %}
         {% for c_name, c_url in lead.audit.custom_channels.items() %}
-        <a href="{{ c_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip web"
-          style="text-decoration: none; font-size: 11px; background: #f1f5f9; color: #334155;">🌐 {{ c_name | title }} ↗</a>
+        <a href="{{ c_url | external_url }}" target="_blank" rel="noopener noreferrer" class="mini-chip reason"
+          style="text-decoration: none; font-size: 11px;">🌐 {{ c_name | title }} ↗</a>
         {% endfor %}
         {% endif %}
         {% if not lead.whatsapp_url and not lead.form_url and not lead.facebook_url and not lead.instagram_url and

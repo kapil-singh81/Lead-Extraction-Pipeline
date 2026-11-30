@@ -1,7 +1,231 @@
+import json
 import re
 from typing import Dict, Any, Tuple, Optional, List
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{2,63}$")
+
+DEFAULT_V3_SCORING: Dict[str, Any] = {
+    "budget": {
+        "ad_spend_points": {
+            "google_ads": 30,
+            "maps_sponsored": 25,
+            "meta_pixel": 20,
+            "bing_ads": 15,
+            "tiktok_pixel": 10,
+            "max_ad_points": 40,
+        },
+        "review_bands": [
+            {"min_reviews": 250, "points": 35},
+            {"min_reviews": 100, "points": 30},
+            {"min_reviews": 30, "points": 20},
+            {"min_reviews": 10, "points": 10},
+        ],
+        "rating_bonus": {
+            "high_min": 4.5,
+            "high_points": 15,
+            "mid_min": 4.0,
+            "mid_points": 10,
+            "poor_max": 3.5,
+            "poor_penalty": -15,
+        },
+        "high_ticket_keywords": [
+            "roofing", "roofer", "dental", "dentist", "orthodont", "hvac",
+            "plumb", "remodel", "contractor", "attorney", "lawyer", "law firm",
+            "legal", "med spa", "clinic", "chiro", "solar", "foundation",
+            "pool", "auto body",
+        ],
+        "high_ticket_points": 10,
+        "toll_free_penalty": -15,
+    },
+    "redesign": {
+        "pillars": {
+            "design_age": {"per_issue": 15, "max_points": 30},
+            "conversion": {"per_issue": 15, "max_points": 30},
+            "ux": {"per_issue": 12, "max_points": 20},
+            "trust": {"per_issue": 10, "max_points": 15},
+            "seo": {"per_issue": 5, "max_points": 10},
+            "performance": {"per_issue": 8, "max_points": 15},
+        },
+        "no_website_score": 85,
+    },
+    "deal_tiers": {
+        "tier_1_rebuild": {"min_budget_score": 50, "min_redesign_score": 45},
+        "tier_2_patch_only": {"min_budget_score": 25, "min_redesign_score": 10},
+    },
+    "maturity_segments": {
+        "established_defense": {"min_reviews": 150, "min_rating": 4.2},
+        "growth_stage": {"min_reviews": 20, "min_rating": 3.8},
+    },
+}
+
+
+def _parse_json_dict(raw_val: Any) -> Dict[str, Any]:
+    """Parses a dict or JSON-encoded object string safely, returning {} on None or invalid input."""
+    if isinstance(raw_val, dict):
+        return raw_val
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        if not s:
+            return {}
+        try:
+            parsed = json.loads(s)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _is_chain_flag(val: Any) -> bool:
+    """Returns True when is_chain indicates a multi-city chain/franchise."""
+    if isinstance(val, bool):
+        return val
+    try:
+        return int(val or 0) == 1
+    except (ValueError, TypeError):
+        return False
+
+
+def compute_budget_score(lead: Dict[str, Any], scoring_cfg: Optional[Dict[str, Any]] = None) -> int:
+    """Computes commercial willingness-to-pay score (0..100) from ad signals, reviews, rating, niche, and phone type."""
+    cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("budget") or DEFAULT_V3_SCORING["budget"]
+    score = 0
+
+    # 1. Active paid ad signals
+    ad_cfg = cfg.get("ad_spend_points") or DEFAULT_V3_SCORING["budget"]["ad_spend_points"]
+    ad_payload = _parse_json_dict(lead.get("ad_signals_json"))
+    platforms = ad_payload.get("platforms")
+    if not isinstance(platforms, list):
+        signals_map = ad_payload.get("signals")
+        platforms = list(signals_map.keys()) if isinstance(signals_map, dict) else []
+
+    ad_pts = 0
+    for plat in set(str(p).strip().lower() for p in platforms if p):
+        ad_pts += int(ad_cfg.get(plat, 0))
+    if int(lead.get("maps_sponsored") or 0) == 1:
+        ad_pts += int(ad_cfg.get("maps_sponsored", 25))
+    max_ad_pts = int(ad_cfg.get("max_ad_points", 40))
+    score += min(max_ad_pts, ad_pts)
+
+    # 2. Review volume bands (ascending, no upper-bound disqualification cap)
+    try:
+        reviews = int(lead.get("review_count") or 0)
+    except (ValueError, TypeError):
+        reviews = 0
+    bands = cfg.get("review_bands") or DEFAULT_V3_SCORING["budget"]["review_bands"]
+    best_band_pts = 0
+    for band in sorted(bands, key=lambda b: int(b.get("min_reviews", 0)), reverse=True):
+        if reviews >= int(band.get("min_reviews", 0)):
+            best_band_pts = int(band.get("points", 0))
+            break
+    score += best_band_pts
+
+    # 3. Rating bonus / penalty (only penalize rated leads with rating > 0)
+    rating_cfg = cfg.get("rating_bonus") or DEFAULT_V3_SCORING["budget"]["rating_bonus"]
+    raw_rating = lead.get("rating")
+    rating_val: Optional[float] = None
+    if raw_rating is not None and raw_rating != "":
+        try:
+            rating_val = float(raw_rating)
+        except (ValueError, TypeError):
+            rating_val = None
+
+    if rating_val is not None and rating_val > 0:
+        if rating_val >= float(rating_cfg.get("high_min", 4.5)):
+            score += int(rating_cfg.get("high_points", 15))
+        elif rating_val >= float(rating_cfg.get("mid_min", 4.0)):
+            score += int(rating_cfg.get("mid_points", 10))
+        elif rating_val < float(rating_cfg.get("poor_max", 3.5)):
+            score += int(rating_cfg.get("poor_penalty", -15))
+
+    # 4. High-ticket local niche bonus
+    niche_corpus = " ".join(
+        str(lead.get(k) or "")
+        for k in ("niche", "category", "search_query", "business_name")
+    ).lower()
+    high_ticket_kws = cfg.get("high_ticket_keywords") or DEFAULT_V3_SCORING["budget"]["high_ticket_keywords"]
+    if any(str(kw).strip().lower() in niche_corpus for kw in high_ticket_kws if str(kw).strip()):
+        score += int(cfg.get("high_ticket_points", 10))
+
+    # 5. Toll-free penalty
+    line_type = (sanitize_text(lead.get("line_type")) or "Unknown").lower()
+    if line_type == "toll-free":
+        score += int(cfg.get("toll_free_penalty", -15))
+
+    return max(0, min(100, int(score)))
+
+
+def compute_redesign_score(lead: Dict[str, Any], scoring_cfg: Optional[Dict[str, Any]] = None) -> int:
+    """Computes website redesign/conversion opportunity score (0..100) from 6-pillar issues."""
+    cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("redesign") or DEFAULT_V3_SCORING["redesign"]
+    receipts_payload = _parse_json_dict(lead.get("audit_receipts_json"))
+    pillars = receipts_payload.get("pillars")
+
+    if not isinstance(pillars, dict) or not pillars:
+        if not sanitize_url(lead.get("website_url")):
+            return max(0, min(100, int(cfg.get("no_website_score", 85))))
+        return 0
+
+    pillar_weights = cfg.get("pillars") or DEFAULT_V3_SCORING["redesign"]["pillars"]
+    total = 0
+    for pillar_name, w_cfg in pillar_weights.items():
+        p_data = pillars.get(pillar_name)
+        if not isinstance(p_data, dict):
+            continue
+        issues = p_data.get("issues")
+        if not isinstance(issues, list) or not issues:
+            continue
+        per_issue = int(w_cfg.get("per_issue", 0))
+        max_pts = int(w_cfg.get("max_points", 0))
+        total += min(max_pts, len(issues) * per_issue)
+
+    return max(0, min(100, int(total)))
+
+
+def determine_deal_tier(
+    lead: Dict[str, Any],
+    budget_score: int,
+    redesign_score: int,
+    scoring_cfg: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Routes a lead into tier_1_rebuild, tier_2_patch_only, or disqualified."""
+    if _is_chain_flag(lead.get("is_chain")):
+        return "disqualified"
+
+    tiers_cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("deal_tiers") or DEFAULT_V3_SCORING["deal_tiers"]
+    t1 = tiers_cfg.get("tier_1_rebuild") or DEFAULT_V3_SCORING["deal_tiers"]["tier_1_rebuild"]
+    t2 = tiers_cfg.get("tier_2_patch_only") or DEFAULT_V3_SCORING["deal_tiers"]["tier_2_patch_only"]
+
+    if budget_score >= int(t1.get("min_budget_score", 50)) and redesign_score >= int(t1.get("min_redesign_score", 45)):
+        return "tier_1_rebuild"
+    if budget_score >= int(t2.get("min_budget_score", 25)) and redesign_score >= int(t2.get("min_redesign_score", 10)):
+        return "tier_2_patch_only"
+    return "disqualified"
+
+
+def classify_maturity_segment(
+    reviews_count: Any,
+    rating: Any,
+    scoring_cfg: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Assigns sales-angle maturity segment based on review volume and rating."""
+    seg_cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("maturity_segments") or DEFAULT_V3_SCORING["maturity_segments"]
+    try:
+        reviews = int(reviews_count or 0)
+    except (ValueError, TypeError):
+        reviews = 0
+    try:
+        rating_val = float(rating or 0.0)
+    except (ValueError, TypeError):
+        rating_val = 0.0
+
+    est = seg_cfg.get("established_defense") or DEFAULT_V3_SCORING["maturity_segments"]["established_defense"]
+    growth = seg_cfg.get("growth_stage") or DEFAULT_V3_SCORING["maturity_segments"]["growth_stage"]
+
+    if reviews >= int(est.get("min_reviews", 150)) and rating_val >= float(est.get("min_rating", 4.2)):
+        return "established_defense"
+    if reviews >= int(growth.get("min_reviews", 20)) and rating_val >= float(growth.get("min_rating", 3.8)):
+        return "growth_stage"
+    return "early_stage"
 
 
 def sanitize_text(val: Any) -> Optional[str]:
@@ -170,6 +394,31 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
     if req_fields.get("require_completed_audit", True) and not audit_completed:
         # Never evaluate or disqualify an un-audited lead
         return "new", "Pending Audit Completion", 0.0
+
+    # v3 Dual-Axis Scoring, Deal Tier & Maturity Segmentation (merged view: audit_data overlays lead)
+    merged_lead = dict(lead or {})
+    for k, v in (audit_data or {}).items():
+        if v is not None:
+            merged_lead[k] = v
+
+    scoring_cfg = config.get("v3_scoring") or DEFAULT_V3_SCORING
+    budget_score = compute_budget_score(merged_lead, scoring_cfg)
+    redesign_score = compute_redesign_score(merged_lead, scoring_cfg)
+    deal_tier = determine_deal_tier(merged_lead, budget_score, redesign_score, scoring_cfg)
+    maturity_segment = classify_maturity_segment(
+        merged_lead.get("review_count"),
+        merged_lead.get("rating"),
+        scoring_cfg,
+    )
+    if isinstance(audit_data, dict):
+        audit_data["budget_score"] = budget_score
+        audit_data["redesign_score"] = redesign_score
+        audit_data["deal_tier"] = deal_tier
+        audit_data["maturity_segment"] = maturity_segment
+
+    # Gate 2b: Multi-city chain / franchise disqualification
+    if _is_chain_flag(merged_lead.get("is_chain")):
+        return "disqualified", "multi_city_chain", 0.0
 
     # Extract validated contacts
     dm_email = sanitize_email(lead.get("dm_email"))

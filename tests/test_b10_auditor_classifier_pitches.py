@@ -134,14 +134,17 @@ async def test_p1_m09_audit_single_site_navigation_failure_dead_domain(tmp_path)
     mock_context = MagicMock()
     mock_page = AsyncMock()
     mock_context.new_page = AsyncMock(return_value=mock_page)
+    mock_page.on = MagicMock()
+    mock_page.remove_listener = MagicMock()
+    mock_page.is_closed = MagicMock(return_value=False)
     mock_page.goto.side_effect = Exception("net::ERR_NAME_NOT_RESOLVED at https://expired-roofing-dns-fail.com")
-    mock_page.is_closed.return_value = False
 
     cfg = load_config()
     cfg["app"]["db_path"] = test_db
     semaphore = asyncio.Semaphore(1)
 
-    await auditor.audit_single_site(mock_context, lead, cfg, semaphore)
+    ok = await auditor.audit_single_site(mock_context, lead, cfg, semaphore)
+    assert ok is True
 
     updated_lead = database.get_lead_by_id(lead_id, db_path=test_db)
     audit_data = json.loads(updated_lead["audit_json"])
@@ -188,3 +191,88 @@ def test_p1_m12_should_preserve_status():
 
     # Normal new lead
     assert auditor._should_preserve_status({"status": "new"}) is False
+
+
+@pytest.mark.asyncio
+async def test_audit_single_site_parses_string_audit_json_for_whatsapp_source(tmp_path):
+    """audit_single_site must parse JSON-string lead['audit_json'] so mobile_registry WA does not leak across re-audits and malformed JSON degrades safely."""
+    test_db = str(tmp_path / "test_string_audit_wa.db")
+    database.init_db(test_db)
+
+    eval_payload = {
+        "load_time_sec": 1.2, "ttfb_ms": 150, "dom_nodes": 300,
+        "mobile_broken": 0, "text_length": 800, "body_text": "Roofing in Dallas",
+        "image_count": 3, "has_lead_capture": 1, "has_tel_link": 1,
+        "sticky_header_pct": 0, "trust_signals": 1, "form_url": None,
+        "raw_links": [], "has_viewport_meta": True, "viewport_overflow": False,
+        "latest_copyright_year": 2026, "has_legacy_layout_table": False,
+        "asset_urls": [], "inline_style_ratio": 0.1, "body_font_px": 16.0,
+        "above_fold_text_chars": 200, "broken_images_count": 0,
+        "has_above_fold_cta": True, "title_text": "WA Roofing Pro Services",
+        "meta_description": "Local roofing", "h1_count": 1, "json_ld_types": [],
+    }
+    html = "<html><head><title>WA Roofing</title></head><body><h1>Roofing</h1></body></html>"
+
+    # 1. Lead loaded from SQLite has string audit_json with whatsapp_source="mobile_registry"
+    lead_id = database.insert_lead(
+        {
+            "place_id": "ChIJ_wa_str_1",
+            "business_name": "String Audit WA Roofing",
+            "website_url": "https://stringwa.example.com",
+            "clean_phone": "+12145550188",
+            "line_type": "Local (US)",
+            "whatsapp_url": "https://wa.me/12145550188",
+            "audit_json": json.dumps({"whatsapp_source": "mobile_registry", "is_whatsapp_active": False}),
+        },
+        db_path=test_db,
+    )
+    # 2. Malformed audit_json string must also degrade cleanly without raising
+    malformed_id = database.insert_lead(
+        {
+            "place_id": "ChIJ_wa_str_bad",
+            "business_name": "Malformed JSON WA Roofing",
+            "website_url": "https://malformedwa.example.com",
+            "clean_phone": "+12145550189",
+            "line_type": "Local (US)",
+            "whatsapp_url": "https://wa.me/12145550189",
+            "audit_json": "{not valid json",
+        },
+        db_path=test_db,
+    )
+
+    mock_context = MagicMock()
+    mock_page = AsyncMock()
+    mock_context.new_page = AsyncMock(return_value=mock_page)
+    mock_page.on = MagicMock()
+    mock_page.remove_listener = MagicMock()
+    mock_page.is_closed = MagicMock(return_value=False)
+    mock_page.title = AsyncMock(return_value="WA Roofing")
+    mock_page.url = "https://stringwa.example.com"
+    mock_page.content = AsyncMock(return_value=html)
+    mock_page.screenshot = AsyncMock()
+    mock_page.evaluate = AsyncMock(
+        side_effect=lambda script, *args, **kwargs: (
+            {"textLen": 500, "nodeCount": 300}
+            if "textLen" in script
+            else (eval_payload if args else None)
+        )
+    )
+
+    cfg = load_config()
+    cfg["app"]["db_path"] = test_db
+    cfg.setdefault("v3_evidence", {}).setdefault("screenshots", {})["dir"] = str(tmp_path / "shots")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(auditor, "detect_chain_signals", lambda **kw: 0)
+        mp.setattr(auditor, "extract_whatsapp_info", lambda *a, **kw: (None, False, "none"))
+        ok1 = await auditor.audit_single_site(mock_context, database.get_lead_by_id(lead_id, db_path=test_db), cfg, asyncio.Semaphore(1))
+        ok2 = await auditor.audit_single_site(mock_context, database.get_lead_by_id(malformed_id, db_path=test_db), cfg, asyncio.Semaphore(1))
+
+    assert ok1 is True
+    assert ok2 is True
+    updated1 = database.get_lead_by_id(lead_id, db_path=test_db)
+    parsed1 = json.loads(updated1["audit_json"])
+    assert parsed1["whatsapp_url"] is None
+    updated2 = database.get_lead_by_id(malformed_id, db_path=test_db)
+    parsed2 = json.loads(updated2["audit_json"])
+    assert parsed2["whatsapp_url"] == "https://wa.me/12145550189"

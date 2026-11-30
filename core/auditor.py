@@ -6,7 +6,9 @@ import os
 import re
 import sys
 import time
-from typing import Dict, Any, List, Tuple, Optional
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Any, List, Tuple, Optional, Set, Union
 import urllib.parse
 import urllib.request
 
@@ -511,6 +513,1043 @@ def discover_key_subpages(base_url: str, links: List[Dict[str, str]]) -> Dict[st
     return subpages
 
 
+_US_STATE_CODE_TO_NAME: Dict[str, str] = {
+    "al": "alabama", "ak": "alaska", "az": "arizona", "ar": "arkansas", "ca": "california",
+    "co": "colorado", "ct": "connecticut", "de": "delaware", "fl": "florida", "ga": "georgia",
+    "hi": "hawaii", "id": "idaho", "il": "illinois", "in": "indiana", "ia": "iowa",
+    "ks": "kansas", "ky": "kentucky", "la": "louisiana", "me": "maine", "md": "maryland",
+    "ma": "massachusetts", "mi": "michigan", "mn": "minnesota", "ms": "mississippi", "mo": "missouri",
+    "mt": "montana", "ne": "nebraska", "nv": "nevada", "nh": "new hampshire", "nj": "new jersey",
+    "nm": "new mexico", "ny": "new york", "nc": "north carolina", "nd": "north dakota", "oh": "ohio",
+    "ok": "oklahoma", "or": "oregon", "pa": "pennsylvania", "ri": "rhode island", "sc": "south carolina",
+    "sd": "south dakota", "tn": "tennessee", "tx": "texas", "ut": "utah", "vt": "vermont",
+    "va": "virginia", "wa": "washington", "wv": "west virginia", "wi": "wisconsin", "wy": "wyoming",
+    "dc": "district of columbia",
+}
+_US_STATE_NAME_TO_CODE: Dict[str, str] = {name: code for code, name in _US_STATE_CODE_TO_NAME.items()}
+_AMBIGUOUS_STATE_CODES = {"in", "or", "me", "ok", "hi", "id", "oh", "ma", "pa", "la", "de", "mo", "al"}
+_NON_CITY_SLUG_PREFIXES = {
+    "about", "all", "are", "ask", "built", "call", "check", "contact", "dm", "email",
+    "find", "follow", "for", "get", "im", "is", "its", "join", "just", "log", "made",
+    "more", "of", "opt", "plug", "reach", "see", "sign", "stay", "tell", "the", "to",
+    "us", "with", "yes", "you", "your",
+}
+
+DEFAULT_AD_TRACKERS: Dict[str, List[str]] = {
+    "google_ads": [
+        "googleadservices.com",
+        "googleads.g.doubleclick.net/pagead",
+        "google.com/pagead",
+        "gtag/js?id=AW-",
+    ],
+    "meta_pixel": ["fbevents.js", "facebook.com/tr"],
+    "bing_ads": ["bat.bing.com"],
+    "tiktok_pixel": ["analytics.tiktok.com"],
+}
+
+DEFAULT_CHAIN_DETECTION: Dict[str, Any] = {
+    "branch_url_patterns": ["/locations/", "/location/", "/branches/", "/find-a-location/", "/stores/"],
+    "franchise_keywords": ["franchise", "franchising", "own a franchise", "nationwide", "find a location near you"],
+    "min_us_states_for_chain": 3,
+}
+
+DEFAULT_V3_AUDIT_PILLARS: Dict[str, Any] = {
+    "design_age": {
+        "stale_copyright_years": 3,
+        "legacy_css_markers": ["bootstrap/3", "jquery-ui", "tablesorter"],
+        "max_inline_style_ratio": 0.35,
+    },
+    "ux": {
+        "min_body_font_px": 14,
+        "max_above_fold_text_chars": 1200,
+        "max_sticky_header_ratio": 0.25,
+    },
+    "conversion": {
+        "cta_keywords": [
+            "quote", "estimate", "book", "schedule", "appointment",
+            "call now", "free consultation", "contact us", "get started",
+        ],
+    },
+    "trust": {
+        "trust_keywords": [
+            "review", "testimonial", "licensed", "insured", "certified",
+            "warranty", "guarantee", "years of experience", "bbb", "google reviews", "rated",
+        ],
+    },
+    "seo": {
+        "min_title_len": 10,
+        "max_title_len": 70,
+        "local_schema_types": [
+            "LocalBusiness", "HomeAndConstructionBusiness", "RoofingContractor",
+            "GeneralContractor", "Plumber", "HVACBusiness", "Electrician",
+            "Dentist", "MedicalClinic", "Physician", "Attorney", "LegalService",
+            "AutoRepair", "RealEstateAgent", "ProfessionalService",
+            "HealthAndBeautyBusiness", "Restaurant",
+        ],
+    },
+}
+
+
+def build_homepage_eval_cfg(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Builds the evaluation configuration dictionary passed into HOMEPAGE_AUDIT_JS."""
+    auditor_cfg = config.get("auditor", {})
+    pillars_cfg = config.get("v3_audit_pillars") or DEFAULT_V3_AUDIT_PILLARS
+    conv_cfg = pillars_cfg.get("conversion") or DEFAULT_V3_AUDIT_PILLARS["conversion"]
+
+    return {
+        "embed_domains": auditor_cfg.get("form_embed_domains", [
+            "typeform", "hubspot", "hsforms", "jotform", "cognitoforms", "gravityforms",
+            "wpforms", "formstack", "formspree", "paperform", "tally.so", "fillout",
+            "leadconnectorhq", "msgsndr", "calendly", "acuityscheduling", "roofr",
+            "jobnimbus", "acculynx", "housecallpro", "podium", "wufoo", "docs.google.com/forms",
+        ]),
+        "form_keywords": auditor_cfg.get("form_keywords", [
+            "contact", "quote", "estimate", "schedule", "book-now", "book-online",
+            "book a", "booking", "appointment", "request", "get-started", "consultation",
+            "reach-us", "get-in-touch",
+        ]),
+        "credit_patterns": auditor_cfg.get("agency_credit_patterns", [
+            "designed by", "powered by", "website by", "built by", "marketing by",
+            "developed by", "seo by", "created by",
+        ]),
+        "trust_keywords": auditor_cfg.get("trust_keywords", [
+            "insured", "licensed", "warranty", "guarantee", "certified", "certifications",
+            "reviews", "bbb", "bonded", "accredited", "experience", "quality", "trusted",
+            "ratings", "satisfaction", "family-owned", "locally-owned", "years",
+        ]),
+        "cta_keywords": conv_cfg.get("cta_keywords", DEFAULT_V3_AUDIT_PILLARS["conversion"]["cta_keywords"]),
+    }
+
+
+HOMEPAGE_AUDIT_JS = r"""(cfg) => {
+    const embedDomains = cfg.embed_domains || [];
+    const formKeywords = cfg.form_keywords || [];
+    const creditPatterns = cfg.credit_patterns || [];
+    const trustKeywords = cfg.trust_keywords || [];
+    const ctaKeywords = cfg.cta_keywords || formKeywords;
+    const getHref = (el) => typeof el.href === 'string'
+        ? el.href
+        : (el.href && typeof el.href.baseVal === 'string' ? el.href.baseVal : (el.getAttribute('href') || ''));
+
+    const nav = performance.getEntriesByType('navigation')[0];
+    let loadTimeSec = 0;
+    let ttfbMs = 0;
+    if (nav) {
+        if (nav.loadEventEnd > 0 && nav.startTime >= 0 && (nav.loadEventEnd - nav.startTime) > 0) {
+            loadTimeSec = (nav.loadEventEnd - nav.startTime) / 1000;
+        } else if (nav.duration > 0) {
+            loadTimeSec = nav.duration / 1000;
+        }
+        ttfbMs = Math.round(nav.responseStart - nav.requestStart);
+    }
+    const allNodes = document.querySelectorAll('*');
+    const domNodes = allNodes.length;
+    const mobileBroken = document.documentElement.scrollWidth > (window.innerWidth + 5);
+    const hasViewportMeta = !!document.querySelector('meta[name="viewport"]');
+    const viewportOverflow = hasViewportMeta && (document.documentElement.scrollWidth > (document.documentElement.clientWidth + 5));
+
+    // Text content length measured from document.body
+    const rawBodyText = document.body ? (document.body.innerText || '') : '';
+    const totalText = rawBodyText.trim().length;
+
+    // Meaningful project images (excluding 1x1 tracking pixels)
+    const images = Array.from(document.querySelectorAll('img')).filter(img => {
+        const rect = img.getBoundingClientRect();
+        const isNotTiny = (img.naturalWidth > 50 || rect.width > 50 || img.width > 50) && (img.naturalHeight > 50 || rect.height > 50 || img.height > 50);
+        const src = (img.src || '').toLowerCase();
+        const isNotPixel = !src.includes('pixel') && !src.includes('analytics') && !src.includes('data:image/svg') && !src.includes('spacer');
+        return isNotTiny && isNotPixel;
+    });
+
+    // Background images on key container sections
+    const bgElements = Array.from(document.querySelectorAll('header, section, div.hero, div.banner, div.slide, div.gallery')).filter(el => {
+        const bg = window.getComputedStyle(el).backgroundImage;
+        return bg && bg.startsWith('url(') && !bg.includes('data:image/svg');
+    });
+    const totalImageCount = images.length + bgElements.length;
+
+    // Lead capture & tap-to-call checks
+    const hasTelLink = document.querySelectorAll('a[href^="tel:"]').length > 0;
+
+    // Detect embedded form iframe
+    let formIframeSrc = null;
+    const iframes = Array.from(document.querySelectorAll('iframe'));
+    for (const ifr of iframes) {
+        const src = (ifr.src || '').toLowerCase();
+        if (embedDomains.some(d => src.includes(d))) {
+            formIframeSrc = ifr.src;
+            break;
+        }
+    }
+
+    // Detect real on-page form (excluding search-only forms)
+    const forms = Array.from(document.querySelectorAll('form'));
+    const hasRealForm = forms.some(f => {
+        const action = (f.getAttribute('action') || '').toLowerCase();
+        if (action.includes('search') || f.getAttribute('role') === 'search') return false;
+        const inputs = Array.from(f.querySelectorAll('input, textarea, select'));
+        const nonSearchInputs = inputs.filter(inp => {
+            const t = (inp.getAttribute('type') || 'text').toLowerCase();
+            const n = (inp.getAttribute('name') || '').toLowerCase();
+            return t !== 'search' && t !== 'hidden' && !n.includes('search') && n !== 's';
+        });
+        return nonSearchInputs.length > 0;
+    });
+
+    const hasDirectInputs = document.querySelectorAll('input[type="tel"], input[type="email"], textarea').length > 0;
+    const hasOnPageFormOrEmbed = hasRealForm || hasDirectInputs || (formIframeSrc !== null);
+
+    const interactiveEls = Array.from(document.querySelectorAll('a, button, input[type="submit"]'));
+    const interactive = interactiveEls.map(el => ((el.innerText || el.value || '')).toLowerCase());
+    const hasCta = interactive.some(t => formKeywords.some(kw => t.includes(kw)));
+    const hasLeadCapture = (hasOnPageFormOrEmbed || hasCta);
+
+    // Above-the-fold CTA check (includes visible above-fold tel: links)
+    let hasAboveFoldCta = false;
+    for (const el of interactiveEls) {
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) {
+            continue;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || rect.top >= window.innerHeight || rect.bottom <= 0) {
+            continue;
+        }
+        const href = getHref(el).trim().toLowerCase();
+        if (href.startsWith('tel:')) {
+            hasAboveFoldCta = true;
+            break;
+        }
+        const label = ((el.innerText || el.value || el.getAttribute('aria-label') || '')).toLowerCase();
+        if (ctaKeywords.some(kw => label.includes(String(kw).toLowerCase()))) {
+            hasAboveFoldCta = true;
+            break;
+        }
+    }
+
+    // Sticky header screen takeover (ignore hidden elements, overlays, drawers, and modal backdrops)
+    let maxStickyPct = 0;
+    allNodes.forEach(el => {
+        const style = window.getComputedStyle(el);
+        if (style.position === 'fixed' || style.position === 'sticky') {
+            if (
+                style.display === 'none' ||
+                style.visibility === 'hidden' ||
+                parseFloat(style.opacity || '1') === 0 ||
+                style.pointerEvents === 'none'
+            ) {
+                return;
+            }
+            const rect = el.getBoundingClientRect();
+            if (rect.height <= 0) return;
+
+            if (
+                rect.top <= 10 &&
+                rect.width > (window.innerWidth * 0.8) &&
+                rect.height < (window.innerHeight * 0.60)
+            ) {
+                const pct = Math.round((rect.height / window.innerHeight) * 100);
+                if (pct > maxStickyPct) maxStickyPct = pct;
+            }
+        }
+    });
+
+    // Foundational trust anchors (v2.3)
+    const bodyText = rawBodyText.toLowerCase();
+    const trustSignals = trustKeywords.filter(kw => bodyText.includes(kw)).length;
+
+    // v3 Design Age signals
+    const footerEl = document.querySelector('footer');
+    const copyrightCorpus = ((footerEl ? footerEl.innerText : '') + '\n' + rawBodyText);
+    const copyrightYears = [];
+    const cpRegex = /(?:©|\bcopyright\b)[^\n]{0,80}/gi;
+    let cpMatch;
+    while ((cpMatch = cpRegex.exec(copyrightCorpus)) !== null) {
+        const yrs = cpMatch[0].match(/\b(199\d|20\d{2})\b/g) || [];
+        for (const y of yrs) {
+            copyrightYears.push(parseInt(y, 10));
+        }
+    }
+    const latestCopyrightYear = copyrightYears.length > 0 ? Math.max(...copyrightYears) : null;
+
+    let hasLegacyLayoutTable = false;
+    for (const tbl of Array.from(document.querySelectorAll('table'))) {
+        const hasNestedTable = tbl.querySelector('table') !== null;
+        const isPresentation = (tbl.getAttribute('role') || '').toLowerCase() === 'presentation';
+        const hasHeaderCells = tbl.querySelectorAll('th, thead').length > 0;
+        const rect = tbl.getBoundingClientRect();
+        const isLargeNonData = !hasHeaderCells && rect.width >= 300 && rect.height >= 150;
+        if (hasNestedTable || isPresentation || isLargeNonData) {
+            hasLegacyLayoutTable = true;
+            break;
+        }
+    }
+
+    const assetUrls = [
+        ...Array.from(document.querySelectorAll('script[src]')).map(s => s.getAttribute('src') || ''),
+        ...Array.from(document.querySelectorAll('link[href]')).map(l => l.getAttribute('href') || '')
+    ].filter(Boolean);
+
+    const nonSvgNodes = Array.from(allNodes).filter(el => !el.closest('svg'));
+    const inlineStyledNodes = nonSvgNodes.filter(el => {
+        const st = el.getAttribute('style');
+        return st && st.trim().length > 0;
+    }).length;
+    const inlineStyleRatio = nonSvgNodes.length > 0 ? Number((inlineStyledNodes / nonSvgNodes.length).toFixed(3)) : 0;
+
+    // v3 UX signals: body font px, above-fold text chars, visible non-lazy broken images
+    let bodyFontPx = parseFloat(window.getComputedStyle(document.body || document.documentElement).fontSize) || 16;
+    const mainPara = Array.from(document.querySelectorAll('p')).find(p => {
+        const st = window.getComputedStyle(p);
+        return st.display !== 'none' && st.visibility !== 'hidden' && (p.innerText || '').trim().length >= 20;
+    });
+    if (mainPara) {
+        const pSize = parseFloat(window.getComputedStyle(mainPara).fontSize);
+        if (!Number.isNaN(pSize) && pSize > 0) {
+            bodyFontPx = Math.min(bodyFontPx, pSize);
+        }
+    }
+
+    let aboveFoldTextChars = 0;
+    if (document.body) {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = walker.nextNode())) {
+            const txt = (tn.nodeValue || '').trim();
+            if (!txt) continue;
+            const parent = tn.parentElement;
+            if (!parent) continue;
+            const tag = (parent.tagName || '').toUpperCase();
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
+            const st = window.getComputedStyle(parent);
+            if (st.display === 'none' || st.visibility === 'hidden') continue;
+            const rect = parent.getBoundingClientRect();
+            if (rect.height > 0 && rect.top < window.innerHeight && rect.bottom > 0) {
+                aboveFoldTextChars += txt.length;
+            }
+        }
+    }
+
+    const brokenImagesCount = Array.from(document.querySelectorAll('img')).filter(img => {
+        if ((img.getAttribute('loading') || '').toLowerCase() === 'lazy') return false;
+        const st = window.getComputedStyle(img);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+        const rect = img.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || rect.top >= 1200) return false;
+        return img.complete && img.naturalWidth === 0;
+    }).length;
+
+    // v3 SEO signals: title, meta description, h1 count, JSON-LD @type list
+    const titleText = (document.title || '').trim();
+    const metaDescEl = document.querySelector('meta[name="description"]');
+    const metaDescription = metaDescEl ? (metaDescEl.getAttribute('content') || '').trim() : '';
+    const h1Count = document.querySelectorAll('h1').length;
+
+    const jsonLdTypesSet = new Set();
+    for (const script of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
+        try {
+            const parsed = JSON.parse((script.textContent || '').trim());
+            const queue = Array.isArray(parsed) ? [...parsed] : [parsed];
+            while (queue.length > 0) {
+                const node = queue.shift();
+                if (!node || typeof node !== 'object') continue;
+                const t = node['@type'];
+                if (typeof t === 'string' && t.trim()) {
+                    jsonLdTypesSet.add(t.trim());
+                } else if (Array.isArray(t)) {
+                    for (const item of t) {
+                        if (typeof item === 'string' && item.trim()) {
+                            jsonLdTypesSet.add(item.trim());
+                        }
+                    }
+                }
+                if (Array.isArray(node['@graph'])) {
+                    queue.push(...node['@graph']);
+                }
+            }
+        } catch (e) {}
+    }
+
+    // Helper: detect if an anchor is inside an agency credit container
+    const BLOCK_CONTAINER_TAGS = new Set(['BODY', 'MAIN', 'FOOTER', 'HEADER', 'NAV', 'SECTION', 'ASIDE']);
+    function isAgencyCredit(a) {
+        let curr = a;
+        for (let i = 0; i < 3; i++) {
+            if (!curr) break;
+            if (i > 0 && BLOCK_CONTAINER_TAGS.has((curr.tagName || '').toUpperCase())) {
+                break;
+            }
+            const pText = (curr.innerText || curr.textContent || '').trim().toLowerCase();
+            const linkCount = curr.querySelectorAll ? curr.querySelectorAll('a[href]').length : 0;
+            if (i > 0 && (pText.length > 140 || linkCount > 3)) {
+                break;
+            }
+            if (creditPatterns.some(pat => pText.includes(pat))) {
+                return true;
+            }
+            curr = curr.parentElement;
+        }
+        return false;
+    }
+
+    // Extract all anchor links with text and credit flag
+    const rawLinks = Array.from(document.querySelectorAll('a[href]')).map(a => ({
+        href: getHref(a),
+        text: (a.innerText || a.getAttribute('aria-label') || '').trim(),
+        is_credit: isAgencyCredit(a)
+    }));
+
+    // Form URL resolution
+    let resolvedFormUrl = null;
+    const sameDomainAnchors = [];
+    const externalFormAnchors = [];
+    const pageHost = window.location.hostname.replace(/^www\./, '').toLowerCase();
+
+    for (const a of rawLinks) {
+        const aHref = typeof a.href === 'string' ? a.href : '';
+        if (a.is_credit || !aHref || aHref.startsWith('tel:') || aHref.startsWith('mailto:') || aHref.startsWith('javascript:')) {
+            continue;
+        }
+        try {
+            const u = new URL(aHref, window.location.origin);
+            const aHost = u.hostname.replace(/^www\./, '').toLowerCase();
+            const fullStr = (u.pathname + u.search + ' ' + a.text).toLowerCase();
+            const isMatch = formKeywords.some(kw => fullStr.includes(kw));
+
+            if (isMatch) {
+                if (aHost === pageHost || aHost === '') {
+                    sameDomainAnchors.push(aHref);
+                } else if (embedDomains.some(d => aHost.includes(d) || u.href.toLowerCase().includes(d))) {
+                    externalFormAnchors.push(aHref);
+                }
+            }
+        } catch (e) {}
+    }
+
+    if (sameDomainAnchors.length > 0) {
+        resolvedFormUrl = sameDomainAnchors[0];
+    } else if (formIframeSrc) {
+        resolvedFormUrl = formIframeSrc;
+    } else if (hasRealForm || hasDirectInputs) {
+        resolvedFormUrl = window.location.href;
+    } else if (externalFormAnchors.length > 0) {
+        resolvedFormUrl = externalFormAnchors[0];
+    }
+
+    return {
+        load_time_sec: Math.max(0, loadTimeSec),
+        ttfb_ms: Math.max(0, ttfbMs),
+        dom_nodes: domNodes,
+        mobile_broken: mobileBroken ? 1 : 0,
+        text_length: totalText,
+        body_text: rawBodyText,
+        image_count: totalImageCount,
+        has_lead_capture: hasLeadCapture ? 1 : 0,
+        has_tel_link: hasTelLink ? 1 : 0,
+        sticky_header_pct: maxStickyPct,
+        trust_signals: trustSignals,
+        form_url: resolvedFormUrl,
+        raw_links: rawLinks,
+        has_viewport_meta: hasViewportMeta,
+        viewport_overflow: viewportOverflow,
+        latest_copyright_year: latestCopyrightYear,
+        has_legacy_layout_table: hasLegacyLayoutTable,
+        asset_urls: assetUrls,
+        inline_style_ratio: inlineStyleRatio,
+        body_font_px: Number(bodyFontPx.toFixed(1)),
+        above_fold_text_chars: aboveFoldTextChars,
+        broken_images_count: brokenImagesCount,
+        has_above_fold_cta: hasAboveFoldCta,
+        title_text: titleText,
+        meta_description: metaDescription,
+        h1_count: h1Count,
+        json_ld_types: Array.from(jsonLdTypesSet)
+    };
+}"""
+
+
+SUBPAGE_AUDIT_JS = r"""(cfg) => {
+    const embedDomains = cfg.embed_domains || [];
+    const creditPatterns = cfg.credit_patterns || [];
+    const getHref = (el) => typeof el.href === 'string'
+        ? el.href
+        : (el.href && typeof el.href.baseVal === 'string' ? el.href.baseVal : (el.getAttribute('href') || ''));
+
+    const BLOCK_CONTAINER_TAGS = new Set(['BODY', 'MAIN', 'FOOTER', 'HEADER', 'NAV', 'SECTION', 'ASIDE']);
+    function isAgencyCredit(a) {
+        let curr = a;
+        for (let i = 0; i < 3; i++) {
+            if (!curr) break;
+            if (i > 0 && BLOCK_CONTAINER_TAGS.has((curr.tagName || '').toUpperCase())) {
+                break;
+            }
+            const pText = (curr.innerText || curr.textContent || '').trim().toLowerCase();
+            const linkCount = curr.querySelectorAll ? curr.querySelectorAll('a[href]').length : 0;
+            if (i > 0 && (pText.length > 140 || linkCount > 3)) {
+                break;
+            }
+            if (creditPatterns.some(pat => pText.includes(pat))) {
+                return true;
+            }
+            curr = curr.parentElement;
+        }
+        return false;
+    }
+
+    const links = Array.from(document.querySelectorAll('a[href]'))
+        .filter(a => !isAgencyCredit(a))
+        .map(a => getHref(a));
+
+    let formIframe = false;
+    for (const ifr of Array.from(document.querySelectorAll('iframe'))) {
+        const src = (ifr.src || '').toLowerCase();
+        if (embedDomains.some(d => src.includes(d))) {
+            formIframe = true;
+            break;
+        }
+    }
+
+    // Detect real on-page form (excluding search-only forms)
+    const forms = Array.from(document.querySelectorAll('form'));
+    const hasRealForm = forms.some(f => {
+        const action = (f.getAttribute('action') || '').toLowerCase();
+        const role = (f.getAttribute('role') || '').toLowerCase();
+        if (role === 'search' || action.includes('search')) return false;
+        const inputs = Array.from(f.querySelectorAll('input, textarea, select'));
+        const nonSearchInputs = inputs.filter(inp => {
+            const t = (inp.getAttribute('type') || 'text').toLowerCase();
+            const n = (inp.getAttribute('name') || '').toLowerCase();
+            return t !== 'search' && t !== 'hidden' && !n.includes('search') && n !== 's';
+        });
+        return nonSearchInputs.length > 0;
+    });
+
+    const hasDirectInputs = Array.from(document.querySelectorAll('input[type="tel"], input[type="email"], textarea')).some(el => {
+        const parentForm = el.closest('form');
+        if (parentForm) {
+            const action = (parentForm.getAttribute('action') || '').toLowerCase();
+            const role = (parentForm.getAttribute('role') || '').toLowerCase();
+            if (role === 'search' || action.includes('search')) return false;
+        }
+        return true;
+    });
+
+    const hasForm = hasRealForm || hasDirectInputs || formIframe;
+
+    return {
+        links: links,
+        has_form: hasForm
+    };
+}"""
+
+
+def evaluate_six_pillars(
+    dom_signals: Dict[str, Any],
+    perf_metrics: Dict[str, Any],
+    page_url: str,
+    pillar_cfg: Optional[Dict[str, Any]] = None,
+    perf_thresholds: Optional[Dict[str, Any]] = None,
+    current_year: Optional[int] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Deterministically evaluates the 6 commercial audit pillars (design_age, ux, conversion,
+    trust, performance, seo) from single-pass DOM signals and isolated performance metrics.
+    """
+    cfg = pillar_cfg or DEFAULT_V3_AUDIT_PILLARS
+    design_cfg = cfg.get("design_age") or DEFAULT_V3_AUDIT_PILLARS["design_age"]
+    ux_cfg = cfg.get("ux") or DEFAULT_V3_AUDIT_PILLARS["ux"]
+    trust_cfg = cfg.get("trust") or DEFAULT_V3_AUDIT_PILLARS["trust"]
+    seo_cfg = cfg.get("seo") or DEFAULT_V3_AUDIT_PILLARS["seo"]
+    perf_cfg = perf_thresholds or {}
+
+    year_now = current_year if current_year is not None else datetime.now(timezone.utc).year
+
+    # 1. Design Age
+    design_issues: List[str] = []
+    stale_years = int(design_cfg.get("stale_copyright_years", 3))
+    latest_cp_year = dom_signals.get("latest_copyright_year")
+    if latest_cp_year is not None and int(latest_cp_year) < (year_now - stale_years):
+        design_issues.append("stale_copyright")
+
+    has_viewport = bool(dom_signals.get("has_viewport_meta", False))
+    if not has_viewport:
+        design_issues.append("missing_viewport")
+
+    has_layout_table = bool(dom_signals.get("has_legacy_layout_table", False))
+    if has_layout_table:
+        design_issues.append("legacy_layout_table")
+
+    asset_urls = [str(u).lower() for u in (dom_signals.get("asset_urls") or [])]
+    legacy_markers = [str(m).strip().lower() for m in design_cfg.get("legacy_css_markers", []) if str(m).strip()]
+    matched_legacy_markers = sorted({
+        marker for marker in legacy_markers if any(marker in asset_url for asset_url in asset_urls)
+    })
+    if matched_legacy_markers:
+        design_issues.append("legacy_css_framework")
+
+    inline_style_ratio = float(dom_signals.get("inline_style_ratio", 0.0) or 0.0)
+    max_inline_ratio = float(design_cfg.get("max_inline_style_ratio", 0.35))
+    if inline_style_ratio > max_inline_ratio:
+        design_issues.append("excessive_inline_styles")
+
+    # 2. UX
+    ux_issues: List[str] = []
+    mobile_broken = bool(dom_signals.get("mobile_broken", 0)) or bool(dom_signals.get("viewport_overflow", False))
+    if mobile_broken:
+        ux_issues.append("mobile_overflow")
+
+    body_font_px = float(dom_signals.get("body_font_px", 16.0) or 16.0)
+    min_body_font_px = float(ux_cfg.get("min_body_font_px", 14))
+    if body_font_px < min_body_font_px:
+        ux_issues.append("small_body_font")
+
+    above_fold_text_chars = int(dom_signals.get("above_fold_text_chars", 0) or 0)
+    max_above_fold_chars = int(ux_cfg.get("max_above_fold_text_chars", 1200))
+    if above_fold_text_chars > max_above_fold_chars:
+        ux_issues.append("above_fold_text_wall")
+
+    broken_images_count = int(dom_signals.get("broken_images_count", 0) or 0)
+    if broken_images_count > 0:
+        ux_issues.append("broken_images")
+
+    sticky_header_pct = int(dom_signals.get("sticky_header_pct", 0) or 0)
+    sticky_header_ratio = round(sticky_header_pct / 100.0, 2)
+    max_sticky_ratio = float(ux_cfg.get("max_sticky_header_ratio", 0.25))
+    if sticky_header_ratio > max_sticky_ratio:
+        ux_issues.append("obstructive_sticky_header")
+
+    # 3. Conversion
+    conversion_issues: List[str] = []
+    has_above_fold_cta = bool(dom_signals.get("has_above_fold_cta", False))
+    has_tel_link = bool(dom_signals.get("has_tel_link", 0))
+    has_lead_capture = bool(dom_signals.get("has_lead_capture", 0))
+
+    if not has_above_fold_cta:
+        conversion_issues.append("missing_above_fold_cta")
+    if not has_tel_link:
+        conversion_issues.append("missing_tel_link")
+    if not has_lead_capture:
+        conversion_issues.append("missing_lead_capture")
+
+    # 4. Trust
+    trust_issues: List[str] = []
+    url_lower = (page_url or "").strip().lower()
+    is_https = url_lower.startswith("https://")
+    if not is_https:
+        trust_issues.append("non_https")
+
+    body_text = str(dom_signals.get("body_text") or "")
+    body_lower = body_text.lower()
+    pillar_trust_kws = [str(kw).strip().lower() for kw in trust_cfg.get("trust_keywords", []) if str(kw).strip()]
+    matched_trust_kws = [kw for kw in pillar_trust_kws if kw in body_lower]
+    if not matched_trust_kws:
+        trust_issues.append("zero_trust_signals")
+
+    has_phone_pattern = bool(re.search(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}", body_text))
+    has_address_pattern = bool(
+        re.search(r"\b\d{2,5}\s+[a-z0-9.\- ]+\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|hwy|pkwy)\b", body_lower)
+        or re.search(r"\b[a-z]{2}\s+\d{5}(?:-\d{4})?\b", body_lower)
+    )
+    has_visible_contact_proof = has_tel_link or has_phone_pattern or has_address_pattern
+    if not has_visible_contact_proof:
+        trust_issues.append("missing_contact_proof")
+
+    # 5. Performance (strictly isolated)
+    perf_issues: List[str] = []
+    load_time_sec = float(perf_metrics.get("load_time_sec", 0.0) or 0.0)
+    ttfb_ms = int(perf_metrics.get("ttfb_ms", 0) or 0)
+    page_weight_mb = float(perf_metrics.get("page_weight_mb", 0.0) or 0.0)
+    dom_nodes = int(perf_metrics.get("dom_nodes", dom_signals.get("dom_nodes", 0)) or 0)
+
+    max_load_sec = float(perf_cfg.get("max_load_time_seconds", 6.0))
+    max_ttfb_ms = int(perf_cfg.get("max_ttfb_ms", 2500))
+    max_weight_mb = float(perf_cfg.get("max_page_weight_mb", 5.0))
+    max_dom_nodes = int(perf_cfg.get("max_dom_nodes", 1800))
+
+    if load_time_sec < 0 or load_time_sec > max_load_sec:
+        perf_issues.append("slow_load")
+    if ttfb_ms < 0 or ttfb_ms > max_ttfb_ms:
+        perf_issues.append("server_delay")
+    if page_weight_mb > max_weight_mb:
+        perf_issues.append("heavy_page")
+    if dom_nodes > max_dom_nodes:
+        perf_issues.append("excessive_dom")
+
+    # 6. SEO
+    seo_issues: List[str] = []
+    title_text = str(dom_signals.get("title_text") or "").strip()
+    title_len = len(title_text)
+    min_title_len = int(seo_cfg.get("min_title_len", 10))
+    max_title_len = int(seo_cfg.get("max_title_len", 70))
+    if title_len < min_title_len:
+        seo_issues.append("missing_or_short_title")
+    elif title_len > max_title_len:
+        seo_issues.append("title_too_long")
+
+    meta_description = str(dom_signals.get("meta_description") or "").strip()
+    if not meta_description:
+        seo_issues.append("missing_meta_description")
+
+    h1_count = int(dom_signals.get("h1_count", 0) or 0)
+    if h1_count == 0:
+        seo_issues.append("missing_h1")
+
+    local_schema_types = {
+        str(t).strip().lower()
+        for t in seo_cfg.get("local_schema_types", DEFAULT_V3_AUDIT_PILLARS["seo"]["local_schema_types"])
+        if str(t).strip()
+    }
+    json_ld_types = [str(t).strip() for t in (dom_signals.get("json_ld_types") or []) if str(t).strip()]
+    has_local_schema = any(t.lower() in local_schema_types for t in json_ld_types)
+    if not has_local_schema:
+        seo_issues.append("missing_local_schema")
+
+    return {
+        "design_age": {
+            "issues": design_issues,
+            "evidence": {
+                "latest_copyright_year": latest_cp_year,
+                "has_viewport_meta": has_viewport,
+                "has_legacy_layout_table": has_layout_table,
+                "matched_legacy_markers": matched_legacy_markers,
+                "inline_style_ratio": inline_style_ratio,
+            },
+        },
+        "ux": {
+            "issues": ux_issues,
+            "evidence": {
+                "mobile_broken": mobile_broken,
+                "body_font_px": body_font_px,
+                "above_fold_text_chars": above_fold_text_chars,
+                "broken_images_count": broken_images_count,
+                "sticky_header_ratio": sticky_header_ratio,
+            },
+        },
+        "conversion": {
+            "issues": conversion_issues,
+            "evidence": {
+                "has_above_fold_cta": has_above_fold_cta,
+                "has_tel_link": has_tel_link,
+                "has_lead_capture": has_lead_capture,
+            },
+        },
+        "trust": {
+            "issues": trust_issues,
+            "evidence": {
+                "is_https": is_https,
+                "trust_signals_count": len(matched_trust_kws),
+                "has_visible_phone_or_address": has_visible_contact_proof,
+            },
+        },
+        "performance": {
+            "issues": perf_issues,
+            "evidence": {
+                "load_time_sec": load_time_sec,
+                "ttfb_ms": ttfb_ms,
+                "page_weight_mb": page_weight_mb,
+                "dom_nodes": dom_nodes,
+            },
+        },
+        "seo": {
+            "issues": seo_issues,
+            "evidence": {
+                "title_len": title_len,
+                "has_meta_description": bool(meta_description),
+                "h1_count": h1_count,
+                "has_local_schema": has_local_schema,
+                "json_ld_types": json_ld_types,
+            },
+        },
+    }
+
+
+def _clean_single_line(text: str) -> str:
+    return " ".join(str(text).split()).strip()
+
+
+def build_audit_receipts(pillar_results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Produces at most one concise, factual, single-line receipt per pillar that has issues,
+    preserving structured pillar flags alongside receipts in audit_receipts_json.
+    """
+    receipts: List[str] = []
+
+    da = pillar_results.get("design_age") or {}
+    if da.get("issues"):
+        ev = da.get("evidence") or {}
+        parts: List[str] = []
+        if "stale_copyright" in da["issues"]:
+            parts.append(f"footer copyright still reads {ev.get('latest_copyright_year')}")
+        if "missing_viewport" in da["issues"]:
+            parts.append("page lacks a mobile viewport meta tag")
+        if "legacy_layout_table" in da["issues"]:
+            parts.append("page uses legacy HTML layout tables")
+        if "legacy_css_framework" in da["issues"]:
+            markers = ", ".join(ev.get("matched_legacy_markers") or [])
+            parts.append(f"loads legacy assets ({markers})")
+        if "excessive_inline_styles" in da["issues"]:
+            pct = round(float(ev.get("inline_style_ratio", 0.0)) * 100)
+            parts.append(f"{pct}% of elements use inline styles")
+        if parts:
+            receipts.append(_clean_single_line(f"Design age: {'; '.join(parts)}."))
+
+    ux = pillar_results.get("ux") or {}
+    if ux.get("issues"):
+        ev = ux.get("evidence") or {}
+        parts = []
+        if "mobile_overflow" in ux["issues"]:
+            parts.append("page overflows horizontally at 390px mobile width")
+        if "small_body_font" in ux["issues"]:
+            parts.append(f"body font measures {ev.get('body_font_px')}px")
+        if "above_fold_text_wall" in ux["issues"]:
+            parts.append(f"{ev.get('above_fold_text_chars')} text chars packed above the fold")
+        if "broken_images" in ux["issues"]:
+            parts.append(f"{ev.get('broken_images_count')} broken visible image(s) near the fold")
+        if "obstructive_sticky_header" in ux["issues"]:
+            pct = round(float(ev.get("sticky_header_ratio", 0.0)) * 100)
+            parts.append(f"sticky header covers {pct}% of mobile screen height")
+        if parts:
+            receipts.append(_clean_single_line(f"UX: {'; '.join(parts)}."))
+
+    conv = pillar_results.get("conversion") or {}
+    if conv.get("issues"):
+        parts = []
+        if "missing_above_fold_cta" in conv["issues"]:
+            parts.append("no quote/booking CTA or tel link visible above the fold on mobile")
+        if "missing_tel_link" in conv["issues"]:
+            parts.append("no tap-to-call tel: link found")
+        if "missing_lead_capture" in conv["issues"]:
+            parts.append("no contact form or quote capture path detected")
+        if parts:
+            receipts.append(_clean_single_line(f"Conversion: {'; '.join(parts)}."))
+
+    trust = pillar_results.get("trust") or {}
+    if trust.get("issues"):
+        parts = []
+        if "non_https" in trust["issues"]:
+            parts.append("site serves over non-HTTPS")
+        if "zero_trust_signals" in trust["issues"]:
+            parts.append("zero review, license, warranty, or guarantee keywords on homepage")
+        if "missing_contact_proof" in trust["issues"]:
+            parts.append("no visible local phone number or street address on homepage")
+        if parts:
+            receipts.append(_clean_single_line(f"Trust: {'; '.join(parts)}."))
+
+    perf = pillar_results.get("performance") or {}
+    if perf.get("issues"):
+        ev = perf.get("evidence") or {}
+        parts = []
+        if "slow_load" in perf["issues"]:
+            parts.append(f"page load took {ev.get('load_time_sec')}s")
+        if "server_delay" in perf["issues"]:
+            parts.append(f"TTFB measured {ev.get('ttfb_ms')}ms")
+        if "heavy_page" in perf["issues"]:
+            parts.append(f"payload weighed {ev.get('page_weight_mb')}MB")
+        if "excessive_dom" in perf["issues"]:
+            parts.append(f"DOM contains {ev.get('dom_nodes')} nodes")
+        if parts:
+            receipts.append(_clean_single_line(f"Performance: {'; '.join(parts)}."))
+
+    seo = pillar_results.get("seo") or {}
+    if seo.get("issues"):
+        ev = seo.get("evidence") or {}
+        parts = []
+        if "missing_or_short_title" in seo["issues"]:
+            parts.append(f"<title> is {ev.get('title_len')} chars")
+        elif "title_too_long" in seo["issues"]:
+            parts.append(f"<title> is {ev.get('title_len')} chars")
+        if "missing_meta_description" in seo["issues"]:
+            parts.append("missing meta description")
+        if "missing_h1" in seo["issues"]:
+            parts.append("missing <h1> heading")
+        if "missing_local_schema" in seo["issues"]:
+            parts.append("missing LocalBusiness JSON-LD schema")
+        if parts:
+            receipts.append(_clean_single_line(f"SEO: {'; '.join(parts)}."))
+
+    return {
+        "pillars": pillar_results,
+        "receipts": receipts,
+    }
+
+
+def match_ad_tracker(request_url: str, ad_trackers_cfg: Optional[Dict[str, List[str]]] = None) -> Optional[Tuple[str, str]]:
+    """Matches an outgoing request URL against configured ad-tracker patterns."""
+    if not request_url:
+        return None
+    trackers = ad_trackers_cfg if ad_trackers_cfg is not None else DEFAULT_AD_TRACKERS
+    url_lower = request_url.lower()
+    for platform, patterns in trackers.items():
+        if not isinstance(patterns, list):
+            continue
+        for pattern in patterns:
+            pat_str = str(pattern).strip()
+            if pat_str and pat_str.lower() in url_lower:
+                return platform, pat_str
+    return None
+
+
+def format_ad_signals_json(matched_signals: Dict[str, Set[str]]) -> str:
+    """Serializes deduplicated ad-tracker platforms and matched patterns to compact JSON."""
+    payload = {
+        "platforms": sorted(matched_signals.keys()),
+        "signals": {platform: sorted(patterns) for platform, patterns in sorted(matched_signals.items())},
+    }
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def resolve_screenshot_paths(
+    lead_id: int,
+    configured_dir: str = "data/screenshots",
+    screenshots_dir: Optional[str] = None,
+) -> Tuple[str, str]:
+    """
+    Resolves the filesystem target path and portable relative POSIX DB path for a lead screenshot.
+    Paths inside PROJECT_ROOT store their relative POSIX path (e.g. 'data/screenshots/lead_42.jpg');
+    external temp directories store 'screenshots/lead_42.jpg' with no drive letters or '..' traversal.
+    """
+    target_dir = (screenshots_dir or configured_dir or "data/screenshots").strip()
+    abs_dir = os.path.abspath(target_dir) if os.path.isabs(target_dir) else os.path.abspath(os.path.join(PROJECT_ROOT, target_dir))
+    filename = f"lead_{lead_id}.jpg"
+    abs_file = Path(abs_dir).resolve() / filename
+    project_root_resolved = Path(PROJECT_ROOT).resolve()
+    try:
+        rel = abs_file.relative_to(project_root_resolved)
+        rel_db_path = rel.as_posix()
+    except ValueError:
+        rel_db_path = f"screenshots/{filename}"
+    return str(abs_file), rel_db_path
+
+
+async def capture_mobile_screenshot(
+    page,
+    lead_id: int,
+    screenshots_cfg: Optional[Dict[str, Any]] = None,
+    screenshots_dir: Optional[str] = None,
+) -> Optional[str]:
+    """Captures an above-the-fold mobile JPEG screenshot and returns its relative POSIX DB path."""
+    cfg = screenshots_cfg or {}
+    if not cfg.get("enabled", True):
+        return None
+
+    abs_file_path, rel_db_path = resolve_screenshot_paths(
+        lead_id=lead_id,
+        configured_dir=cfg.get("dir", "data/screenshots"),
+        screenshots_dir=screenshots_dir,
+    )
+    try:
+        os.makedirs(os.path.dirname(abs_file_path), exist_ok=True)
+        await page.screenshot(
+            path=abs_file_path,
+            type="jpeg",
+            quality=int(cfg.get("quality", 70)),
+            full_page=bool(cfg.get("full_page", False)),
+            timeout=5000,
+        )
+        return rel_db_path
+    except Exception as exc:
+        logging.debug(f"Mobile screenshot skipped for [{lead_id}]: {exc}")
+        return None
+
+
+def _extract_us_states_from_link(href: str, text: str) -> Set[str]:
+    """Extracts canonical 2-letter US state codes from strictly delimited location link href/text."""
+    found: Set[str] = set()
+
+    if text:
+        text_stripped = text.strip()
+        text_lower = text_stripped.lower()
+        for state_name, code in _US_STATE_NAME_TO_CODE.items():
+            if re.search(rf"\b{re.escape(state_name)}\b", text_lower):
+                found.add(code)
+
+        # Comma-delimited uppercase codes (e.g., "Dallas, TX" or "Austin, TX 78701")
+        for m in re.finditer(r",\s*([A-Z]{2})(?=\s|$|[.,;:\-\)\d])", text_stripped):
+            code = m.group(1).lower()
+            if code in _US_STATE_CODE_TO_NAME:
+                found.add(code)
+
+        # Space-delimited uppercase code before ZIP or at end of mixed-case text (e.g., "Dallas TX")
+        if not text_stripped.isupper():
+            for m in re.finditer(r"(?:^|\s)([A-Z]{2})(?=\s+\d{5}\b|$)", text_stripped):
+                code = m.group(1).lower()
+                if code in _US_STATE_CODE_TO_NAME:
+                    found.add(code)
+
+    if href:
+        try:
+            path_lower = urllib.parse.urlparse(href).path.lower()
+        except Exception:
+            path_lower = ""
+        if path_lower:
+            for state_name, code in _US_STATE_NAME_TO_CODE.items():
+                slug_pat = state_name.replace(" ", r"[-_]")
+                if re.search(rf"(?:^|[/\-_]){slug_pat}(?:$|[/\-_])", path_lower):
+                    found.add(code)
+
+            # Strictly delimited 2-letter segment or city-state suffix (e.g., "/tx/", "-tx/", "-tx")
+            for m in re.finditer(r"(?:([a-z0-9]+)-|/)([a-z]{2})(?=/|$)", path_lower):
+                prefix_word = m.group(1) or ""
+                code = m.group(2)
+                if code not in _US_STATE_CODE_TO_NAME:
+                    continue
+                if code in _AMBIGUOUS_STATE_CODES and prefix_word in _NON_CITY_SLUG_PREFIXES:
+                    continue
+                if code in _AMBIGUOUS_STATE_CODES and not prefix_word and f"/{code}/" not in path_lower:
+                    continue
+                found.add(code)
+
+    return found
+
+
+def detect_chain_signals(
+    page_url: str,
+    body_text: str,
+    raw_links: List[Dict[str, Any]],
+    chain_cfg: Optional[Dict[str, Any]] = None,
+) -> int:
+    """
+    Detects chain/franchise signals using:
+      1. Configured branch URL patterns on the final loaded page_url only.
+      2. Configured franchise keywords in visible page body text.
+      3. Multi-state presence (>= min_us_states_for_chain distinct US states) across anchor links.
+    Returns 1 if chain/franchise signals are detected, else 0.
+    """
+    cfg = chain_cfg if chain_cfg is not None else DEFAULT_CHAIN_DETECTION
+    branch_patterns = cfg.get("branch_url_patterns", DEFAULT_CHAIN_DETECTION["branch_url_patterns"])
+    franchise_keywords = cfg.get("franchise_keywords", DEFAULT_CHAIN_DETECTION["franchise_keywords"])
+    min_states = int(cfg.get("min_us_states_for_chain", DEFAULT_CHAIN_DETECTION["min_us_states_for_chain"]))
+
+    if page_url:
+        try:
+            parsed_path = urllib.parse.urlparse(page_url).path.lower()
+        except Exception:
+            parsed_path = page_url.lower()
+        for pat in branch_patterns:
+            pat_lower = str(pat).strip().lower()
+            if pat_lower and pat_lower in parsed_path:
+                return 1
+
+    if body_text:
+        text_lower = body_text.lower()
+        for kw in franchise_keywords:
+            kw_lower = str(kw).strip().lower()
+            if kw_lower and re.search(rf"\b{re.escape(kw_lower)}\b", text_lower):
+                return 1
+
+    distinct_states: Set[str] = set()
+    for link in raw_links or []:
+        if not isinstance(link, dict):
+            continue
+        href = str(link.get("href") or "")
+        text = str(link.get("text") or "")
+        distinct_states.update(_extract_us_states_from_link(href, text))
+        if len(distinct_states) >= min_states:
+            return 1
+
+    return 0
+
+
 def _should_preserve_status(lead: Dict[str, Any]) -> bool:
     """
     Determines whether a lead's existing status and status_reason should be preserved
@@ -518,7 +1557,7 @@ def _should_preserve_status(lead: Dict[str, Any]) -> bool:
     are preserved, while automated disqualifications (e.g. Healthy Website) can re-evaluate.
     """
     status = (lead.get("status") or "").strip().lower()
-    if status in {"contacted", "replied", "won", "lost", "deferred"}:
+    if status in {"contacted", "replied", "won", "lost", "closed_won", "closed_lost", "deferred"}:
         return True
 
     if status == "disqualified":
@@ -546,8 +1585,9 @@ async def audit_single_site(
     context: BrowserContext,
     lead: Dict[str, Any],
     config: Dict[str, Any],
-    semaphore: asyncio.Semaphore
-) -> None:
+    semaphore: asyncio.Semaphore,
+    screenshots_dir: Optional[str] = None,
+) -> bool:
     """
     Audits speed, mobile responsiveness, bloat, conversion factors, and contacts for a single website.
     Features:
@@ -584,13 +1624,13 @@ async def audit_single_site(
         "ratings", "satisfaction", "family-owned", "locally-owned", "years"
     ])
     social_stop_tokens = auditor_cfg.get("social_stop_tokens", None)
+    v3_cfg = config.get("v3_evidence") or {}
+    screenshots_cfg = v3_cfg.get("screenshots") or {}
+    ad_trackers_cfg = v3_cfg.get("ad_trackers") or DEFAULT_AD_TRACKERS
+    chain_cfg = v3_cfg.get("chain_detection") or DEFAULT_CHAIN_DETECTION
+    pillar_cfg = config.get("v3_audit_pillars") or DEFAULT_V3_AUDIT_PILLARS
 
-    eval_cfg = {
-        "embed_domains": form_embed_domains,
-        "form_keywords": form_keywords,
-        "credit_patterns": agency_credit_patterns,
-        "trust_keywords": trust_keywords
-    }
+    eval_cfg = build_homepage_eval_cfg(config)
 
     lead_id = lead["id"]
     url = lead.get("website_url") or ""
@@ -599,6 +1639,8 @@ async def audit_single_site(
 
     total_bytes = 0
     capturing_homepage_bytes = True
+    matched_ad_signals: Dict[str, Set[str]] = {}
+    screenshot_path: Optional[str] = None
 
     async with semaphore:
         logging.info(f"Auditing [{lead_id}]: {url}")
@@ -625,334 +1667,173 @@ async def audit_single_site(
             except Exception:
                 pass
 
+        def on_request(request):
+            try:
+                hit = match_ad_tracker(request.url, ad_trackers_cfg)
+                if hit:
+                    platform, pattern = hit
+                    matched_ad_signals.setdefault(platform, set()).add(pattern)
+            except Exception:
+                pass
+
         page.on("response", on_response)
+        page.on("request", on_request)
 
         page_timeout_ms = auditor_cfg.get("page_timeout_ms", 25000)
         hydration_wait_ms = auditor_cfg.get("hydration_wait_ms", 4000)
 
         try:
-            t_start = time.perf_counter()
-            timed_out_load = False
             try:
-                await page.goto(url, timeout=page_timeout_ms, wait_until="load")
-            except Exception as nav_err:
-                err_str = str(nav_err).lower()
-                if "timeout" in err_str:
-                    timed_out_load = True
-                    logging.info(f"Page load timed out after {page_timeout_ms}ms for [{lead_id}]: {url}. Proceeding to evaluate rendered DOM...")
-                else:
-                    logging.info(f"Target [{lead_id}] unreachable / dead domain ({url}): {nav_err}")
+                t_start = time.perf_counter()
+                timed_out_load = False
+                try:
+                    await page.goto(url, timeout=page_timeout_ms, wait_until="load")
+                except Exception as nav_err:
+                    err_str = str(nav_err).lower()
+                    if "timeout" in err_str:
+                        timed_out_load = True
+                        logging.info(f"Page load timed out after {page_timeout_ms}ms for [{lead_id}]: {url}. Proceeding to evaluate rendered DOM...")
+                    else:
+                        logging.info(f"Target [{lead_id}] unreachable / dead domain ({url}): {nav_err}")
+                        phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
+                        lead_enriched = {**lead, "line_type": phone_line_type}
+                        unreach_label = f"Dead Domain / Site Unreachable: {str(nav_err)[:50]}"
+                        audit_payload = {
+                            "audit_completed": True,
+                            "has_website": True,
+                            "is_unreachable": True,
+                            "load_time_sec": -1.0,
+                            "ttfb_ms": -1,
+                            "page_weight_mb": 0.0,
+                            "dom_nodes": 0,
+                            "mobile_broken": 0,
+                            "cms_detected": "Unknown",
+                            "failed_major_test": 1,
+                            "flaw_codes": ["dead_domain"],
+                            "flaw_labels": [unreach_label],
+                            "primary_flaw_label": unreach_label,
+                            "line_type": phone_line_type,
+                            "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                            "is_chain": 0,
+                        }
+                        status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
+                        if _should_preserve_status(lead):
+                            status = lead["status"]
+                            status_reason = lead.get("status_reason") or status_reason
+                        database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
+                        return True
+
+                wall_clock_elapsed = time.perf_counter() - t_start
+
+                # Bounded hydration wait: wait for networkidle or poll until content stabilizes
+                hydration_deadline = asyncio.get_event_loop().time() + (hydration_wait_ms / 1000.0)
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=min(3000, hydration_wait_ms))
+                except Exception:
+                    pass
+
+                last_dom_count = -1
+                last_text_len = -1
+                while asyncio.get_event_loop().time() < hydration_deadline:
+                    try:
+                        dom_stats = await page.evaluate("""() => {
+                            const textLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
+                            const nodeCount = document.querySelectorAll('*').length;
+                            return { textLen, nodeCount };
+                        }""")
+                        curr_text_len = dom_stats.get("textLen", 0)
+                        curr_node_count = dom_stats.get("nodeCount", 0)
+
+                        if curr_text_len >= 200 and curr_node_count == last_dom_count and curr_text_len == last_text_len:
+                            break
+
+                        last_dom_count = curr_node_count
+                        last_text_len = curr_text_len
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.5)
+
+                # Freeze total_bytes after homepage load & hydration before scrolling or subpage visits
+                capturing_homepage_bytes = False
+
+                # Check if challenge / security interstitial screen
+                challenge_indicators = [
+                    "robot challenge screen", "just a moment", "attention required",
+                    "security check", "verify you are human", "sgcaptcha",
+                    "one moment, please", "one moment", "ddos-guard",
+                    "checking your browser", "ray id:", "cloudflare"
+                ]
+                title = (await page.title()).lower()
+                cur_url = page.url.lower()
+
+                if any(ind in title for ind in challenge_indicators) or any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea", "/challenge-platform/"]):
+                    logging.info(f"Security challenge screen detected for [{lead_id}]: {url}. Waiting for resolution...")
+                    for _ in range(5):
+                        await page.wait_for_timeout(1000)
+                        title = (await page.title()).lower()
+                        cur_url = page.url.lower()
+                        if not any(ind in title for ind in challenge_indicators) and not any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea"]):
+                            break
+
+                # If still gated by host firewall or net error
+                if any(ind in title for ind in challenge_indicators) or any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea"]) or "chrome-error:" in cur_url:
+                    logging.info(f"Target [{lead_id}] is gated by host security challenge / firewall ({page.url}).")
                     phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
                     lead_enriched = {**lead, "line_type": phone_line_type}
-                    unreach_label = f"Dead Domain / Site Unreachable: {str(nav_err)[:50]}"
                     audit_payload = {
                         "audit_completed": True,
                         "has_website": True,
-                        "is_unreachable": True,
-                        "load_time_sec": -1.0,
-                        "ttfb_ms": -1,
-                        "page_weight_mb": 0.0,
+                        "is_unreachable": False,
+                        "is_bot_gated": True,
+                        "load_time_sec": 1.0,
+                        "ttfb_ms": 200,
+                        "page_weight_mb": 0.05,
                         "dom_nodes": 0,
                         "mobile_broken": 0,
-                        "cms_detected": "Unknown",
-                        "failed_major_test": 1,
-                        "flaw_codes": ["dead_domain"],
-                        "flaw_labels": [unreach_label],
-                        "primary_flaw_label": unreach_label,
-                        "line_type": phone_line_type
+                        "cms_detected": "Protected (Host Security / Cloudflare / SiteGround)",
+                        "failed_major_test": 0,
+                        "flaw_codes": ["bot_challenge_gated"],
+                        "flaw_labels": ["Protected by Host Security / Bot Gate (Manual Verification Required)"],
+                        "primary_flaw_label": "Protected by Host Security / Bot Gate (Manual Verification Required)",
+                        "line_type": phone_line_type,
+                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                        "is_chain": 0,
                     }
                     status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
                     if _should_preserve_status(lead):
                         status = lead["status"]
                         status_reason = lead.get("status_reason") or status_reason
                     database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
-                    return
+                    return True
 
-            wall_clock_elapsed = time.perf_counter() - t_start
-
-            # Bounded hydration wait: wait for networkidle or poll until content stabilizes
-            hydration_deadline = asyncio.get_event_loop().time() + (hydration_wait_ms / 1000.0)
-            try:
-                await page.wait_for_load_state("networkidle", timeout=min(3000, hydration_wait_ms))
-            except Exception:
-                pass
-
-            last_dom_count = -1
-            last_text_len = -1
-            while asyncio.get_event_loop().time() < hydration_deadline:
+                # Scroll down to trigger lazy loading of images, footer content, social links, and forms
                 try:
-                    dom_stats = await page.evaluate("""() => {
-                        const textLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
-                        const nodeCount = document.querySelectorAll('*').length;
-                        return { textLen, nodeCount };
-                    }""")
-                    curr_text_len = dom_stats.get("textLen", 0)
-                    curr_node_count = dom_stats.get("nodeCount", 0)
-
-                    if curr_text_len >= 200 and curr_node_count == last_dom_count and curr_text_len == last_text_len:
-                        break
-
-                    last_dom_count = curr_node_count
-                    last_text_len = curr_text_len
+                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+                    await page.wait_for_timeout(300)
+                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    await page.wait_for_timeout(400)
+                    await page.evaluate("window.scrollTo(0, 0)")
                 except Exception:
                     pass
-                await asyncio.sleep(0.5)
 
-            # Freeze total_bytes after homepage load & hydration before scrolling or subpage visits
-            capturing_homepage_bytes = False
-            try:
-                page.remove_listener("response", on_response)
-            except Exception:
-                pass
-
-            # Check if challenge / security interstitial screen
-            challenge_indicators = [
-                "robot challenge screen", "just a moment", "attention required",
-                "security check", "verify you are human", "sgcaptcha",
-                "one moment, please", "one moment", "ddos-guard",
-                "checking your browser", "ray id:", "cloudflare"
-            ]
-            title = (await page.title()).lower()
-            cur_url = page.url.lower()
-
-            if any(ind in title for ind in challenge_indicators) or any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea", "/challenge-platform/"]):
-                logging.info(f"Security challenge screen detected for [{lead_id}]: {url}. Waiting for resolution...")
-                for _ in range(5):
-                    await page.wait_for_timeout(1000)
-                    title = (await page.title()).lower()
-                    cur_url = page.url.lower()
-                    if not any(ind in title for ind in challenge_indicators) and not any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea"]):
-                        break
-
-            # If still gated by host firewall or net error
-            if any(ind in title for ind in challenge_indicators) or any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea"]) or "chrome-error:" in cur_url:
-                logging.info(f"Target [{lead_id}] is gated by host security challenge / firewall ({page.url}).")
-                phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
-                lead_enriched = {**lead, "line_type": phone_line_type}
-                audit_payload = {
-                    "audit_completed": True,
-                    "has_website": True,
-                    "is_unreachable": False,
-                    "is_bot_gated": True,
-                    "load_time_sec": 1.0,
-                    "ttfb_ms": 200,
-                    "page_weight_mb": 0.05,
-                    "dom_nodes": 0,
-                    "mobile_broken": 0,
-                    "cms_detected": "Protected (Host Security / Cloudflare / SiteGround)",
-                    "failed_major_test": 0,
-                    "flaw_codes": ["bot_challenge_gated"],
-                    "flaw_labels": ["Protected by Host Security / Bot Gate (Manual Verification Required)"],
-                    "primary_flaw_label": "Protected by Host Security / Bot Gate (Manual Verification Required)",
-                    "line_type": phone_line_type
-                }
-                status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
-                if _should_preserve_status(lead):
-                    status = lead["status"]
-                    status_reason = lead.get("status_reason") or status_reason
-                database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
-                return
-
-            # Scroll down to trigger lazy loading of images, footer content, social links, and forms
-            try:
-                await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
-                await page.wait_for_timeout(300)
-                await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                await page.wait_for_timeout(400)
-                await page.evaluate("window.scrollTo(0, 0)")
-            except Exception:
-                pass
+                screenshot_path = await capture_mobile_screenshot(
+                    page,
+                    lead_id=lead_id,
+                    screenshots_cfg=screenshots_cfg,
+                    screenshots_dir=screenshots_dir,
+                )
+            finally:
+                try:
+                    page.remove_listener("request", on_request)
+                except Exception:
+                    pass
+                try:
+                    page.remove_listener("response", on_response)
+                except Exception:
+                    pass
 
             # Evaluate technical performance metrics on homepage
-            metrics = await page.evaluate(r"""(cfg) => {
-                const embedDomains = cfg.embed_domains || [];
-                const formKeywords = cfg.form_keywords || [];
-                const creditPatterns = cfg.credit_patterns || [];
-                const trustKeywords = cfg.trust_keywords || [];
-
-                const nav = performance.getEntriesByType('navigation')[0];
-                let loadTimeSec = 0;
-                let ttfbMs = 0;
-                if (nav) {
-                    if (nav.loadEventEnd > 0 && nav.startTime >= 0 && (nav.loadEventEnd - nav.startTime) > 0) {
-                        loadTimeSec = (nav.loadEventEnd - nav.startTime) / 1000;
-                    } else if (nav.duration > 0) {
-                        loadTimeSec = nav.duration / 1000;
-                    }
-                    ttfbMs = Math.round(nav.responseStart - nav.requestStart);
-                }
-                const allNodes = document.querySelectorAll('*');
-                const domNodes = allNodes.length;
-                const mobileBroken = document.documentElement.scrollWidth > (window.innerWidth + 5);
-
-                // Text content length measured from document.body
-                let totalText = 0;
-                if (document.body && document.body.innerText) {
-                    totalText = document.body.innerText.trim().length;
-                }
-
-                // Meaningful project images (excluding 1x1 tracking pixels)
-                const images = Array.from(document.querySelectorAll('img')).filter(img => {
-                    const rect = img.getBoundingClientRect();
-                    const isNotTiny = (img.naturalWidth > 50 || rect.width > 50 || img.width > 50) && (img.naturalHeight > 50 || rect.height > 50 || img.height > 50);
-                    const src = (img.src || '').toLowerCase();
-                    const isNotPixel = !src.includes('pixel') && !src.includes('analytics') && !src.includes('data:image/svg') && !src.includes('spacer');
-                    return isNotTiny && isNotPixel;
-                });
-
-                // Background images on key container sections
-                const bgElements = Array.from(document.querySelectorAll('header, section, div.hero, div.banner, div.slide, div.gallery')).filter(el => {
-                    const bg = window.getComputedStyle(el).backgroundImage;
-                    return bg && bg.startsWith('url(') && !bg.includes('data:image/svg');
-                });
-                const totalImageCount = images.length + bgElements.length;
-
-                // Lead capture & tap-to-call checks
-                const hasTelLink = document.querySelectorAll('a[href^="tel:"]').length > 0;
-
-                // Detect embedded form iframe
-                let formIframeSrc = null;
-                const iframes = Array.from(document.querySelectorAll('iframe'));
-                for (const ifr of iframes) {
-                    const src = (ifr.src || '').toLowerCase();
-                    if (embedDomains.some(d => src.includes(d))) {
-                        formIframeSrc = ifr.src;
-                        break;
-                    }
-                }
-
-                // Detect real on-page form (excluding search-only forms)
-                const forms = Array.from(document.querySelectorAll('form'));
-                const hasRealForm = forms.some(f => {
-                    const action = (f.getAttribute('action') || '').toLowerCase();
-                    if (action.includes('search') || f.getAttribute('role') === 'search') return false;
-                    const inputs = Array.from(f.querySelectorAll('input, textarea, select'));
-                    const nonSearchInputs = inputs.filter(inp => {
-                        const t = (inp.getAttribute('type') || 'text').toLowerCase();
-                        const n = (inp.getAttribute('name') || '').toLowerCase();
-                        return t !== 'search' && t !== 'hidden' && !n.includes('search') && n !== 's';
-                    });
-                    return nonSearchInputs.length > 0;
-                });
-
-                const hasDirectInputs = document.querySelectorAll('input[type="tel"], input[type="email"], textarea').length > 0;
-                const hasOnPageFormOrEmbed = hasRealForm || hasDirectInputs || (formIframeSrc !== null);
-
-                const interactive = Array.from(document.querySelectorAll('a, button, input[type="submit"]')).map(el => ((el.innerText || el.value || '')).toLowerCase());
-                const hasCta = interactive.some(t => formKeywords.some(kw => t.includes(kw)));
-                const hasLeadCapture = (hasOnPageFormOrEmbed || hasCta);
-
-                // Sticky header screen takeover (ignore hidden elements, overlays, drawers, and modal backdrops)
-                let maxStickyPct = 0;
-                allNodes.forEach(el => {
-                    const style = window.getComputedStyle(el);
-                    if (style.position === 'fixed' || style.position === 'sticky') {
-                        if (
-                            style.display === 'none' ||
-                            style.visibility === 'hidden' ||
-                            parseFloat(style.opacity || '1') === 0 ||
-                            style.pointerEvents === 'none'
-                        ) {
-                            return;
-                        }
-                        const rect = el.getBoundingClientRect();
-                        if (rect.height <= 0) return;
-
-                        if (
-                            rect.top <= 10 &&
-                            rect.width > (window.innerWidth * 0.8) &&
-                            rect.height < (window.innerHeight * 0.60)
-                        ) {
-                            const pct = Math.round((rect.height / window.innerHeight) * 100);
-                            if (pct > maxStickyPct) maxStickyPct = pct;
-                        }
-                    }
-                });
-
-                // Foundational trust anchors
-                const bodyText = (document.body ? document.body.innerText || '' : '').toLowerCase();
-                const trustSignals = trustKeywords.filter(kw => bodyText.includes(kw)).length;
-
-                // Helper: detect if an anchor is inside an agency credit container
-                const BLOCK_CONTAINER_TAGS = new Set(['BODY', 'MAIN', 'FOOTER', 'HEADER', 'NAV', 'SECTION', 'ASIDE']);
-                function isAgencyCredit(a) {
-                    let curr = a;
-                    for (let i = 0; i < 3; i++) {
-                        if (!curr) break;
-                        if (i > 0 && BLOCK_CONTAINER_TAGS.has((curr.tagName || '').toUpperCase())) {
-                            break;
-                        }
-                        const pText = (curr.innerText || curr.textContent || '').trim().toLowerCase();
-                        const linkCount = curr.querySelectorAll ? curr.querySelectorAll('a[href]').length : 0;
-                        if (i > 0 && (pText.length > 140 || linkCount > 3)) {
-                            break;
-                        }
-                        if (creditPatterns.some(pat => pText.includes(pat))) {
-                            return true;
-                        }
-                        curr = curr.parentElement;
-                    }
-                    return false;
-                }
-
-                // Extract all anchor links with text and credit flag
-                const rawLinks = Array.from(document.querySelectorAll('a[href]')).map(a => ({
-                    href: a.href,
-                    text: (a.innerText || a.getAttribute('aria-label') || '').trim(),
-                    is_credit: isAgencyCredit(a)
-                }));
-
-                // Form URL resolution
-                let resolvedFormUrl = null;
-                const sameDomainAnchors = [];
-                const externalFormAnchors = [];
-                const pageHost = window.location.hostname.replace(/^www\./, '').toLowerCase();
-
-                for (const a of rawLinks) {
-                    if (a.is_credit || !a.href || a.href.startsWith('tel:') || a.href.startsWith('mailto:') || a.href.startsWith('javascript:')) {
-                        continue;
-                    }
-                    try {
-                        const u = new URL(a.href, window.location.origin);
-                        const aHost = u.hostname.replace(/^www\./, '').toLowerCase();
-                        const fullStr = (u.pathname + u.search + ' ' + a.text).toLowerCase();
-                        const isMatch = formKeywords.some(kw => fullStr.includes(kw));
-
-                        if (isMatch) {
-                            if (aHost === pageHost || aHost === '') {
-                                sameDomainAnchors.push(a.href);
-                            } else if (embedDomains.some(d => aHost.includes(d) || u.href.toLowerCase().includes(d))) {
-                                externalFormAnchors.push(a.href);
-                            }
-                        }
-                    } catch (e) {}
-                }
-
-                if (sameDomainAnchors.length > 0) {
-                    resolvedFormUrl = sameDomainAnchors[0];
-                } else if (formIframeSrc) {
-                    resolvedFormUrl = formIframeSrc;
-                } else if (hasRealForm || hasDirectInputs) {
-                    resolvedFormUrl = window.location.href;
-                } else if (externalFormAnchors.length > 0) {
-                    resolvedFormUrl = externalFormAnchors[0];
-                }
-
-                return {
-                    load_time_sec: Math.max(0, loadTimeSec),
-                    ttfb_ms: Math.max(0, ttfbMs),
-                    dom_nodes: domNodes,
-                    mobile_broken: mobileBroken ? 1 : 0,
-                    text_length: totalText,
-                    image_count: totalImageCount,
-                    has_lead_capture: hasLeadCapture ? 1 : 0,
-                    has_tel_link: hasTelLink ? 1 : 0,
-                    sticky_header_pct: maxStickyPct,
-                    trust_signals: trustSignals,
-                    form_url: resolvedFormUrl,
-                    raw_links: rawLinks
-                };
-            }""", eval_cfg)
+            metrics = await page.evaluate(HOMEPAGE_AUDIT_JS, eval_cfg)
 
             try:
                 html_content = await page.content()
@@ -1032,76 +1913,7 @@ async def audit_single_site(
                         await sub_page.goto(sub_url, timeout=10000, wait_until="domcontentloaded")
                         await sub_page.wait_for_timeout(600)
 
-                        sub_metrics = await sub_page.evaluate(r"""(cfg) => {
-                            const embedDomains = cfg.embed_domains || [];
-                            const creditPatterns = cfg.credit_patterns || [];
-
-                            const BLOCK_CONTAINER_TAGS = new Set(['BODY', 'MAIN', 'FOOTER', 'HEADER', 'NAV', 'SECTION', 'ASIDE']);
-                            function isAgencyCredit(a) {
-                                let curr = a;
-                                for (let i = 0; i < 3; i++) {
-                                    if (!curr) break;
-                                    if (i > 0 && BLOCK_CONTAINER_TAGS.has((curr.tagName || '').toUpperCase())) {
-                                        break;
-                                    }
-                                    const pText = (curr.innerText || curr.textContent || '').trim().toLowerCase();
-                                    const linkCount = curr.querySelectorAll ? curr.querySelectorAll('a[href]').length : 0;
-                                    if (i > 0 && (pText.length > 140 || linkCount > 3)) {
-                                        break;
-                                    }
-                                    if (creditPatterns.some(pat => pText.includes(pat))) {
-                                        return true;
-                                    }
-                                    curr = curr.parentElement;
-                                }
-                                return false;
-                            }
-
-                            const links = Array.from(document.querySelectorAll('a[href]'))
-                                .filter(a => !isAgencyCredit(a))
-                                .map(a => a.href);
-
-                            let formIframe = false;
-                            for (const ifr of Array.from(document.querySelectorAll('iframe'))) {
-                                const src = (ifr.src || '').toLowerCase();
-                                if (embedDomains.some(d => src.includes(d))) {
-                                    formIframe = true;
-                                    break;
-                                }
-                            }
-
-                            // Detect real on-page form (excluding search-only forms)
-                            const forms = Array.from(document.querySelectorAll('form'));
-                            const hasRealForm = forms.some(f => {
-                                const action = (f.getAttribute('action') || '').toLowerCase();
-                                const role = (f.getAttribute('role') || '').toLowerCase();
-                                if (role === 'search' || action.includes('search')) return false;
-                                const inputs = Array.from(f.querySelectorAll('input, textarea, select'));
-                                const nonSearchInputs = inputs.filter(inp => {
-                                    const t = (inp.getAttribute('type') || 'text').toLowerCase();
-                                    const n = (inp.getAttribute('name') || '').toLowerCase();
-                                    return t !== 'search' && t !== 'hidden' && !n.includes('search') && n !== 's';
-                                });
-                                return nonSearchInputs.length > 0;
-                            });
-
-                            const hasDirectInputs = Array.from(document.querySelectorAll('input[type="tel"], input[type="email"], textarea')).some(el => {
-                                const parentForm = el.closest('form');
-                                if (parentForm) {
-                                    const action = (parentForm.getAttribute('action') || '').toLowerCase();
-                                    const role = (parentForm.getAttribute('role') || '').toLowerCase();
-                                    if (role === 'search' || action.includes('search')) return false;
-                                }
-                                return true;
-                            });
-
-                            const hasForm = hasRealForm || hasDirectInputs || formIframe;
-
-                            return {
-                                links: links,
-                                has_form: hasForm
-                            };
-                        }""", eval_cfg)
+                        sub_metrics = await sub_page.evaluate(SUBPAGE_AUDIT_JS, eval_cfg)
 
                         sub_links = sub_metrics.get("links", [])
                         sub_socials = extract_social_links(sub_links, business_name=business_name, clean_domain=clean_domain, stop_tokens=social_stop_tokens)
@@ -1241,14 +2053,43 @@ async def audit_single_site(
             if not phone_line_type or phone_line_type == "Unknown":
                 phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
 
-            existing_wa_src = (
-                lead.get("whatsapp_source")
-                or (lead.get("audit_json") if isinstance(lead.get("audit_json"), dict) else {}).get("whatsapp_source")
-            )
+            raw_audit = lead.get("audit_json")
+            audit_dict: Dict[str, Any] = {}
+            if isinstance(raw_audit, dict):
+                audit_dict = raw_audit
+            elif isinstance(raw_audit, str) and raw_audit.strip():
+                try:
+                    parsed_audit = json.loads(raw_audit)
+                    if isinstance(parsed_audit, dict):
+                        audit_dict = parsed_audit
+                except Exception:
+                    audit_dict = {}
+            existing_wa_src = lead.get("whatsapp_source") or audit_dict.get("whatsapp_source")
             verified_wa_url = whatsapp_url if is_whatsapp_active else None
             if not verified_wa_url and lead.get("whatsapp_url"):
                 if existing_wa_src != "mobile_registry" and whatsapp_source != "mobile_registry":
                     verified_wa_url = lead.get("whatsapp_url")
+
+            ad_signals_json = format_ad_signals_json(matched_ad_signals)
+            is_chain = detect_chain_signals(
+                page_url=page.url,
+                body_text=metrics.get("body_text", ""),
+                raw_links=metrics.get("raw_links", []),
+                chain_cfg=chain_cfg,
+            )
+            pillar_results = evaluate_six_pillars(
+                dom_signals=metrics,
+                perf_metrics={
+                    "load_time_sec": load_time_sec,
+                    "ttfb_ms": ttfb_ms,
+                    "page_weight_mb": page_weight_mb,
+                    "dom_nodes": dom_nodes,
+                },
+                page_url=page.url,
+                pillar_cfg=pillar_cfg,
+                perf_thresholds=thresholds,
+            )
+            audit_receipts_json = json.dumps(build_audit_receipts(pillar_results), separators=(",", ":"))
 
             audit_payload = {
                 "audit_completed": True,
@@ -1282,7 +2123,11 @@ async def audit_single_site(
                 "is_whatsapp_active": bool(is_whatsapp_active),
                 "whatsapp_source": whatsapp_source,
                 "form_url": metrics.get("form_url") or lead.get("form_url"),
-                "line_type": phone_line_type or lead.get("line_type")
+                "line_type": phone_line_type or lead.get("line_type"),
+                "screenshot_path": screenshot_path,
+                "ad_signals_json": ad_signals_json,
+                "is_chain": is_chain,
+                "audit_receipts_json": audit_receipts_json,
             }
 
             lead_enriched = {
@@ -1305,9 +2150,11 @@ async def audit_single_site(
                 status_reason = lead.get("status_reason") or status_reason
             database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
             logging.info(f"[Audit Completed] ID {lead_id} -> {status} ({status_reason}, Score: {priority_score}) | Flaws: {primary_flaw_label}")
+            return True
 
         except Exception as e:
             logging.error(f"Unexpected audit error for ID {lead_id} ({url}): {e}", exc_info=True)
+            return False
         finally:
             if not page.is_closed():
                 await page.close()
@@ -1381,6 +2228,46 @@ def recover_missing_website(business_name: str, city: str, excluded_domains: Opt
     return None
 
 
+def _audit_no_website_single_lead(
+    lead: Dict[str, Any],
+    config: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> None:
+    """Classifies a single Path B (no-website) lead, preserving manual/post-outreach status."""
+    resolved_db = db_path or config["app"]["db_path"]
+    lead_id = lead["id"]
+    phone = lead.get("clean_phone")
+    phone_line_type = classify_phone_line(phone, db_path=resolved_db)
+    lead_enriched = {**lead, "website_url": None, "line_type": phone_line_type}
+
+    pillar_cfg = config.get("v3_audit_pillars") or DEFAULT_V3_AUDIT_PILLARS
+    pillar_results = evaluate_six_pillars(
+        dom_signals={"has_lead_capture": 0, "has_tel_link": 0, "text_length": 0},
+        perf_metrics={},
+        page_url="",
+        pillar_cfg=pillar_cfg,
+        perf_thresholds=config.get("auditor", {}).get("thresholds", {}),
+    )
+
+    audit_payload = {
+        "audit_completed": True,
+        "has_website": False,
+        "is_unreachable": False,
+        "failed_major_test": 1,
+        "flaw_codes": ["no_website"],
+        "flaw_labels": ["No Website Present"],
+        "primary_flaw_label": "No Website Present",
+        "line_type": phone_line_type or lead.get("line_type") or "Unknown",
+        "is_chain": 0,
+        "audit_receipts_json": json.dumps(build_audit_receipts(pillar_results), separators=(",", ":")),
+    }
+    status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
+    if _should_preserve_status(lead):
+        status = lead["status"]
+        status_reason = lead.get("status_reason") or status_reason
+    database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=resolved_db)
+
+
 def process_no_website_leads(config: Dict[str, Any]) -> int:
     """Classifies Path B leads (no website) directly without browser audit."""
     db_path = config["app"]["db_path"]
@@ -1389,10 +2276,7 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
     try:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT id, clean_phone, business_name, city, review_count, maps_url,
-                   instagram_url, facebook_url, whatsapp_url, form_url,
-                   dm_email, generic_email, dm_name, dm_title, dm_linkedin,
-                   twitter_url, youtube_url, linkedin_url
+            SELECT *
             FROM leads
             WHERE (website_url IS NULL OR TRIM(website_url) = '' OR LOWER(TRIM(website_url)) IN ('none', 'n/a', 'null', 'undefined', 'unknown'))
               AND status = 'new'
@@ -1407,7 +2291,6 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
         business_name = lead.get("business_name") or ""
         city = lead.get("city") or ""
         review_count = lead.get("review_count") or 0
-        phone = lead.get("clean_phone")
 
         # Attempt to recover missing website for established businesses
         if review_count >= 5:
@@ -1427,20 +2310,7 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
                 logging.info(f"Recovered unlisted website for '{business_name}': {recovered_url}")
                 continue  # Skip marking as No Website; queued for normal audit
 
-        phone_line_type = classify_phone_line(phone, db_path=db_path)
-        lead_enriched = {**lead, "website_url": None, "line_type": phone_line_type}
-        audit_payload = {
-            "audit_completed": True,
-            "has_website": False,
-            "is_unreachable": False,
-            "failed_major_test": 1,
-            "flaw_codes": ["no_website"],
-            "flaw_labels": ["No Website Present"],
-            "primary_flaw_label": "No Website Present",
-            "line_type": phone_line_type
-        }
-        status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
-        database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
+        _audit_no_website_single_lead(lead, config, db_path=db_path)
         count += 1
 
     if count > 0:
@@ -1448,7 +2318,12 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
     return count
 
 
-async def run_site_auditor(config, re_audit: bool = False, lead_id: Optional[int] = None) -> None:
+async def run_site_auditor(
+    config,
+    re_audit: bool = False,
+    lead_id: Optional[int] = None,
+    screenshots_dir: Optional[str] = None,
+) -> None:
     """Main executor to run parallel site audits on pending leads or re-audit existing leads."""
     if isinstance(config, str):
         cfg_path = config
@@ -1513,7 +2388,7 @@ async def run_site_auditor(config, re_audit: bool = False, lead_id: Optional[int
             has_touch=True,
             locale="en-US"
         )
-        tasks = [audit_single_site(context, lead, config, semaphore) for lead in leads_to_audit]
+        tasks = [audit_single_site(context, lead, config, semaphore, screenshots_dir=screenshots_dir) for lead in leads_to_audit]
         await asyncio.gather(*tasks)
         await context.close()
         await browser.close()
@@ -1525,21 +2400,413 @@ async def run_site_auditor(config, re_audit: bool = False, lead_id: Optional[int
 run_audit_pipeline = run_site_auditor
 
 
+def _resolve_auditor_config(
+    cfg: Optional[Union[Dict[str, Any], str]] = None,
+    db_path: Optional[str] = None,
+) -> Tuple[Dict[str, Any], str]:
+    """Loads config dict (if omitted or str path) and returns a copy bound to resolved db_path."""
+    if cfg is None:
+        cfg_path = os.path.join(PROJECT_ROOT, "config.json")
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw_cfg = json.load(f)
+    elif isinstance(cfg, str):
+        cfg_path = cfg if os.path.isabs(cfg) or os.path.exists(cfg) else os.path.join(PROJECT_ROOT, cfg)
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw_cfg = json.load(f)
+    else:
+        raw_cfg = cfg
+
+    resolved_cfg = dict(raw_cfg or {})
+    app_cfg = dict(resolved_cfg.get("app") or {})
+    resolved_db = db_path or app_cfg.get("db_path") or "data/lead_pipeline.db"
+    app_cfg["db_path"] = resolved_db
+    resolved_cfg["app"] = app_cfg
+    return resolved_cfg, resolved_db
+
+
+async def _launch_mobile_browser(playwright_obj: Any, config: Dict[str, Any]) -> Tuple[Any, Any]:
+    """Launches a mobile Chromium browser and context for Path A auditing."""
+    auditor_cfg = config.get("auditor", {})
+    launch_args = auditor_cfg.get(
+        "headless_args",
+        [
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+        ],
+    )
+    mobile_user_agent = auditor_cfg.get(
+        "mobile_user_agent",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1",
+    )
+    mobile_viewport = auditor_cfg.get("mobile_viewport", {"width": 390, "height": 844})
+    browser = await playwright_obj.chromium.launch(headless=True, args=launch_args)
+    try:
+        context = await browser.new_context(
+            user_agent=mobile_user_agent,
+            viewport=mobile_viewport,
+            is_mobile=True,
+            has_touch=True,
+            locale="en-US",
+        )
+    except Exception:
+        await browser.close()
+        raise
+    return browser, context
+
+
+async def _reaudit_lead_async(
+    lead_id: int,
+    cfg: Optional[Union[Dict[str, Any], str]] = None,
+    db_path: Optional[str] = None,
+    screenshots_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Async core for single-lead Path A/Path B re-audit preserving post-outreach CRM state."""
+    resolved_cfg, resolved_db = _resolve_auditor_config(cfg, db_path=db_path)
+    database.init_db(resolved_db)
+
+    lead = database.get_lead_by_id(lead_id, db_path=resolved_db)
+    if not lead:
+        return {"ok": False, "lead": None, "error": f"Lead #{lead_id} not found."}
+
+    resolved_shots = (
+        screenshots_dir
+        or resolved_cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
+    )
+    has_website = bool(classifier.sanitize_url(lead.get("website_url")))
+
+    if not has_website:
+        try:
+            _audit_no_website_single_lead(lead, resolved_cfg, db_path=resolved_db)
+            refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
+            return {"ok": True, "lead": refreshed, "error": None}
+        except Exception as exc:
+            logging.error(f"Path B re-audit failed for ID {lead_id}: {exc}", exc_info=True)
+            refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
+            return {"ok": False, "lead": refreshed, "error": str(exc)}
+
+    semaphore = asyncio.Semaphore(1)
+    browser = None
+    context = None
+    audit_ok = True
+    try:
+        async with async_playwright() as p:
+            browser, context = await _launch_mobile_browser(p, resolved_cfg)
+            audit_ok = await audit_single_site(
+                context,
+                lead,
+                resolved_cfg,
+                semaphore,
+                screenshots_dir=resolved_shots,
+            )
+    except Exception as exc:
+        logging.error(f"Playwright re-audit error for ID {lead_id}: {exc}", exc_info=True)
+        refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
+        return {"ok": False, "lead": refreshed, "error": f"Re-audit failed: {exc}"}
+    finally:
+        if context is not None:
+            try:
+                await context.close()
+            except Exception:
+                pass
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+
+    refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
+    if audit_ok is False:
+        return {"ok": False, "lead": refreshed, "error": "Re-audit aborted due to an unexpected site audit error; existing lead data preserved."}
+    return {"ok": True, "lead": refreshed, "error": None}
+
+
+def reaudit_single_lead(
+    lead_id: int,
+    cfg: Optional[Union[Dict[str, Any], str]] = None,
+    db_path: Optional[str] = None,
+    screenshots_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Synchronously runs a full Path A/Path B v3 re-audit for one lead ID."""
+    return asyncio.run(
+        _reaudit_lead_async(
+            lead_id,
+            cfg=cfg,
+            db_path=db_path,
+            screenshots_dir=screenshots_dir,
+        )
+    )
+
+
+async def run_legacy_v2_reaudit(
+    cfg: Optional[Union[Dict[str, Any], str]] = None,
+    limit: Optional[int] = None,
+    include_contacted: bool = False,
+    db_path: Optional[str] = None,
+    screenshots_dir: Optional[str] = None,
+) -> Dict[str, int]:
+    """Batch-upgrades legacy v2 leads to v3 evidence/scores while preserving CRM history."""
+    resolved_cfg, resolved_db = _resolve_auditor_config(cfg, db_path=db_path)
+    database.init_db(resolved_db)
+
+    leads = database.get_legacy_v2_leads_for_reaudit(
+        limit=limit,
+        include_contacted=include_contacted,
+        db_path=resolved_db,
+    )
+    total = len(leads)
+    if total == 0:
+        print("[i] No legacy v2 leads need v3 upgrade.")
+        return {"total": 0, "upgraded": 0, "failed": 0}
+
+    resolved_shots = (
+        screenshots_dir
+        or resolved_cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
+    )
+    path_a = [l for l in leads if classifier.sanitize_url(l.get("website_url"))]
+    path_b = [l for l in leads if not classifier.sanitize_url(l.get("website_url"))]
+
+    upgraded = 0
+    failed = 0
+    processed = 0
+
+    for lead in path_b:
+        processed += 1
+        try:
+            _audit_no_website_single_lead(lead, resolved_cfg, db_path=resolved_db)
+            refreshed = database.get_lead_by_id(lead["id"], db_path=resolved_db) or lead
+            upgraded += 1
+            print(
+                f"[{processed}/{total}] Re-audited {refreshed.get('business_name')} -> "
+                f"{refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
+            )
+        except Exception as exc:
+            failed += 1
+            print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: {exc}")
+
+    if path_a:
+        concurrency = resolved_cfg.get("auditor", {}).get("concurrency_limit", 5)
+        semaphore = asyncio.Semaphore(concurrency)
+        browser = None
+        context = None
+        try:
+            async with async_playwright() as p:
+                browser, context = await _launch_mobile_browser(p, resolved_cfg)
+                for lead in path_a:
+                    processed += 1
+                    try:
+                        audit_ok = await audit_single_site(
+                            context,
+                            lead,
+                            resolved_cfg,
+                            semaphore,
+                            screenshots_dir=resolved_shots,
+                        )
+                        if audit_ok is False:
+                            failed += 1
+                            print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: site audit aborted")
+                            continue
+                        refreshed = database.get_lead_by_id(lead["id"], db_path=resolved_db) or lead
+                        upgraded += 1
+                        print(
+                            f"[{processed}/{total}] Re-audited {refreshed.get('business_name')} -> "
+                            f"{refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
+                        )
+                    except Exception as exc:
+                        failed += 1
+                        print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: {exc}")
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+    print(f"[+] Legacy v2->v3 upgrade complete: {upgraded}/{total} upgraded ({failed} failed).")
+    return {"total": total, "upgraded": upgraded, "failed": failed}
+
+
+async def run_all_category_reaudit(
+    cfg: Optional[Union[Dict[str, Any], str]] = None,
+    limit: Optional[int] = None,
+    with_sites_only: bool = False,
+    db_path: Optional[str] = None,
+    screenshots_dir: Optional[str] = None,
+) -> Dict[str, int]:
+    """
+    Upgrades all uncontacted leads in outreach_ready, missing_info, and deferred from any prior
+    version to the latest Auditor/Classifier without re-scraping and without touching
+    contacted or disqualified leads. No-website leads are upgraded straight in DB without
+    Playwright web auditing.
+    """
+    resolved_cfg, resolved_db = _resolve_auditor_config(cfg, db_path=db_path)
+    database.init_db(resolved_db)
+
+    counts = database.get_version_upgrade_counts(db_path=resolved_db)
+    leads = database.get_leads_for_version_upgrade(
+        limit=limit,
+        with_sites_only=with_sites_only,
+        db_path=resolved_db,
+    )
+    total = len(leads)
+    if total == 0:
+        print(
+            "[i] No eligible leads in outreach_ready, missing_info, or deferred "
+            f"(Disqualified untouched: {counts['disqualified_skipped']}, Contacted protected: {counts['contacted_protected']})."
+        )
+        return {
+            "total": 0,
+            "upgraded": 0,
+            "path_a_upgraded": 0,
+            "path_b_upgraded": 0,
+            "failed": 0,
+            "disqualified_skipped": counts["disqualified_skipped"],
+            "contacted_protected": counts["contacted_protected"],
+        }
+
+    resolved_shots = (
+        screenshots_dir
+        or resolved_cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
+    )
+    path_a = [l for l in leads if classifier.sanitize_url(l.get("website_url"))]
+    path_b = [l for l in leads if not classifier.sanitize_url(l.get("website_url"))]
+
+    print(
+        f"[*] Upgrading {total} lead(s) "
+        f"[Outreach Ready: {counts['outreach_ready']}, Missing Info: {counts['missing_info']}, Deferred: {counts['deferred']}] "
+        f"(With Website -> Playwright Auditor: {len(path_a)} | No Website -> Direct DB Upgrade: {len(path_b)} | "
+        f"Untouched Disqualified: {counts['disqualified_skipped']}, Contacted Protected: {counts['contacted_protected']})"
+    )
+
+    upgraded = 0
+    path_a_upgraded = 0
+    path_b_upgraded = 0
+    failed = 0
+    processed = 0
+
+    for lead in path_b:
+        processed += 1
+        try:
+            _audit_no_website_single_lead(lead, resolved_cfg, db_path=resolved_db)
+            refreshed = database.get_lead_by_id(lead["id"], db_path=resolved_db) or lead
+            upgraded += 1
+            path_b_upgraded += 1
+            print(
+                f"[{processed}/{total}] Direct DB upgrade (No Website): {refreshed.get('business_name')} -> "
+                f"{refreshed.get('status')} | {refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
+            )
+        except Exception as exc:
+            failed += 1
+            print(f"[{processed}/{total}] Failed direct DB upgrade for {lead.get('business_name')}: {exc}")
+
+    if path_a:
+        concurrency = max(1, int(resolved_cfg.get("auditor", {}).get("concurrency_limit", 5)))
+        semaphore = asyncio.Semaphore(concurrency)
+        browser = None
+        context = None
+        try:
+            async with async_playwright() as p:
+                browser, context = await _launch_mobile_browser(p, resolved_cfg)
+
+                async def _run_one(item: Dict[str, Any]) -> Tuple[Dict[str, Any], bool, Optional[Exception]]:
+                    try:
+                        ok = await audit_single_site(
+                            context,
+                            item,
+                            resolved_cfg,
+                            semaphore,
+                            screenshots_dir=resolved_shots,
+                        )
+                        return item, (ok is not False), None
+                    except Exception as exc:
+                        return item, False, exc
+
+                tasks = [asyncio.create_task(_run_one(item)) for item in path_a]
+                for fut in asyncio.as_completed(tasks):
+                    lead, ok, exc = await fut
+                    processed += 1
+                    if exc is not None:
+                        failed += 1
+                        print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: {exc}")
+                    elif not ok:
+                        failed += 1
+                        print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: site audit aborted")
+                    else:
+                        refreshed = database.get_lead_by_id(lead["id"], db_path=resolved_db) or lead
+                        upgraded += 1
+                        path_a_upgraded += 1
+                        print(
+                            f"[{processed}/{total}] Re-audited {refreshed.get('business_name')} -> "
+                            f"{refreshed.get('status')} | {refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
+                        )
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+    print(
+        f"[+] Category upgrade complete: {upgraded}/{total} upgraded "
+        f"(Website Auditor: {path_a_upgraded}, Direct No-Website DB: {path_b_upgraded}, Failed: {failed}). "
+        f"Untouched -> Disqualified: {counts['disqualified_skipped']}, Contacted Protected: {counts['contacted_protected']}."
+    )
+    return {
+        "total": total,
+        "upgraded": upgraded,
+        "path_a_upgraded": path_a_upgraded,
+        "path_b_upgraded": path_b_upgraded,
+        "failed": failed,
+        "disqualified_skipped": counts["disqualified_skipped"],
+        "contacted_protected": counts["contacted_protected"],
+    }
+
+
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Site Auditor")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
     parser.add_argument("--re-audit", action="store_true", help="Re-audit all existing leads in the database that have websites")
+    parser.add_argument("--reaudit-legacy", action="store_true", help="Batch-upgrade legacy v2 leads missing v3 evidence/scoring")
+    parser.add_argument(
+        "--reaudit-upgrade",
+        action="store_true",
+        help="Upgrade all outreach_ready, missing_info, and deferred leads to latest Auditor (never touches contacted or disqualified)",
+    )
+    parser.add_argument("--limit", type=int, default=None, help="Max leads to upgrade")
+    parser.add_argument("--include-contacted", action="store_true", help="Include already-contacted/closed leads when running --reaudit-legacy")
+    parser.add_argument("--with-sites-only", action="store_true", help="Only upgrade leads that have a website URL when running --reaudit-upgrade")
     parser.add_argument("--lead-id", type=int, default=None, help="Re-audit a specific lead ID")
     args = parser.parse_args()
 
     async def _standalone_run():
-        cfg_path = args.config
-        if not os.path.isabs(cfg_path) and not os.path.exists(cfg_path):
-            cfg_path = os.path.join(PROJECT_ROOT, cfg_path)
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
+        cfg, _ = _resolve_auditor_config(args.config)
+        if args.reaudit_upgrade:
+            await run_all_category_reaudit(
+                cfg,
+                limit=args.limit,
+                with_sites_only=args.with_sites_only,
+            )
+            return
+        if args.reaudit_legacy:
+            await run_legacy_v2_reaudit(
+                cfg,
+                limit=args.limit,
+                include_contacted=args.include_contacted,
+            )
+            return
         await run_site_auditor(cfg, re_audit=args.re_audit, lead_id=args.lead_id)
 
     asyncio.run(_standalone_run())

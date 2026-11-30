@@ -1,38 +1,45 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}Daily Lead Verification Cockpit{% endblock %}</title>
-  <script>
-    // Immediate inline theme loader to eliminate any layout/theme flash
-    (function() {
-      try {
-        var savedTheme = localStorage.getItem('theme');
-        // Default is dark mode. If explicitly saved as 'light', remove dark class.
-        if (savedTheme === 'light') {
-          document.documentElement.classList.remove('dark');
-        } else {
-          document.documentElement.classList.add('dark');
-        }
-      } catch (e) {
-        document.documentElement.classList.add('dark');
-      }
-    })();
-  </script>
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js"></script>
 </head>
 <body>
-  <div class="app-container">
+  <div id="app-container" class="app-container">
+    <script>
+      (function() {
+        try {
+          if (window.localStorage && localStorage.getItem('leadpipeline_sidebar_hidden') === '1') {
+            document.getElementById('app-container').classList.add('sidebar-desktop-hidden');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <!-- Sidebar -->
-    <aside class="sidebar">
+    <aside id="app-sidebar" class="sidebar" aria-label="Site navigation">
       <div class="brand">
         <div class="brand-icon">⚡</div>
         <div class="brand-text">
           <h2>LeadPipeline</h2>
           <span>Micro-CRM / WAL</span>
         </div>
+        <button type="button"
+                id="btn-sidebar-collapse"
+                class="btn-sidebar-toggle btn-sidebar-panel-toggle"
+                onclick="toggleSidebarPanel()"
+                aria-controls="app-sidebar"
+                aria-expanded="true"
+                aria-label="Hide navigation panel"
+                title="Hide navigation panel">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="6.5" y1="3.5" x2="6.5" y2="14.5" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
       </div>
 
       <nav class="nav-menu">
@@ -45,6 +52,9 @@
         <a href="/leads" class="nav-item {% if active_nav == 'leads' %}active{% endif %}">
           <span>📋</span> All Stored Leads
         </a>
+        <a href="/analytics" class="nav-item {% if active_nav == 'analytics' %}active{% endif %}">
+          <span>📈</span> Analytics
+        </a>
       </nav>
 
       <div>
@@ -53,47 +63,92 @@
           {% include "partials/sidebar_counts.html" %}
         </div>
       </div>
-
-      <div class="sidebar-footer">
-        <div class="theme-switch-group" style="width: 100%; justify-content: center; margin-bottom: 8px;" role="group" aria-label="Sidebar theme switch">
-          <button type="button" class="theme-pill-btn" id="side-theme-btn-dark" onclick="setTheme('dark')" style="flex: 1; justify-content: center;" title="Switch to Dark Mode">
-            <span>🌙</span> <span>Dark</span>
-          </button>
-          <button type="button" class="theme-pill-btn" id="side-theme-btn-light" onclick="setTheme('light')" style="flex: 1; justify-content: center;" title="Switch to Light Mode">
-            <span>☀️</span> <span>Light</span>
-          </button>
-        </div>
-        <div class="wal-badge">
-          <span>●</span> SQLite WAL Active
-        </div>
-        <div>Target: {{ daily_queue_size | default(35) }} leads/day</div>
-      </div>
     </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
 
     <!-- Main Wrapper -->
     <main class="main-wrapper">
+      {% if is_real_world_test_mode() %}
+      <div class="rw-mode-banner" role="region" aria-label="Real-World Test Session Controls">
+        <div class="rw-mode-info">
+          <span class="rw-mode-pill">🧪 REAL-WORLD TEST MODE</span>
+          <span class="rw-mode-sub">
+            Isolated Session DB{% if get_real_world_loaded_name() %} • Loaded: <strong>{{ get_real_world_loaded_name() }}.db</strong>{% endif %} (Dry-Run Emails)
+          </span>
+        </div>
+        <div class="rw-mode-actions">
+          <button type="button" class="rw-btn" onclick="openRealWorldModal('save')">💾 Save Real-World DB</button>
+          <button type="button" class="rw-btn" onclick="openRealWorldModal('load')">📂 Load Saved DB</button>
+          <button type="button" class="rw-btn rw-btn-merge" onclick="openRealWorldModal('merge')">🔀 Merge to Operational DB</button>
+        </div>
+      </div>
+      {% endif %}
       <header class="top-bar">
+        <button type="button"
+                id="btn-sidebar-toggle"
+                class="btn-sidebar-toggle btn-sidebar-corner-open"
+                onclick="toggleSidebarPanel()"
+                aria-controls="app-sidebar"
+                aria-expanded="false"
+                aria-label="Show navigation panel"
+                title="Show navigation panel">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="6.5" y1="3.5" x2="6.5" y2="14.5" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
         <div class="page-heading">
           <h1>{% block header_title %}Daily Verification Queue{% endblock %}</h1>
           <p>{% block header_subtitle %}Inspect live audit results and confirm pitch angles before outreach{% endblock %}</p>
         </div>
 
-        <div class="top-bar-actions" style="display: flex; align-items: center; gap: 16px;">
+        <div class="top-bar-actions">
           <div class="theme-switch-group" role="group" aria-label="Theme toggle switch">
             <button type="button" class="theme-pill-btn" id="top-theme-btn-dark" onclick="setTheme('dark')" title="Switch to Dark Mode (Alt+D)">
               <span>🌙</span> <span>Dark</span>
             </button>
-            <button type="button" class="theme-pill-btn" id="top-theme-btn-light" onclick="setTheme('light')" title="Switch to Light Mode (Alt+D)">
+            <button type="button" class="theme-pill-btn" id="top-theme-btn-light" onclick="setTheme('light')" title="Switch to Cream Light Mode (Alt+D)">
               <span>☀️</span> <span>Light</span>
             </button>
+          </div>
+
+          <div class="theme-control-dock" role="group" aria-label="Color temperature slider">
+            <div class="theme-slider-row">
+              <span class="theme-slider-label">Temp</span>
+              <span class="theme-slider-edge" aria-hidden="true">❄️</span>
+              <input type="range"
+                     id="theme-temperature-slider"
+                     class="theme-range-input track-temperature"
+                     min="-100"
+                     max="100"
+                     step="1"
+                     value="0"
+                     aria-label="Theme color temperature from cool to warm"
+                     title="Double-click to reset temperature to Neutral (0)"
+                     oninput="handleTemperatureSlider(this.value)"
+                     ondblclick="resetThemeTemperature()">
+              <span class="theme-slider-edge" aria-hidden="true">🔥</span>
+              <button type="button"
+                      class="theme-slider-readout btn-temp-reset"
+                      id="theme-temperature-value"
+                      onclick="resetThemeTemperature()"
+                      title="Click to reset temperature to Neutral (0)">0</button>
+            </div>
           </div>
         </div>
 
         <div id="progress-tracker">
           {% block progress %}
+          {% set wal_ok = is_sqlite_wal_active() %}
           <div class="progress-widget">
             <div class="progress-text">
-              <div class="progress-title">{{ done_today | default(0) }} / {{ daily_queue_size | default(35) }} Reviewed Today</div>
+              <div class="progress-title">
+                <span id="wal-status-dot"
+                      class="wal-status-dot {{ 'is-active' if wal_ok else 'is-stopped' }}"
+                      title="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"
+                      aria-label="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"></span>
+                <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(35) }} Reviewed Today</span>
+              </div>
               <div class="progress-sub">{{ remaining_quota | default(0) }} Remaining</div>
             </div>
             <div class="progress-bar-bg">
@@ -112,50 +167,55 @@
     </main>
   </div>
 
+  <!-- Shared Slide-Over Lead Drawer Inspector (Kept outside .content-container so HTMX background refreshes keep drawer open) -->
+  <div id="lead-drawer" class="drawer-overlay" onclick="handleDrawerBackdropClick(event)">
+    <div class="drawer-panel">
+      <div id="lead-drawer-content">
+        <div style="padding: 48px; text-align: center; color: var(--text-muted);">
+          <div style="font-size: 28px; margin-bottom: 8px;">⏳</div>
+          <div>Loading complete lead data...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shared Email Review & Confirm Modal (Step 8b) -->
+  <div id="email-confirm-modal" class="email-modal-backdrop" onclick="handleEmailModalBackdropClick(event)" role="dialog" aria-modal="true" aria-label="Review and confirm email">
+    <div class="email-modal-card">
+      <div id="email-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Shared Screenshot Lightbox Modal (Click outside frame or Esc to return) -->
+  <div id="screenshot-lightbox-modal" class="screenshot-lightbox-backdrop" onclick="handleScreenshotBackdropClick(event)" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <div class="screenshot-lightbox-frame" onclick="event.stopPropagation()">
+      <div class="screenshot-lightbox-header">
+        <span id="screenshot-lightbox-title" class="screenshot-lightbox-title">Mobile Screenshot</span>
+        <button type="button" class="screenshot-lightbox-close" onclick="closeScreenshotModal()" aria-label="Close screenshot preview">✕</button>
+      </div>
+      <div class="screenshot-lightbox-body">
+        <img id="screenshot-lightbox-img" src="" alt="Full website screenshot" class="screenshot-lightbox-img">
+      </div>
+    </div>
+  </div>
+
+  {% if is_real_world_test_mode() %}
+  <!-- Shared Real-World Test DB Confirmation Modal -->
+  <div id="rw-db-modal" class="email-modal-backdrop" onclick="if (event.target === this) closeRealWorldModal()" role="dialog" aria-modal="true" aria-label="Real-World Database Action">
+    <div class="email-modal-card rw-db-modal-card" onclick="event.stopPropagation()">
+      <div class="email-modal-header">
+        <div class="email-modal-title-wrap">
+          <h3 id="rw-modal-title">Real-World Database</h3>
+          <span id="rw-modal-subtitle" class="email-modal-subtitle"></span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="closeRealWorldModal()" title="Close">✕</button>
+      </div>
+      <div id="rw-modal-body" class="rw-modal-body"></div>
+    </div>
+  </div>
+  {% endif %}
+
   <script>
-    function updateThemeUI(theme) {
-      var isDark = theme === 'dark';
-      var darkBtns = [document.getElementById('top-theme-btn-dark'), document.getElementById('side-theme-btn-dark')];
-      var lightBtns = [document.getElementById('top-theme-btn-light'), document.getElementById('side-theme-btn-light')];
-
-      darkBtns.forEach(function(btn) {
-        if (btn) btn.classList.toggle('active', isDark);
-      });
-      lightBtns.forEach(function(btn) {
-        if (btn) btn.classList.toggle('active', !isDark);
-      });
-    }
-
-    function setTheme(theme) {
-      if (theme === 'dark') {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-      try {
-        localStorage.setItem('theme', theme);
-      } catch (e) {}
-      updateThemeUI(theme);
-    }
-
-    function toggleTheme() {
-      var isDark = document.documentElement.classList.contains('dark');
-      setTheme(isDark ? 'light' : 'dark');
-    }
-
-    // Keyboard shortcut: Alt+D toggles theme seamlessly
-    document.addEventListener('keydown', function(e) {
-      if (e.altKey && (e.key === 'd' || e.key === 'D')) {
-        e.preventDefault();
-        toggleTheme();
-      }
-    });
-
-    document.addEventListener('DOMContentLoaded', function() {
-      var isDark = document.documentElement.classList.contains('dark');
-      updateThemeUI(isDark ? 'dark' : 'light');
-    });
-
     // --- 4-Slot Swappable Pitch System & Interactive Telemetry ---
     window.leadTrackedApproaches = window.leadTrackedApproaches || {};
 
@@ -349,6 +409,21 @@
       return true;
     }
 
+    function toggleBackupPitchPanel(prefix, btn) {
+      var panel = document.getElementById('v2-backup-panel-' + prefix);
+      if (!panel) return;
+      var isOpening = panel.hasAttribute('hidden');
+      if (isOpening) {
+        panel.removeAttribute('hidden');
+      } else {
+        panel.setAttribute('hidden', '');
+      }
+      if (btn) {
+        btn.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
+        btn.classList.toggle('is-open', isOpening);
+      }
+    }
+
     function fallbackCopyText(text, btnElement) {
       var textArea = document.createElement("textarea");
       textArea.value = text;
@@ -381,6 +456,7 @@
 
     // Drawer Client Management
     function openDrawer() {
+      if (window.__aiPitchLockActive) return;
       const content = document.getElementById('lead-drawer-content');
       if (content) {
         content.innerHTML = '<div style="padding: 48px; text-align: center; color: var(--text-muted);"><div style="font-size: 28px; margin-bottom: 8px;">⏳</div><div>Loading complete lead data...</div></div>';
@@ -393,6 +469,7 @@
     }
 
     function closeDrawer() {
+      if (window.__aiPitchLockActive) return;
       const drawer = document.getElementById('lead-drawer');
       if (drawer) {
         drawer.classList.remove('open');
@@ -401,12 +478,14 @@
     }
 
     function handleDrawerBackdropClick(e) {
+      if (window.__aiPitchLockActive) return;
       if (e.target.id === 'lead-drawer') {
         closeDrawer();
       }
     }
 
     function handleRowClick(e) {
+      if (window.__aiPitchLockActive) return;
       // If user clicked a direct link or button inside the row, don't trigger the drawer
       if (e.target.closest('a') || e.target.closest('button')) {
         return;
@@ -414,9 +493,519 @@
       openDrawer();
     }
 
+    function syncSidebarAriaState() {
+      var container = document.getElementById('app-container');
+      var cornerBtn = document.getElementById('btn-sidebar-toggle');
+      var panelBtn = document.getElementById('btn-sidebar-collapse');
+      if (!container) return;
+      var isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+      var isOpen = isMobile
+        ? container.classList.contains('sidebar-mobile-open')
+        : !container.classList.contains('sidebar-desktop-hidden');
+      if (cornerBtn) {
+        cornerBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+      if (panelBtn) {
+        panelBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+    }
+
+    function toggleSidebarPanel() {
+      var container = document.getElementById('app-container');
+      if (!container) return;
+      var isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+      if (isMobile) {
+        container.classList.toggle('sidebar-mobile-open');
+      } else {
+        var nowHidden = container.classList.toggle('sidebar-desktop-hidden');
+        try {
+          if (window.localStorage) {
+            localStorage.setItem('leadpipeline_sidebar_hidden', nowHidden ? '1' : '0');
+          }
+        } catch (e) {}
+      }
+      syncSidebarAriaState();
+    }
+
+    function closeMobileSidebar() {
+      var container = document.getElementById('app-container');
+      if (!container) return;
+      container.classList.remove('sidebar-mobile-open');
+      syncSidebarAriaState();
+    }
+
+    document.addEventListener('DOMContentLoaded', syncSidebarAriaState);
+    window.addEventListener('resize', syncSidebarAriaState);
+
+    (function initWalStatusMonitor() {
+      if (window._walStatusMonitorAttached) return;
+      window._walStatusMonitorAttached = true;
+
+      function setWalDotState(isActive) {
+        var dot = document.getElementById('wal-status-dot');
+        if (!dot) return;
+        dot.classList.toggle('is-active', !!isActive);
+        dot.classList.toggle('is-stopped', !isActive);
+        var label = isActive ? 'SQLite WAL Active' : 'SQLite WAL Stopped';
+        dot.setAttribute('title', label);
+        dot.setAttribute('aria-label', label);
+      }
+
+      function pollWalHealth() {
+        if (document.hidden || typeof fetch === 'undefined') return;
+        fetch('/api/health', { cache: 'no-store' })
+          .then(function(res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function(data) {
+            setWalDotState(Boolean(data && data.ok && data.wal_active));
+          })
+          .catch(function() {
+            setWalDotState(false);
+          });
+      }
+
+      document.addEventListener('htmx:sendError', function() {
+        setWalDotState(false);
+      });
+      document.addEventListener('htmx:afterRequest', function(evt) {
+        if (evt.detail && evt.detail.successful) {
+          setWalDotState(true);
+        }
+      });
+      document.addEventListener('visibilitychange', function() {
+        if (!document.hidden) pollWalHealth();
+      });
+      setInterval(pollWalHealth, 15000);
+    })();
+
     document.addEventListener('keydown', function(e) {
       if (e.key === 'Escape') {
-        closeDrawer();
+        closeScreenshotModal();
+        closeMobileSidebar();
+        if (typeof closeRealWorldModal === 'function') closeRealWorldModal();
+        if (!window.__aiPitchLockActive) {
+          closeEmailModal();
+          closeDrawer();
+        }
+      }
+    });
+
+    function openScreenshotModal(triggerEl) {
+      if (!triggerEl) return;
+      var modal = document.getElementById('screenshot-lightbox-modal');
+      var img = document.getElementById('screenshot-lightbox-img');
+      var titleEl = document.getElementById('screenshot-lightbox-title');
+      var shotUrl = triggerEl.getAttribute('data-shot-url') || '';
+      var shotTitle = triggerEl.getAttribute('data-shot-title') || 'Mobile Screenshot';
+      if (img && shotUrl) {
+        img.src = shotUrl;
+        img.alt = shotTitle + ' mobile screenshot';
+      }
+      if (titleEl) {
+        titleEl.textContent = shotTitle;
+      }
+      if (modal) {
+        modal.classList.add('open');
+      }
+    }
+
+    function closeScreenshotModal() {
+      var modal = document.getElementById('screenshot-lightbox-modal');
+      if (modal) {
+        modal.classList.remove('open');
+      }
+    }
+
+    function handleScreenshotBackdropClick(e) {
+      if (e.target && e.target.id === 'screenshot-lightbox-modal') {
+        closeScreenshotModal();
+      }
+    }
+
+    function openEmailModal() {
+      if (window.__aiPitchLockActive) return;
+      var modal = document.getElementById('email-confirm-modal');
+      var body = document.getElementById('email-modal-body');
+      if (body) {
+        body.innerHTML = '<div class="email-modal-loading"><span class="ai-circle-spinner ai-modal-loading-spinner" aria-hidden="true"></span><div>Preparing email &amp; generating AI pitch...</div></div>';
+      }
+      if (modal) {
+        modal.classList.add('open');
+      }
+    }
+
+    function closeEmailModal() {
+      if (window.__aiPitchLockActive) return;
+      var modal = document.getElementById('email-confirm-modal');
+      if (modal) {
+        modal.classList.remove('open');
+      }
+    }
+
+    function handleEmailModalBackdropClick(e) {
+      if (window.__aiPitchLockActive) return;
+      if (e.target && e.target.id === 'email-confirm-modal') {
+        closeEmailModal();
+      }
+    }
+
+    function applyEmailModalPreset(btn) {
+      if (!btn) return;
+      var modalBody = document.getElementById('email-modal-body');
+      if (!modalBody) return;
+      var subjSrc = btn.querySelector('.preset-subj-src');
+      var bodySrc = btn.querySelector('.preset-body-src');
+      var subjInput = modalBody.querySelector('input[name="subject"]');
+      var bodyInput = modalBody.querySelector('textarea[name="body"]');
+      var stratInput = modalBody.querySelector('input[name="strategy"]');
+      var stratBadge = modalBody.querySelector('#modal-strategy-badge');
+
+      if (subjInput && subjSrc) subjInput.value = subjSrc.textContent.trim();
+      if (bodyInput && bodySrc) bodyInput.value = bodySrc.textContent.trim();
+      var nextStrat = btn.getAttribute('data-preset-strategy') || 'manual';
+      if (stratInput) stratInput.value = nextStrat;
+      if (stratBadge) stratBadge.textContent = nextStrat;
+
+      modalBody.querySelectorAll('.email-preset-pill').forEach(function(pill) {
+        pill.classList.toggle('active', pill === btn);
+      });
+      if (subjInput) {
+        modalBody.querySelectorAll('.email-subject-pill').forEach(function(sp) {
+          sp.classList.toggle('active', (sp.dataset.subject || '') === subjInput.value.trim());
+        });
+      }
+    }
+
+    function applyEmailSubjectOption(btn) {
+      if (!btn) return;
+      var modalBody = document.getElementById('email-modal-body');
+      if (!modalBody) return;
+      var subjInput = modalBody.querySelector('#modal-subject-input') || modalBody.querySelector('input[name="subject"]');
+      if (subjInput) {
+        subjInput.value = btn.dataset.subject || '';
+      }
+      modalBody.querySelectorAll('.email-subject-pill').forEach(function(pill) {
+        pill.classList.toggle('active', pill === btn);
+      });
+    }
+
+    function updateSelectedAttachmentNames(inputEl) {
+      var label = document.getElementById('modal-selected-files-list');
+      if (!label || !inputEl) return;
+      var files = Array.from(inputEl.files || []);
+      label.textContent = files.length ? files.map(function(f) { return f.name; }).join(', ') : 'No extra files selected';
+    }
+
+    function saveAiPitchPrefs(selectEl) {
+      if (!selectEl || !selectEl.name) return;
+      var storageKey = selectEl.name === 'ai_model' ? 'ai_pitch_model' : 'ai_pitch_key_slot';
+      try {
+        localStorage.setItem(storageKey, selectEl.value);
+      } catch (e) {}
+      document.querySelectorAll('.ai-control-select[name="' + selectEl.name + '"]').forEach(function(other) {
+        if (other !== selectEl) {
+          var hasOpt = Array.from(other.options).some(function(o) { return o.value === selectEl.value; });
+          if (hasOpt) other.value = selectEl.value;
+        }
+      });
+    }
+
+    function applySavedAiPitchPrefs(root) {
+      var scope = (root && root.querySelectorAll) ? root : document;
+      var savedModel = '';
+      var savedKey = '';
+      try {
+        savedModel = localStorage.getItem('ai_pitch_model') || '';
+        savedKey = localStorage.getItem('ai_pitch_key_slot') || '';
+      } catch (e) {}
+      scope.querySelectorAll('.ai-control-select[name="ai_model"]').forEach(function(sel) {
+        if (sel.getAttribute('data-explicit') !== '1' && savedModel) {
+          var hasOpt = Array.from(sel.options).some(function(o) { return o.value === savedModel; });
+          if (hasOpt) sel.value = savedModel;
+        }
+      });
+      scope.querySelectorAll('.ai-control-select[name="ai_key_slot"]').forEach(function(sel) {
+        if (sel.getAttribute('data-explicit') !== '1' && savedKey) {
+          var hasOpt = Array.from(sel.options).some(function(o) { return o.value === savedKey; });
+          if (hasOpt) sel.value = savedKey;
+        }
+      });
+    }
+
+    if (!window._aiPitchPrefsAttached) {
+      window._aiPitchPrefsAttached = true;
+      document.addEventListener('DOMContentLoaded', function() {
+        applySavedAiPitchPrefs(document);
+      });
+      document.addEventListener('htmx:configRequest', function(evt) {
+        var path = (evt.detail && evt.detail.path) || '';
+        if (path.indexOf('/email-modal') !== -1 && path.indexOf('/email-modal-ai') === -1) {
+          var params = evt.detail.parameters || {};
+          try {
+            var m = localStorage.getItem('ai_pitch_model');
+            var k = localStorage.getItem('ai_pitch_key_slot');
+            if (m && !params.ai_model) params.ai_model = m;
+            if (k && !params.ai_key_slot) params.ai_key_slot = k;
+          } catch (e) {}
+        }
+      });
+      document.addEventListener('htmx:afterSwap', function(evt) {
+        var swapTarget = evt.detail && evt.detail.target ? evt.detail.target : document;
+        applySavedAiPitchPrefs(swapTarget);
+        applyAiButtonCooldown();
+        if (swapTarget && swapTarget.id === 'queue-card-container') {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+          var mw = document.querySelector('.main-wrapper');
+          if (mw) mw.scrollTop = 0;
+        }
+      });
+    }
+
+    (function initAiPitchLockController() {
+      if (window._aiPitchLockControllerAttached) return;
+      window._aiPitchLockControllerAttached = true;
+
+      var AI_PITCH_COOLDOWN_MS = 2500;
+      window.__aiPitchLockActive = false;
+      window.__aiPitchCooldownUntil = 0;
+      window.__aiPitchCooldownTimer = null;
+      var activeXhrs = new Set();
+
+      function isAiButton(elt) {
+        return !!(elt && elt.classList && (
+          elt.classList.contains('btn-ai-generate') ||
+          elt.classList.contains('btn-modal-ai-regen')
+        ));
+      }
+
+      function isAiPitchPath(path) {
+        if (!path) return false;
+        if (path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) {
+          return true;
+        }
+        if (path.indexOf('/email-modal') !== -1) {
+          return (
+            path.indexOf('preset=v2_email') === -1 &&
+            path.indexOf('preset=manual') === -1 &&
+            path.indexOf('preset=ai_email') === -1 &&
+            path.indexOf('preset=ai_followup_1') === -1 &&
+            path.indexOf('preset=ai_followup_2') === -1
+          );
+        }
+        return false;
+      }
+
+      function setLeadSwitchRegionsInert(locked) {
+        var selectors = [
+          '.sidebar .nav-menu',
+          '.sidebar .stats-list',
+          '.queue-nav-panel',
+          '.view-toggle-bar',
+          '.status-tabs',
+          '.queue-toolbar form',
+          '.crm-table'
+        ];
+        selectors.forEach(function(sel) {
+          document.querySelectorAll(sel).forEach(function(el) {
+            if (locked) {
+              el.setAttribute('inert', '');
+            } else {
+              el.removeAttribute('inert');
+            }
+          });
+        });
+      }
+
+      function setAllAiButtonsDisabled(disabled, isCooldown) {
+        document.querySelectorAll('.btn-ai-generate, .btn-modal-ai-regen').forEach(function(btn) {
+          if (disabled) {
+            btn.disabled = true;
+            btn.setAttribute('aria-disabled', 'true');
+            if (isCooldown) {
+              btn.classList.add('is-cooldown');
+            }
+          } else {
+            btn.disabled = false;
+            btn.removeAttribute('aria-disabled');
+            btn.removeAttribute('aria-busy');
+            btn.classList.remove('is-generating', 'is-cooldown');
+          }
+        });
+      }
+
+      function toggleInlineLockNotices(triggerElt, locked) {
+        document.querySelectorAll('.ai-pitch-lock-inline').forEach(function(notice) {
+          notice.setAttribute('hidden', '');
+        });
+        if (!locked || !triggerElt || !triggerElt.closest) return;
+        var container = triggerElt.closest('.ai-pitch-section, .email-modal-card');
+        if (container) {
+          var notice = container.querySelector('.ai-pitch-lock-inline');
+          if (notice) {
+            notice.removeAttribute('hidden');
+          }
+        }
+      }
+
+      window.applyAiButtonCooldown = function() {
+        if (window.__aiPitchLockActive) {
+          setAllAiButtonsDisabled(true, false);
+          return;
+        }
+        var remaining = window.__aiPitchCooldownUntil - Date.now();
+        if (remaining <= 0) {
+          setAllAiButtonsDisabled(false, false);
+          return;
+        }
+        setAllAiButtonsDisabled(true, true);
+        if (window.__aiPitchCooldownTimer) {
+          clearTimeout(window.__aiPitchCooldownTimer);
+        }
+        window.__aiPitchCooldownTimer = setTimeout(function() {
+          window.__aiPitchCooldownTimer = null;
+          if (!window.__aiPitchLockActive) {
+            setAllAiButtonsDisabled(false, false);
+          }
+        }, remaining);
+      };
+
+      function lockLeadPageForAiPitch(triggerElt) {
+        window.__aiPitchLockActive = true;
+        document.body.classList.add('ai-pitch-locked');
+        setLeadSwitchRegionsInert(true);
+        setAllAiButtonsDisabled(true, false);
+        if (isAiButton(triggerElt)) {
+          triggerElt.classList.add('is-generating');
+          triggerElt.setAttribute('aria-busy', 'true');
+        }
+        toggleInlineLockNotices(triggerElt, true);
+      }
+
+      function unlockLeadPageForAiPitch() {
+        window.__aiPitchLockActive = false;
+        document.body.classList.remove('ai-pitch-locked');
+        setLeadSwitchRegionsInert(false);
+        toggleInlineLockNotices(null, false);
+        window.__aiPitchCooldownUntil = Date.now() + AI_PITCH_COOLDOWN_MS;
+        window.applyAiButtonCooldown();
+      }
+
+      // Block rapid double-clicks on AI buttons and lead-switching clicks while locked
+      document.addEventListener('click', function(evt) {
+        var aiBtn = evt.target && evt.target.closest ? evt.target.closest('.btn-ai-generate, .btn-modal-ai-regen') : null;
+        if (aiBtn) {
+          if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil || aiBtn.disabled) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            evt.stopImmediatePropagation();
+          }
+          return;
+        }
+        if (window.__aiPitchLockActive && evt.target && evt.target.closest) {
+          var navSwitch = evt.target.closest('.nav-item, .stat-link, .queue-tile, .btn-step, .view-toggle-btn, .tab-btn, .table-lead-row, a[href*="page="]');
+          if (navSwitch) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            evt.stopImmediatePropagation();
+          }
+        }
+      }, true);
+
+      document.addEventListener('htmx:confirm', function(evt) {
+        var detail = evt.detail || {};
+        var path = detail.path || '';
+        var elt = detail.elt;
+        if (window.__aiPitchLockActive) {
+          if (isAiButton(elt) || isAiPitchPath(path) || (path.indexOf('/api/leads/') !== -1 && (path.indexOf('/card') !== -1 || path.indexOf('/modal') !== -1))) {
+            evt.preventDefault();
+            return;
+          }
+        }
+        if ((isAiButton(elt) || isAiPitchPath(path)) && Date.now() < window.__aiPitchCooldownUntil) {
+          evt.preventDefault();
+        }
+      });
+
+      document.addEventListener('htmx:beforeRequest', function(evt) {
+        var detail = evt.detail || {};
+        var path = (detail.pathInfo && detail.pathInfo.requestPath) || '';
+        var elt = detail.elt;
+        if (!isAiPitchPath(path) && !isAiButton(elt)) return;
+        if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil) {
+          evt.preventDefault();
+          return;
+        }
+        if (detail.xhr) {
+          activeXhrs.add(detail.xhr);
+        }
+        lockLeadPageForAiPitch(elt);
+      });
+
+      function handleAiRequestEnd(evt) {
+        var detail = evt.detail || {};
+        var xhr = detail.xhr;
+        if (xhr && activeXhrs.has(xhr)) {
+          activeXhrs.delete(xhr);
+          if (activeXhrs.size === 0) {
+            unlockLeadPageForAiPitch();
+          }
+          return;
+        }
+        if (!xhr && window.__aiPitchLockActive) {
+          activeXhrs.clear();
+          unlockLeadPageForAiPitch();
+        }
+      }
+
+      ['htmx:afterRequest', 'htmx:sendError', 'htmx:sendAbort', 'htmx:timeout', 'htmx:onLoadError', 'htmx:swapError'].forEach(function(evName) {
+        document.addEventListener(evName, handleAiRequestEnd);
+      });
+    })();
+
+    function refreshActiveQueueLeadCardInPlace() {
+      var queueCard = document.querySelector('#queue-card-container .lead-card[id^="lead-card-"]');
+      if (!queueCard) return false;
+      var activeId = queueCard.id.replace('lead-card-', '');
+      if (!activeId) return false;
+      htmx.ajax('GET', '/api/leads/' + activeId + '/card', {
+        target: '#lead-card-' + activeId,
+        swap: 'outerHTML'
+      });
+      return true;
+    }
+
+    document.body.addEventListener('aiPitchUpdated', function() {
+      if (typeof htmx === 'undefined') return;
+      var currentUrl = window.location.pathname + window.location.search;
+      if (!refreshActiveQueueLeadCardInPlace()) {
+        htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
+      }
+      var drawer = document.getElementById('lead-drawer');
+      var openMarker = document.querySelector('#lead-drawer-content [data-open-lead-id]');
+      if (drawer && drawer.classList.contains('open') && openMarker) {
+        var openId = openMarker.getAttribute('data-open-lead-id');
+        if (openId) {
+          htmx.ajax('GET', '/api/leads/' + openId + '/modal', { target: '#lead-drawer-content', swap: 'innerHTML' });
+        }
+      }
+    });
+
+    document.body.addEventListener('emailSent', function() {
+      if (typeof htmx === 'undefined') return;
+      var currentUrl = window.location.pathname + window.location.search;
+      if (!refreshActiveQueueLeadCardInPlace()) {
+        htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
+      }
+      htmx.ajax('GET', currentUrl, { target: '#sidebar-counts', select: '#sidebar-counts', swap: 'outerHTML' });
+      var drawer = document.getElementById('lead-drawer');
+      var openMarker = document.querySelector('#lead-drawer-content [data-open-lead-id]');
+      if (drawer && drawer.classList.contains('open') && openMarker) {
+        var openId = openMarker.getAttribute('data-open-lead-id');
+        if (openId) {
+          htmx.ajax('GET', '/api/leads/' + openId + '/modal', { target: '#lead-drawer-content', swap: 'innerHTML' });
+        }
       }
     });
 
@@ -530,6 +1119,184 @@
         }
       });
     }
+    {% if is_real_world_test_mode() %}
+    function closeRealWorldModal() {
+      var modal = document.getElementById('rw-db-modal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function openRealWorldModal(mode) {
+      var modal = document.getElementById('rw-db-modal');
+      var titleEl = document.getElementById('rw-modal-title');
+      var subEl = document.getElementById('rw-modal-subtitle');
+      var bodyEl = document.getElementById('rw-modal-body');
+      if (!modal || !bodyEl) return;
+      modal.classList.add('open');
+
+      if (mode === 'save') {
+        titleEl.textContent = '💾 Save Real-World Test DB';
+        subEl.textContent = 'Save a reusable snapshot inside data/real_world_dbs/';
+        var defaultName = {{ (get_real_world_loaded_name() or 'real_world_snapshot') | tojson }};
+        bodyEl.innerHTML =
+          '<div class="rw-modal-form">' +
+            '<label class="email-field-label">Snapshot Name' +
+              '<input type="text" id="rw-save-name-input" value="' + defaultName.replace(/"/g, '&quot;') + '" placeholder="e.g. dallas_roofers_dec">' +
+            '</label>' +
+            '<label class="rw-checkbox-row"><input type="checkbox" id="rw-save-overwrite"> Overwrite if a saved DB with this name already exists</label>' +
+            '<label class="rw-checkbox-row"><input type="checkbox" id="rw-save-confirm"> I confirm saving this session DB and screenshots to data/real_world_dbs/</label>' +
+            '<div id="rw-modal-feedback" class="rw-modal-feedback" hidden></div>' +
+            '<div class="rw-modal-footer">' +
+              '<button type="button" class="btn-action" onclick="closeRealWorldModal()">Cancel</button>' +
+              '<button type="button" class="btn-action btn-save-next" onclick="submitRealWorldSave()">Confirm &amp; Save</button>' +
+            '</div>' +
+          '</div>';
+      } else if (mode === 'load') {
+        titleEl.textContent = '📂 Load Saved Real-World DB';
+        subEl.textContent = 'Operational DB (lead_pipeline.db) is strictly blocked in Real-World Test mode';
+        bodyEl.innerHTML = '<div class="email-modal-loading">Loading saved real-world databases...</div>';
+        fetch('/api/real-world/saved-dbs')
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            var dbs = (data && data.saved_dbs) || [];
+            if (!dbs.length) {
+              bodyEl.innerHTML =
+                '<div class="rw-modal-feedback">No saved real-world databases found in <code>data/real_world_dbs/</code> yet. Save one first!</div>' +
+                '<div class="rw-modal-footer"><button type="button" class="btn-action" onclick="closeRealWorldModal()">Close</button></div>';
+              return;
+            }
+            var opts = dbs.map(function(d) {
+              return '<option value="' + d.name.replace(/"/g, '&quot;') + '">' + d.name + '.db (' + d.total_leads + ' leads, ' + d.outreach_ready + ' ready — ' + d.modified_at + ')</option>';
+            }).join('');
+            bodyEl.innerHTML =
+              '<div class="rw-modal-form">' +
+                '<label class="email-field-label">Select Saved Real-World DB' +
+                  '<select id="rw-load-select">' + opts + '</select>' +
+                '</label>' +
+                '<label class="rw-checkbox-row"><input type="checkbox" id="rw-load-confirm"> I confirm replacing the current temporary session view with this saved Real-World DB</label>' +
+                '<div id="rw-modal-feedback" class="rw-modal-feedback" hidden></div>' +
+                '<div class="rw-modal-footer">' +
+                  '<button type="button" class="btn-action" onclick="closeRealWorldModal()">Cancel</button>' +
+                  '<button type="button" class="btn-action btn-save-next" onclick="submitRealWorldLoad()">Confirm &amp; Load</button>' +
+                '</div>' +
+              '</div>';
+          })
+          .catch(function() {
+            bodyEl.innerHTML = '<div class="rw-modal-feedback is-error">Failed to fetch saved real-world databases.</div>';
+          });
+      } else if (mode === 'merge') {
+        titleEl.textContent = '🔀 Merge Leads into Operational DB';
+        subEl.textContent = 'Inserts only brand-new leads (skips existing place_ids in operational DB)';
+        bodyEl.innerHTML = '<div class="email-modal-loading">Checking duplicates against operational DB...</div>';
+        fetch('/api/real-world/merge-preview')
+          .then(function(r) { return r.json(); })
+          .then(function(p) {
+            var sampleHtml = (p.new_business_names_sample && p.new_business_names_sample.length)
+              ? '<div class="rw-sample-list"><strong>Sample new leads:</strong> ' + p.new_business_names_sample.join(', ') + '</div>'
+              : '';
+            bodyEl.innerHTML =
+              '<div class="rw-modal-form">' +
+                '<div class="rw-preview-box">' +
+                  '<div><strong>Target Operational DB:</strong> <code>' + p.operational_db_path + '</code></div>' +
+                  '<div><strong>Session Leads:</strong> ' + p.total_source + '</div>' +
+                  '<div><strong>New Leads to Insert:</strong> ' + p.new_leads_count + '</div>' +
+                  '<div><strong>Existing Duplicates Skipped:</strong> ' + p.duplicate_leads_count + '</div>' +
+                  '<div><strong>Outreach Logs / Screenshots:</strong> ' + p.outreach_logs_count + ' logs, ' + p.screenshots_count + ' screenshots</div>' +
+                  sampleHtml +
+                '</div>' +
+                '<label class="rw-checkbox-row"><input type="checkbox" id="rw-merge-confirm"> I confirm merging these ' + p.new_leads_count + ' new leads into the Operational Database</label>' +
+                '<div id="rw-modal-feedback" class="rw-modal-feedback" hidden></div>' +
+                '<div class="rw-modal-footer">' +
+                  '<button type="button" class="btn-action" onclick="closeRealWorldModal()">Cancel</button>' +
+                  '<button type="button" class="btn-action btn-save-next" ' + (p.new_leads_count === 0 ? 'disabled ' : '') + 'onclick="submitRealWorldMerge()">Confirm Merge to Operational DB</button>' +
+                '</div>' +
+              '</div>';
+          })
+          .catch(function() {
+            bodyEl.innerHTML = '<div class="rw-modal-feedback is-error">Failed to load merge preview.</div>';
+          });
+      }
+    }
+
+    function _setRwFeedback(msg, isError) {
+      var fb = document.getElementById('rw-modal-feedback');
+      if (!fb) return;
+      fb.textContent = msg;
+      fb.classList.toggle('is-error', !!isError);
+      fb.classList.toggle('is-ok', !isError);
+      fb.removeAttribute('hidden');
+    }
+
+    function submitRealWorldSave() {
+      var nameEl = document.getElementById('rw-save-name-input');
+      var overwriteEl = document.getElementById('rw-save-overwrite');
+      var confirmEl = document.getElementById('rw-save-confirm');
+      if (!confirmEl || !confirmEl.checked) {
+        _setRwFeedback('Please check the confirmation box before saving.', true);
+        return;
+      }
+      var fd = new FormData();
+      fd.append('name', nameEl ? nameEl.value : '');
+      fd.append('overwrite', overwriteEl && overwriteEl.checked ? 'true' : 'false');
+      fd.append('confirm', 'true');
+      fetch('/api/real-world/save', { method: 'POST', body: fd })
+        .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+        .then(function(res) {
+          if (!res.ok) {
+            _setRwFeedback((res.data && res.data.detail) || 'Save failed.', true);
+            return;
+          }
+          _setRwFeedback('Saved ' + res.data.total_leads + ' leads to ' + res.data.filename + '!', false);
+          setTimeout(function() { window.location.reload(); }, 900);
+        })
+        .catch(function() { _setRwFeedback('Network error saving database.', true); });
+    }
+
+    function submitRealWorldLoad() {
+      var selEl = document.getElementById('rw-load-select');
+      var confirmEl = document.getElementById('rw-load-confirm');
+      if (!confirmEl || !confirmEl.checked) {
+        _setRwFeedback('Please check the confirmation box before loading.', true);
+        return;
+      }
+      var fd = new FormData();
+      fd.append('name', selEl ? selEl.value : '');
+      fd.append('confirm', 'true');
+      fetch('/api/real-world/load', { method: 'POST', body: fd })
+        .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+        .then(function(res) {
+          if (!res.ok) {
+            _setRwFeedback((res.data && res.data.detail) || 'Load failed.', true);
+            return;
+          }
+          _setRwFeedback('Loaded ' + res.data.total_leads + ' leads from ' + res.data.loaded_name + '.db!', false);
+          setTimeout(function() { window.location.href = '/'; }, 700);
+        })
+        .catch(function() { _setRwFeedback('Network error loading database.', true); });
+    }
+
+    function submitRealWorldMerge() {
+      var confirmEl = document.getElementById('rw-merge-confirm');
+      if (!confirmEl || !confirmEl.checked) {
+        _setRwFeedback('Please check the confirmation box before merging.', true);
+        return;
+      }
+      var fd = new FormData();
+      fd.append('confirm', 'true');
+      fetch('/api/real-world/merge', { method: 'POST', body: fd })
+        .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+        .then(function(res) {
+          if (!res.ok) {
+            _setRwFeedback((res.data && res.data.detail) || 'Merge failed.', true);
+            return;
+          }
+          _setRwFeedback(
+            'Merged ' + res.data.inserted + ' new leads into Operational DB (skipped ' + res.data.skipped_duplicates + ' duplicates).',
+            false
+          );
+        })
+        .catch(function() { _setRwFeedback('Network error merging database.', true); });
+    }
+    {% endif %}
   </script>
 </body>
 </html>

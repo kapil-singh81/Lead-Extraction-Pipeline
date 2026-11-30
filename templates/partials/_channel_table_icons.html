@@ -1,13 +1,16 @@
 {% set ch = (ch_item.channel | default('unknown')) | lower %}
 {% set p_cfg = (channel_platforms or {}).get(ch, {}) %}
 {% set ch_label = p_cfg.get('label', ch | title) %}
+{% set out_labels = OUTCOME_LABELS | default({}) %}
+{% set ch_out = (ch_item.outcome | default('sent')) | lower %}
+{% set is_ch_replied = ch_item.has_replied | default(ch_out == 'replied') %}
 {% set ch_style = '' %}
 {% if p_cfg %}
 {% set ch_style = 'background:' ~ p_cfg.bg ~ ';color:' ~ p_cfg.fg ~ ';border-color:' ~ p_cfg.border ~ ';' %}
 {% endif %}
-<span class="tbl-ch-icon ch-{{ ch }}"
+<span class="tbl-ch-icon ch-{{ ch }}{% if is_ch_replied %} ch-replied{% endif %}"
   {% if ch_style %}style="{{ ch_style }}"{% endif %}
-  title="{{ ch_label }}{% if ch_item.touch_count and ch_item.touch_count > 1 %} ({{ ch_item.touch_count }}x){% endif %}{% if ch_item.last_sent_at %} • {{ ch_item.last_sent_at }}{% endif %}"
+  title="{{ ch_label }} • {{ out_labels.get(ch_out, ch_out | replace('_', ' ') | title) }}{% if is_ch_replied %} ✓{% endif %}{% if ch_item.touch_count and ch_item.touch_count > 1 %} ({{ ch_item.touch_count }}x){% endif %}{% if ch_item.last_sent_at %} • {{ ch_item.last_sent_at }}{% endif %}"
   aria-label="{{ ch_label }}">
   {% if ch == 'whatsapp' %}
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

@@ -20,7 +20,8 @@
       "yelp.com",
       "yellowpages.com",
       "youtube.com",
-      "tiktok.com"
+      "tiktok.com",
+      "googleadservices.com"
     ]
   },
   "queue": {
@@ -266,6 +267,519 @@
       "services",
       "group",
       "company"
+    ]
+  },
+  "v3_evidence": {
+    "screenshots": {
+      "enabled": true,
+      "dir": "data/screenshots",
+      "quality": 70,
+      "full_page": false
+    },
+    "ad_trackers": {
+      "google_ads": [
+        "googleadservices.com",
+        "googleads.g.doubleclick.net/pagead",
+        "google.com/pagead",
+        "gtag/js?id=AW-"
+      ],
+      "meta_pixel": [
+        "fbevents.js",
+        "facebook.com/tr"
+      ],
+      "bing_ads": [
+        "bat.bing.com"
+      ],
+      "tiktok_pixel": [
+        "analytics.tiktok.com"
+      ]
+    },
+    "chain_detection": {
+      "branch_url_patterns": [
+        "/locations/",
+        "/location/",
+        "/branches/",
+        "/find-a-location/",
+        "/stores/"
+      ],
+      "franchise_keywords": [
+        "franchise",
+        "franchising",
+        "own a franchise",
+        "nationwide",
+        "find a location near you"
+      ],
+      "min_us_states_for_chain": 3
+    }
+  },
+  "v3_audit_pillars": {
+    "design_age": {
+      "stale_copyright_years": 3,
+      "legacy_css_markers": [
+        "bootstrap/3",
+        "jquery-ui",
+        "tablesorter"
+      ],
+      "max_inline_style_ratio": 0.35
+    },
+    "ux": {
+      "min_body_font_px": 14,
+      "max_above_fold_text_chars": 1200,
+      "max_sticky_header_ratio": 0.25
+    },
+    "conversion": {
+      "cta_keywords": [
+        "quote",
+        "estimate",
+        "book",
+        "schedule",
+        "appointment",
+        "call now",
+        "free consultation",
+        "contact us",
+        "get started"
+      ]
+    },
+    "trust": {
+      "trust_keywords": [
+        "review",
+        "testimonial",
+        "licensed",
+        "insured",
+        "certified",
+        "warranty",
+        "guarantee",
+        "years of experience",
+        "bbb",
+        "google reviews",
+        "rated"
+      ]
+    },
+    "seo": {
+      "min_title_len": 10,
+      "max_title_len": 70,
+      "local_schema_types": [
+        "LocalBusiness",
+        "HomeAndConstructionBusiness",
+        "RoofingContractor",
+        "GeneralContractor",
+        "Plumber",
+        "HVACBusiness",
+        "Electrician",
+        "Dentist",
+        "MedicalClinic",
+        "Physician",
+        "Attorney",
+        "LegalService",
+        "AutoRepair",
+        "RealEstateAgent",
+        "ProfessionalService",
+        "HealthAndBeautyBusiness",
+        "Restaurant"
+      ]
+    }
+  },
+  "v3_scoring": {
+    "budget": {
+      "ad_spend_points": {
+        "google_ads": 30,
+        "maps_sponsored": 25,
+        "meta_pixel": 20,
+        "bing_ads": 15,
+        "tiktok_pixel": 10,
+        "max_ad_points": 40
+      },
+      "review_bands": [
+        {
+          "min_reviews": 250,
+          "points": 35
+        },
+        {
+          "min_reviews": 100,
+          "points": 30
+        },
+        {
+          "min_reviews": 30,
+          "points": 20
+        },
+        {
+          "min_reviews": 10,
+          "points": 10
+        }
+      ],
+      "rating_bonus": {
+        "high_min": 4.5,
+        "high_points": 15,
+        "mid_min": 4.0,
+        "mid_points": 10,
+        "poor_max": 3.5,
+        "poor_penalty": -15
+      },
+      "high_ticket_keywords": [
+        "roofing",
+        "roofer",
+        "dental",
+        "dentist",
+        "orthodont",
+        "hvac",
+        "plumb",
+        "remodel",
+        "contractor",
+        "attorney",
+        "lawyer",
+        "law firm",
+        "legal",
+        "med spa",
+        "clinic",
+        "chiro",
+        "solar",
+        "foundation",
+        "pool",
+        "auto body"
+      ],
+      "high_ticket_points": 10,
+      "toll_free_penalty": -15
+    },
+    "redesign": {
+      "pillars": {
+        "design_age": {
+          "per_issue": 15,
+          "max_points": 30
+        },
+        "conversion": {
+          "per_issue": 15,
+          "max_points": 30
+        },
+        "ux": {
+          "per_issue": 12,
+          "max_points": 20
+        },
+        "trust": {
+          "per_issue": 10,
+          "max_points": 15
+        },
+        "seo": {
+          "per_issue": 5,
+          "max_points": 10
+        },
+        "performance": {
+          "per_issue": 8,
+          "max_points": 15
+        }
+      },
+      "no_website_score": 85
+    },
+    "deal_tiers": {
+      "tier_1_rebuild": {
+        "min_budget_score": 50,
+        "min_redesign_score": 45
+      },
+      "tier_2_patch_only": {
+        "min_budget_score": 25,
+        "min_redesign_score": 10
+      }
+    },
+    "maturity_segments": {
+      "established_defense": {
+        "min_reviews": 150,
+        "min_rating": 4.2
+      },
+      "growth_stage": {
+        "min_reviews": 20,
+        "min_rating": 3.8
+      }
+    }
+  },
+  "v3_ai_pitches": {
+    "enabled": true,
+    "models": [
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite"
+    ],
+    "api_keys_env": "GEMINI_API_KEYS",
+    "api_key_env": "GEMINI_API_KEY",
+    "timeout_seconds": 25,
+    "cooldown_seconds": 60,
+    "max_attempts": 12,
+    "include_screenshot": true,
+    "max_visual_observations": 1,
+    "copy_rules": {
+      "min_words": {
+        "initial_email": 30,
+        "initial_dm_sms": 15,
+        "followup_1": 20,
+        "followup_2": 15
+      },
+      "max_words": {
+        "initial_email": 75,
+        "initial_dm_sms": 40,
+        "followup_1": 55,
+        "followup_2": 40
+      },
+      "max_words_per_sentence": 26,
+      "max_questions_per_message": 1,
+      "disallow_exclamation_marks": true,
+      "disallow_ungrounded_ad_mentions": true,
+      "max_subject_chars": 48,
+      "banned_device_brands": [
+        "safari",
+        "iphone",
+        "iphones",
+        "ipad",
+        "ipads",
+        "android",
+        "chrome",
+        "firefox",
+        "ios"
+      ],
+      "banned_phrases": [
+        "targeted patch",
+        "speed patch",
+        "simple patch",
+        "quick fix",
+        "viewport tag",
+        "payload",
+        "page weight",
+        "ttfb",
+        "lcp",
+        "cls",
+        "dom",
+        "tap-to-call link",
+        "tap-to-call",
+        "mobile scaling",
+        "reply yes",
+        "if you reply yes",
+        "closing the loop",
+        "crowd your inbox",
+        "protect that market share",
+        "exact bottleneck",
+        "built an impressive",
+        "i hope this finds you well",
+        "digital presence",
+        "word of mouth",
+        "mobile conversion upgrade",
+        "mobile upgrade concept",
+        "mobile conversion setup",
+        "conversion layout",
+        "local google search setup",
+        "cellular service",
+        "cellular connections",
+        "cellular data",
+        "built a stellar",
+        "takes real trust",
+        "shows serious trust",
+        "takes serious dedication",
+        "sets a high bar",
+        "clearly trust",
+        "however,",
+        "quick observation",
+        "would you be against",
+        "leave things here",
+        "leave you to it",
+        "i know you are busy",
+        "schedules move fast",
+        "keeps your calendar",
+        "horizontal overflow",
+        "above the fold",
+        "below the fold",
+        "sticky header",
+        "conversion bottleneck",
+        "conversion bottlenecks",
+        "conversion rate",
+        "conversion funnel",
+        "server response",
+        "bounce rate",
+        "scroll lag",
+        "friction",
+        "dissonance",
+        "undercuts",
+        "seamless",
+        "seamlessly",
+        "leverage",
+        "elevate",
+        "optimize",
+        "optimization",
+        "streamline",
+        "inquiries",
+        "prospective clients",
+        "user experience",
+        "aesthetic",
+        "functionality",
+        "suboptimal",
+        "quick question",
+        "honest question",
+        "actually",
+        "basically",
+        "simply",
+        "truly",
+        "genuinely",
+        "oakridge"
+      ],
+      "banned_subject_phrases": [
+        "mobile experience",
+        "quick observation",
+        "quick question",
+        "honest question"
+      ],
+      "banned_deceptive_subject_regexes": [
+        "^\\s*(?:re|fwd|fw)\\s*:",
+        "\\b(?:invoice|urgent|action required|missed call|quote request|new lead|customer inquiry|order #|payment due|account suspended|following up on our call)\\b"
+      ],
+      "banned_regexes": [
+        "\\b\\d+\\.\\d+\\s?(?:s|sec|secs|seconds|mb|kb|px)\\b",
+        "\\b\\d+px\\b",
+        "\\b\\d+\\s?mb\\b",
+        "\\b\\d+\\s?ms\\b",
+        "\\b(?:website|site|mobile|small|quick)\\s+patch\\b",
+        "\\bis\\s+[^?.!]{1,40}\\s+supposed\\s+to\\b",
+        "—",
+        "\\bjust\\b",
+        "\\b(?:cta|ux|ui|html|css|render|rendering|viewport|latency|responsive)\\b"
+      ],
+      "disallow_review_flattery_opener": true,
+      "disallow_signoff": true,
+      "disallow_phone_and_browser_same_sentence": true,
+      "require_question_in": [
+        "initial_email",
+        "initial_dm_sms",
+        "followup_1"
+      ],
+      "max_loom_mentions_across_sequence": 1
+    }
+  },
+  "v3_lifecycle": {
+    "stages": [
+      "contacted",
+      "replied",
+      "mockup_sent",
+      "call_booked",
+      "closed_won",
+      "closed_lost"
+    ],
+    "terminal_stages": [
+      "closed_won",
+      "closed_lost"
+    ],
+    "followup_cadence_days": [
+      2,
+      5,
+      10
+    ],
+    "strategies": [
+      "ai_vision",
+      "ai_text",
+      "v2_template",
+      "manual"
+    ]
+  },
+  "v3_scraper_signals": {
+    "sponsored_detection": {
+      "enabled": true,
+      "badge_markers": [
+        "sponsored",
+        "ad"
+      ],
+      "ad_url_markers": [
+        "/aclk",
+        "googleadservices.com",
+        "adurl="
+      ]
+    },
+    "review_mining": {
+      "enabled": true,
+      "max_snippets": 3,
+      "max_snippet_chars": 160,
+      "min_snippet_chars": 20,
+      "tab_timeout_ms": 1500,
+      "praised_themes": {
+        "fast_response": [
+          "fast",
+          "quick",
+          "prompt",
+          "on time",
+          "same day",
+          "responsive"
+        ],
+        "trustworthy_service": [
+          "honest",
+          "transparent",
+          "fair price",
+          "fair pricing",
+          "upfront",
+          "professional"
+        ],
+        "quality_workmanship": [
+          "thorough",
+          "clean",
+          "great job",
+          "fixed right",
+          "knowledgeable"
+        ]
+      },
+      "pain_themes": {
+        "hard_to_reach": [
+          "no answer",
+          "never called back",
+          "hard to reach",
+          "voicemail",
+          "unresponsive",
+          "slow reply"
+        ],
+        "booking_friction": [
+          "scheduling",
+          "appointment",
+          "website",
+          "online form",
+          "quoted",
+          "wait time"
+        ],
+        "pricing_confusion": [
+          "expensive",
+          "overcharged",
+          "surprise",
+          "hidden fee",
+          "unclear quote"
+        ]
+      }
+    }
+  },
+  "v3_email_sender": {
+    "enabled": true,
+    "dry_run": false,
+    "default_smtp_host": "smtp.gmail.com",
+    "default_smtp_port": 465,
+    "default_use_ssl": true,
+    "timeout_seconds": 20,
+    "max_daily_sends_per_account": 35,
+    "duplicate_cooldown_hours": 24,
+    "max_attachments": 3,
+    "max_total_attachment_mb": 10,
+    "blocked_local_prefixes": [
+      "noreply",
+      "no-reply",
+      "donotreply",
+      "do-not-reply",
+      "mailer-daemon",
+      "postmaster"
+    ],
+    "blocked_domains": [
+      "wixpress.com",
+      "sentry.io",
+      "example.com",
+      "domain.com",
+      "email.com"
+    ],
+    "blocked_extensions": [
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".gif",
+      ".svg",
+      ".webp",
+      ".css",
+      ".js"
     ]
   },
   "outreach_channels": {

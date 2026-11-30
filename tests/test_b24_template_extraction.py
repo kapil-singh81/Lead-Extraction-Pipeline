@@ -247,9 +247,18 @@ def test_b24_drawer_no_duplication_and_action_section_order(b24_client_and_db):
     assert modal_html.count(f'id="pitch-cockpit-drawer-{lead_id}"') == 1
     assert modal_html.count(f'id="pitch-textarea-drawer-{lead_id}"') == 1
 
-    # No duplicate options inside status / outcome selects in drawer
+    # No duplicate options inside unified Deal Lifecycle channel / status / outcome selects in drawer
+    channel_select_match = re.search(
+        rf'<select id="deal-sel-channel-drawer-{lead_id}".*?</select>',
+        modal_html,
+        re.DOTALL,
+    )
+    assert channel_select_match is not None
+    channel_values = re.findall(r'<option value="([^"]+)"', channel_select_match.group(0))
+    assert len(channel_values) == len(set(channel_values))
+
     status_select_match = re.search(
-        rf'<select id="sel-status-drawer-{lead_id}".*?</select>',
+        rf'<select name="lead_status" id="deal-sel-status-drawer-{lead_id}">.*?</select>',
         modal_html,
         re.DOTALL,
     )
@@ -258,7 +267,7 @@ def test_b24_drawer_no_duplication_and_action_section_order(b24_client_and_db):
     assert len(status_values) == len(set(status_values))
 
     outcome_select_match = re.search(
-        rf'<select id="sel-outcome-drawer-{lead_id}".*?</select>',
+        rf'<select id="deal-sel-outcome-drawer-{lead_id}".*?</select>',
         modal_html,
         re.DOTALL,
     )
@@ -266,15 +275,19 @@ def test_b24_drawer_no_duplication_and_action_section_order(b24_client_and_db):
     outcome_values = re.findall(r'<option value="([^"]+)"', outcome_select_match.group(0))
     assert len(outcome_values) == len(set(outcome_values))
 
-    # 'Update Lead Status' quick buttons appear before 'Outreach Channel & Status Management' in drawer
+    # Old Outreach Channel & Status Management block removed; 'Update Lead Status' precedes 'Deal Lifecycle & Follow-Up'
+    assert "Outreach Channel &amp; Status Management" not in modal_html
+    assert "Outreach Channel & Status Management" not in modal_html
     quick_pos = modal_html.index("Update Lead Status")
-    mgr_pos = modal_html.index("Outreach Channel &amp; Status Management") if "Outreach Channel &amp; Status Management" in modal_html else modal_html.index("Outreach Channel & Status Management")
+    mgr_pos = modal_html.index("Deal Lifecycle &amp; Follow-Up") if "Deal Lifecycle &amp; Follow-Up" in modal_html else modal_html.index("Deal Lifecycle & Follow-Up")
     assert quick_pos < mgr_pos
 
-    # Same section order on contacted page individual lead card
+    # Same unified Deal Lifecycle panel on contacted page individual lead card
     resp_contacted = client.get("/contacted?view=grid")
     assert resp_contacted.status_code == 200
     contacted_html = resp_contacted.text
+    assert "Outreach Channel &amp; Status Management" not in contacted_html
+    assert "Outreach Channel & Status Management" not in contacted_html
     card_quick_pos = contacted_html.index("Quick 1-Click Actions")
-    card_mgr_pos = contacted_html.index("Outreach Channel & Status Management")
+    card_mgr_pos = contacted_html.index("Deal Lifecycle &amp; Follow-Up")
     assert card_quick_pos < card_mgr_pos

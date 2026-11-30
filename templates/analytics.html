@@ -1,0 +1,253 @@
+{% extends "base.html" %}
+
+{% block title %}Pipeline Analytics | LeadPipeline{% endblock %}
+{% block header_title %}Deal Pipeline &amp; Strategy Analytics{% endblock %}
+{% block header_subtitle %}Conversion funnel, deal tier ROI, outreach strategy performance, and due follow-ups{% endblock %}
+
+{% block content %}
+<div class="analytics-page-wrapper">
+  {% set k = analytics.kpis %}
+
+  <!-- Top KPI Cards -->
+  <div class="analytics-kpi-grid">
+    <div class="analytics-kpi-card">
+      <span class="kpi-label">Contacted</span>
+      <strong class="kpi-num">{{ k.total_contacted }}</strong>
+      <span class="kpi-sub">Reply Rate: {{ k.reply_rate_pct }}%</span>
+    </div>
+    <div class="analytics-kpi-card">
+      <span class="kpi-label">Replied</span>
+      <strong class="kpi-num">{{ k.total_replied }}</strong>
+      <span class="kpi-sub">Active Pipeline: {{ k.active_pipeline_count }}</span>
+    </div>
+    <div class="analytics-kpi-card">
+      <span class="kpi-label">Closed Won</span>
+      <strong class="kpi-num" style="color: #16a34a;">{{ k.total_closed_won }}</strong>
+      <span class="kpi-sub">Win Rate: {{ k.win_rate_pct }}% • Lost: {{ k.total_closed_lost }}</span>
+    </div>
+    <div class="analytics-kpi-card">
+      <span class="kpi-label">Won Revenue</span>
+      <strong class="kpi-num" style="color: var(--accent-primary);">${{ "%.2f"|format(k.total_won_revenue) }}</strong>
+      <span class="kpi-sub">Avg Deal: ${{ "%.2f"|format(k.avg_won_deal_value) }}</span>
+    </div>
+  </div>
+
+  <!-- Visual Funnel -->
+  <div class="table-card analytics-section-card">
+    <div class="analytics-card-header">
+      <h2>Conversion Funnel</h2>
+      <span class="analytics-sub-meta">Cumulative progression across contacted leads</span>
+    </div>
+    <div class="funnel-bars-list">
+      {% for step in analytics.funnel %}
+      <div class="funnel-row">
+        <div class="funnel-label-col">
+          <strong>{{ step.label }}</strong>
+          <span>{{ step.count }} ({{ step.pct }}%)</span>
+        </div>
+        <div class="funnel-track">
+          <div class="funnel-fill stage-{{ step.stage }}" style="width: {{ step.pct }}%;"></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- Per-Channel Outreach Performance (Strict Channel-Level Reply Attribution) -->
+  <div class="table-card analytics-section-card">
+    <div class="analytics-card-header">
+      <h2>Performance by Outreach Channel</h2>
+      <span class="analytics-sub-meta">Replies &amp; reply rate credit only the exact channel that received a reply</span>
+    </div>
+    <div style="overflow-x: auto;">
+      <table class="crm-table">
+        <thead>
+          <tr>
+            <th>Channel</th>
+            <th>Touches</th>
+            <th>Leads</th>
+            <th>Replies</th>
+            <th>No Reply</th>
+            <th>Reply %</th>
+            <th>Won</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in analytics.by_channel %}
+          <tr>
+            <td>
+              <strong>{{ (CHANNEL_EMOJIS or {}).get(row.key, '📣') }} {{ (CHANNEL_LABELS or {}).get(row.key, row.key | replace('_', ' ') | title) }}</strong>
+            </td>
+            <td>{{ row.touches }}</td>
+            <td>{{ row.unique_leads }}</td>
+            <td>{{ row.replies }}</td>
+            <td>{{ row.no_reply }}</td>
+            <td><strong>{{ row.reply_rate_pct }}%</strong></td>
+            <td>{{ row.won_count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Breakdown Tables -->
+  <div class="analytics-two-col">
+    <div class="table-card analytics-section-card">
+      <div class="analytics-card-header">
+        <h2>Performance by Deal Tier</h2>
+      </div>
+      <div style="overflow-x: auto;">
+        <table class="crm-table">
+          <thead>
+            <tr>
+              <th>Tier</th>
+              <th>Contacted</th>
+              <th>Replied</th>
+              <th>Reply %</th>
+              <th>Won</th>
+              <th>Revenue</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in analytics.by_deal_tier %}
+            <tr>
+              <td><strong>{{ tier_labels.get(row.key, row.key | replace('_', ' ') | title) }}</strong></td>
+              <td>{{ row.contacted }}</td>
+              <td>{{ row.replied }}</td>
+              <td>{{ row.reply_rate_pct }}%</td>
+              <td>{{ row.won_count }}</td>
+              <td>${{ "%.2f"|format(row.won_revenue) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="table-card analytics-section-card">
+      <div class="analytics-card-header">
+        <h2>Performance by Pitch Strategy</h2>
+      </div>
+      <div style="overflow-x: auto;">
+        <table class="crm-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Touches</th>
+              <th>Leads</th>
+              <th>Replies</th>
+              <th>Reply %</th>
+              <th>Won</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in analytics.by_strategy %}
+            <tr>
+              <td><strong>{{ strategy_labels.get(row.key, row.key | replace('_', ' ') | title) }}</strong></td>
+              <td>{{ row.touches }}</td>
+              <td>{{ row.unique_leads }}</td>
+              <td>{{ row.replies }}</td>
+              <td>{{ row.reply_rate_pct }}%</td>
+              <td>{{ row.won_count }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="analytics-two-col">
+    <!-- Maturity Segment Breakdown -->
+    <div class="table-card analytics-section-card">
+      <div class="analytics-card-header">
+        <h2>Performance by Maturity Segment</h2>
+      </div>
+      <div style="overflow-x: auto;">
+        <table class="crm-table">
+          <thead>
+            <tr>
+              <th>Segment</th>
+              <th>Contacted</th>
+              <th>Replied</th>
+              <th>Reply %</th>
+              <th>Won</th>
+              <th>Revenue</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in analytics.by_maturity_segment %}
+            <tr>
+              <td><strong>{{ maturity_labels.get(row.key, row.key | replace('_', ' ') | title) }}</strong></td>
+              <td>{{ row.contacted }}</td>
+              <td>{{ row.replied }}</td>
+              <td>{{ row.reply_rate_pct }}%</td>
+              <td>{{ row.won_count }}</td>
+              <td>${{ "%.2f"|format(row.won_revenue) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Follow-Ups Due -->
+    <div class="table-card analytics-section-card">
+      <div class="analytics-card-header">
+        <h2>Follow-Ups Due ({{ analytics.due_followups_count }})</h2>
+        <span class="analytics-sub-meta">Active deals with due or overdue follow-up dates</span>
+      </div>
+      {% if analytics.due_followups %}
+      <div style="overflow-x: auto;">
+        <table class="crm-table">
+          <thead>
+            <tr>
+              <th>Business</th>
+              <th>Stage</th>
+              <th>Due Date</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in analytics.due_followups %}
+            <tr class="table-lead-row"
+                hx-get="/api/leads/{{ item.id }}/modal"
+                hx-target="#lead-drawer-content"
+                hx-swap="innerHTML"
+                onclick="handleRowClick(event)">
+              <td>
+                <strong>{{ item.business_name }}</strong>
+                {% if item.city %}<div style="font-size: 11px; color: var(--text-muted);">{{ item.city }}</div>{% endif %}
+              </td>
+              <td>
+                <span class="deal-stage-pill stage-{{ item.deal_stage }}">{{ stage_labels.get(item.deal_stage, item.deal_stage) }}</span>
+              </td>
+              <td>
+                <span class="followup-due-pill">⏰ {{ item.next_followup_at }}</span>
+              </td>
+              <td>
+                <button type="button"
+                        class="btn-action"
+                        style="padding: 4px 10px; font-size: 11px; background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border-color);"
+                        hx-get="/api/leads/{{ item.id }}/modal"
+                        hx-target="#lead-drawer-content"
+                        hx-swap="innerHTML"
+                        onclick="openDrawer()">
+                  Open Lead ↗
+                </button>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 13px;">
+        No follow-ups due right now.
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

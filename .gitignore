@@ -1,10 +1,14 @@
 # Secrets & Service Accounts
+.env
+.env.*
+!.env.example
 credentials.json
 *.pem
 *.key
 
 # Local SQLite Database & Locks
 data/
+data/screenshots/
 *.db
 *.db-wal
 *.db-shm

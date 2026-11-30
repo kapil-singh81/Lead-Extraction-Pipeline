@@ -120,8 +120,9 @@ def test_p3_m07_niche_agnostic_wording():
     contacted_content = Path("templates/contacted.html").read_text(encoding="utf-8")
     edit_form_content = Path("templates/partials/_lead_edit_form.html").read_text(encoding="utf-8") if Path("templates/partials/_lead_edit_form.html").exists() else ""
     contacts_content = Path("templates/partials/_lead_contacts.html").read_text(encoding="utf-8") if Path("templates/partials/_lead_contacts.html").exists() else ""
-    full_card_content = card_content + "\n" + edit_form_content + "\n" + contacts_content
-    full_drawer_content = drawer_content + "\n" + edit_form_content + "\n" + contacts_content
+    deal_mgr_content = Path("templates/partials/_deal_stage_manager.html").read_text(encoding="utf-8") if Path("templates/partials/_deal_stage_manager.html").exists() else ""
+    full_card_content = card_content + "\n" + edit_form_content + "\n" + contacts_content + "\n" + deal_mgr_content
+    full_drawer_content = drawer_content + "\n" + edit_form_content + "\n" + contacts_content + "\n" + deal_mgr_content
 
     contractor_pattern = re.compile(r"\bcontractor\b", re.IGNORECASE)
     quote_form_pattern = re.compile(r"quote\s+form", re.IGNORECASE)

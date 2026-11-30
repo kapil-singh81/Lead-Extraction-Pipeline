@@ -6,23 +6,35 @@
 
 {% block content %}
 <div class="queue-page-wrapper">
+  {% set tier_qs = ('&deal_tier=' ~ current_deal_tier) if (current_deal_tier and current_deal_tier != 'all') else '' %}
   <!-- View Mode Switcher & Stats Bar -->
   <div class="queue-toolbar">
     <div class="queue-toolbar-left">
       <span class="queue-count-badge">
         <strong id="queue-toolbar-count">{{ queue_leads | length }}</strong> Outreach Ready Leads in Queue
       </span>
+      <form method="GET" action="/" style="display: inline-flex; align-items: center; gap: 6px;">
+        <input type="hidden" name="view" value="{{ view_mode }}">
+        {% if search %}
+          <input type="hidden" name="search" value="{{ search }}">
+        {% endif %}
+        <select name="deal_tier" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by deal tier">
+          <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
+          <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>
+          <option value="tier_2_patch_only" {% if current_deal_tier == 'tier_2_patch_only' %}selected{% endif %}>Tier 2 Patch</option>
+        </select>
+      </form>
       {% if search %}
-        <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
+        <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
       {% endif %}
     </div>
 
     <div class="view-toggle-bar">
-      <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}"
+      <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}"
          class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}">
         <span>🗂️</span> Split Workspace
       </a>
-      <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}"
+      <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}"
          class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}">
         <span>▦</span> All Cards Grid
       </a>
@@ -120,6 +132,7 @@
   }
 
   function setActiveTile(tileElement) {
+    if (window.__aiPitchLockActive) return;
     document.querySelectorAll('.queue-tile').forEach(el => el.classList.remove('active'));
     tileElement.classList.add('active');
     const visible = getVisibleTiles();
@@ -148,6 +161,7 @@
   }
 
   function stepQueue(direction) {
+    if (window.__aiPitchLockActive) return;
     const allTiles = getVisibleTiles();
     if (allTiles.length === 0) return;
 
@@ -225,6 +239,7 @@
 
   // Keyboard navigation: ArrowLeft / ArrowRight / 'j' / 'k'
   document.addEventListener('keydown', function(e) {
+    if (window.__aiPitchLockActive) return;
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
     if (e.key === 'ArrowLeft' || e.key === 'k') {
       stepQueue(-1);

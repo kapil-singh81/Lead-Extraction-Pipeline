@@ -1,57 +1,243 @@
 {% set is_drawer = is_drawer | default(false) %}
 {% set pitch_prefix = ('drawer-' ~ lead.id) if is_drawer else (lead.id | string) %}
+{% set ai_ctrl = get_ai_pitch_controls() %}
+{% set cur_ai_model = selected_ai_model | default('auto') %}
+{% set cur_ai_key = selected_ai_key_slot | default('auto') %}
 <!-- Outreach Script Generator (Shared between Card and Drawer) -->
-{% if lead.pitches %}
-<input type="hidden" id="tracked-pitch-{{ pitch_prefix }}" name="pitch_type"
-  value="{{ lead.pitches.recommended | default('naive_curiosity') }}">
-<script type="application/json" id="pitches-data-{{ pitch_prefix }}">
-  {{ lead.pitches | tojson }}
-</script>
-<div class="pitch-cockpit-section" id="pitch-cockpit-{{ pitch_prefix }}">
-  <div class="pitch-header-row">
-    <div class="section-label" style="margin-bottom: 0;">
-      <span>🎯</span> Outreach Script Generator (Touch #1)
-    </div>
-    <span class="meta-tag under-45" id="pitch-word-count-{{ pitch_prefix }}">{{ lead.recommended_pitch.word_count | default(0) }} words • Zero Links</span>
-  </div>
-
-  <!-- 4 Swappable Slot Tabs with Individual ⇄ Swap Buttons -->
-  <div class="slot-tabs-container" id="slot-tabs-container-{{ pitch_prefix }}" role="tablist">
-    {% for slot_id, slot in lead.pitches.slots.items() %}
-    {% set is_rec_slot = (lead.pitches.recommended_slot == slot_id) %}
-    {% set is_alt_rec = (lead.pitches.recommended == slot.alt) %}
-    {% set active_variant = 'alt' if is_alt_rec else 'primary' %}
-    {% set active_label = slot.alt_label if is_alt_rec else slot.primary_label %}
-    <div class="slot-tab-btn {% if is_rec_slot %}active{% endif %}" id="tab-{{ pitch_prefix }}-{{ slot_id }}"
-      data-slot="{{ slot_id }}" data-active-variant="{{ active_variant }}"
-      onclick="handleSlotTabClick('{{ pitch_prefix }}', '{{ slot_id }}')">
-      <span class="slot-title" id="slot-title-{{ pitch_prefix }}-{{ slot_id }}">{{ active_label }}</span>
-      {% if is_rec_slot %}
-      <span class="badge-rec"
-        style="font-size: 9px; padding: 1px 4px; border-radius: 4px; background: rgba(37, 99, 235, 0.15); color: #2563eb; font-weight: 700; margin-left: 2px;">Rec</span>
+<div class="pitch-cockpit-container">
+<!-- On-Click AI Outreach Pitch (Gemini Vision — Primary Pitch View) -->
+<div class="ai-pitch-section">
+  <div class="ai-pitch-header">
+    <div class="ai-pitch-title-group">
+      <span class="section-label" style="margin-bottom: 0;">✨ Outreach Message</span>
+      {% if lead.ai_pitches %}
+      <span class="ai-meta-badge">
+        {{ lead.ai_pitches.model }}{% if lead.ai_pitches.key_slot %} • {{ lead.ai_pitches.key_slot }}{% endif %} • {{ "Vision" if lead.ai_pitches.used_screenshot else "Text-only" }}
+      </span>
+      {% if lead.ai_pitches.pitches.approach_used %}
+      <span class="ai-approach-badge">{{ lead.ai_pitches.pitches.approach_used }}</span>
       {% endif %}
-      <button type="button" class="slot-swap-btn"
-        onclick="handleSlotSwapClick('{{ pitch_prefix }}', '{{ slot_id }}', event)"
-        title="Switch between {{ slot.primary_label }} and {{ slot.alt_label }}">
-        ⇄
+      {% endif %}
+    </div>
+    <div class="ai-pitch-actions">
+      {% if lead.pitches %}
+      <button type="button"
+              class="btn-backup-toggle"
+              id="btn-backup-{{ pitch_prefix }}"
+              aria-expanded="false"
+              aria-controls="v2-backup-panel-{{ pitch_prefix }}"
+              onclick="toggleBackupPitchPanel('{{ pitch_prefix }}', this)"
+              title="Expand 4 swappable v2 backup scripts ({{ lead.recommended_pitch.title | default('Touch #1') }})">
+        <span>🎯 Backup</span>
+        <span class="backup-chevron" aria-hidden="true">▾</span>
+      </button>
+      {% endif %}
+      <button type="button"
+              class="btn-ai-generate"
+              hx-post="/leads/{{ lead.id }}/generate-ai-pitch"
+              hx-include="#ai-model-select-{{ pitch_prefix }}, #ai-key-select-{{ pitch_prefix }}"
+              hx-vals='{"is_drawer": "{{ "true" if is_drawer else "false" }}"{% if lead.ai_pitches %}, "force": "1"{% endif %}}'
+              hx-target="closest .pitch-cockpit-container"
+              hx-swap="outerHTML"
+              hx-disabled-elt="this"
+              hx-indicator="this">
+        <span class="ai-btn-idle-label">{{ "Regenerate AI Pitch" if lead.ai_pitches else "✨ Generate AI Pitch" }}</span>
+        <span class="ai-btn-loading-label ai-pitch-spinner" aria-hidden="true">
+          <span class="ai-circle-spinner"></span>
+          <span>Generating...</span>
+        </span>
       </button>
     </div>
-    {% endfor %}
   </div>
 
-  <!-- Single Compact Message Box with Top-Right Mini Copy Button & Live Editable Textarea -->
-  {% if lead.pitches.needs_manual_note %}
-  <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">ℹ️ No automated flaw detected — write a custom note below before sending.</div>
-  {% endif %}
-  <div class="message-preview-container">
-    <button type="button" class="btn-copy-mini" onclick="copyActivePitchToClipboard('{{ pitch_prefix }}', this)"
-      title="Copy pitch to clipboard">
-      <span>📋</span>
-    </button>
-    <textarea class="message-bubble message-textarea" id="pitch-textarea-{{ pitch_prefix }}" name="message_text"
-      data-lead-id="{{ pitch_prefix }}" data-digits="{{ lead.pitches.digits | default('') }}"
-      oninput="handleTextareaLiveInput('{{ pitch_prefix }}', this)"
-      placeholder="Type or customize your outreach message here...">{{ lead.recommended_pitch.text | default('') }}</textarea>
+  <div class="ai-pitch-controls-row">
+    <label class="ai-control-field" for="ai-model-select-{{ pitch_prefix }}">
+      <span class="ai-control-label">Model</span>
+      <select id="ai-model-select-{{ pitch_prefix }}"
+              name="ai_model"
+              class="ai-control-select"
+              data-explicit="{{ '1' if selected_ai_model is defined else '0' }}"
+              onchange="saveAiPitchPrefs(this)">
+        <option value="auto" {% if cur_ai_model == 'auto' %}selected{% endif %}>Auto (Priority Cascade)</option>
+        {% for m in ai_ctrl['models'] %}
+        <option value="{{ m }}" {% if cur_ai_model == m %}selected{% endif %}>{{ m }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="ai-control-field" for="ai-key-select-{{ pitch_prefix }}">
+      <span class="ai-control-label">Gemini API</span>
+      <select id="ai-key-select-{{ pitch_prefix }}"
+              name="ai_key_slot"
+              class="ai-control-select"
+              data-explicit="{{ '1' if selected_ai_key_slot is defined else '0' }}"
+              onchange="saveAiPitchPrefs(this)">
+        {% if ai_ctrl['key_options'] %}
+        <option value="auto" {% if cur_ai_key == 'auto' %}selected{% endif %}>Auto (Round-Robin)</option>
+        {% for k in ai_ctrl['key_options'] %}
+        <option value="{{ k.slot }}" {% if cur_ai_key == k.slot %}selected{% endif %}>
+          {{ k.label }}{% if k.status_note %} [{{ k.status_note }}]{% endif %}
+        </option>
+        {% endfor %}
+        {% else %}
+        <option value="auto" selected>No Gemini API key in .env</option>
+        {% endif %}
+      </select>
+    </label>
   </div>
+
+  <div class="ai-pitch-lock-inline" role="status" aria-live="polite" hidden>
+    <span class="ai-circle-spinner" aria-hidden="true"></span>
+    <span>Generating AI pitch — lead switching is locked until complete. You can keep working on this lead.</span>
+  </div>
+
+  {% if ai_pitch_error %}
+  <div class="ai-pitch-warning" role="alert">
+    <span>⚠️</span>
+    <span>{{ ai_pitch_error }}</span>
+  </div>
+  {% endif %}
+
+  {% if lead.ai_pitches and lead.ai_pitches.pitches %}
+  {% set ap = lead.ai_pitches.pitches %}
+  <div class="ai-pitch-grid">
+    <div class="ai-pitch-block">
+      <div class="ai-block-top">
+        <span class="ai-block-label">Initial Email</span>
+        <div style="display: flex; align-items: center; gap: 4px;">
+          <button type="button" class="btn-ai-copy btn-review-send"
+                  hx-get="/leads/{{ lead.id }}/email-modal?preset=ai_email"
+                  hx-target="#email-modal-body"
+                  hx-swap="innerHTML"
+                  onclick="openEmailModal()">
+            ✉️ Review &amp; Send
+          </button>
+          <button type="button" class="btn-ai-copy"
+                  onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+            📋 Copy
+          </button>
+        </div>
+      </div>
+      <div class="ai-copy-source ai-block-text"><strong>Subject:</strong> {{ ap.initial_email.subject }}
+{{ ap.initial_email.body }}</div>
+    </div>
+
+    <div class="ai-pitch-block">
+      <div class="ai-block-top">
+        <span class="ai-block-label">Initial DM / SMS</span>
+        <button type="button" class="btn-ai-copy"
+                onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+          📋 Copy
+        </button>
+      </div>
+      <div class="ai-copy-source ai-block-text">{{ ap.initial_dm_sms }}</div>
+    </div>
+
+    <div class="ai-pitch-block">
+      <div class="ai-block-top">
+        <span class="ai-block-label">Follow-up 1 (2–3 Days)</span>
+        <div style="display: flex; align-items: center; gap: 4px;">
+          <button type="button" class="btn-ai-copy btn-review-send"
+                  hx-get="/leads/{{ lead.id }}/email-modal?preset=ai_followup_1"
+                  hx-target="#email-modal-body"
+                  hx-swap="innerHTML"
+                  onclick="openEmailModal()">
+            ✉️ Review &amp; Send
+          </button>
+          <button type="button" class="btn-ai-copy"
+                  onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+            📋 Copy
+          </button>
+        </div>
+      </div>
+      <div class="ai-copy-source ai-block-text">{{ ap.followup_1 }}</div>
+    </div>
+
+    <div class="ai-pitch-block">
+      <div class="ai-block-top">
+        <span class="ai-block-label">Follow-up 2 (Closing Loop)</span>
+        <div style="display: flex; align-items: center; gap: 4px;">
+          <button type="button" class="btn-ai-copy btn-review-send"
+                  hx-get="/leads/{{ lead.id }}/email-modal?preset=ai_followup_2"
+                  hx-target="#email-modal-body"
+                  hx-swap="innerHTML"
+                  onclick="openEmailModal()">
+            ✉️ Review &amp; Send
+          </button>
+          <button type="button" class="btn-ai-copy"
+                  onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+            📋 Copy
+          </button>
+        </div>
+      </div>
+      <div class="ai-copy-source ai-block-text">{{ ap.followup_2 }}</div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if lead.pitches %}
+  <div class="v2-backup-panel" id="v2-backup-panel-{{ pitch_prefix }}" hidden>
+    <input type="hidden" id="tracked-pitch-{{ pitch_prefix }}" name="pitch_type"
+      value="{{ lead.pitches.recommended | default('naive_curiosity') }}">
+    <script type="application/json" id="pitches-data-{{ pitch_prefix }}">
+      {{ lead.pitches | tojson }}
+    </script>
+    <div class="pitch-cockpit-section" id="pitch-cockpit-{{ pitch_prefix }}">
+      <div class="pitch-header-row">
+        <div class="section-label" style="margin-bottom: 0;">
+          <span>🎯</span> Outreach Script Generator (Touch #1)
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span class="meta-tag under-45" id="pitch-word-count-{{ pitch_prefix }}">{{ lead.recommended_pitch.word_count | default(0) }} words • Zero Links</span>
+          <button type="button" class="btn-ai-copy btn-review-send"
+                  hx-get="/leads/{{ lead.id }}/email-modal?preset=v2_email"
+                  hx-target="#email-modal-body"
+                  hx-swap="innerHTML"
+                  onclick="openEmailModal()">
+            ✉️ Review &amp; Send
+          </button>
+        </div>
+      </div>
+
+      <!-- 4 Swappable Slot Tabs with Individual ⇄ Swap Buttons -->
+      <div class="slot-tabs-container" id="slot-tabs-container-{{ pitch_prefix }}" role="tablist">
+        {% for slot_id, slot in lead.pitches.slots.items() %}
+        {% set is_rec_slot = (lead.pitches.recommended_slot == slot_id) %}
+        {% set is_alt_rec = (lead.pitches.recommended == slot.alt) %}
+        {% set active_variant = 'alt' if is_alt_rec else 'primary' %}
+        {% set active_label = slot.alt_label if is_alt_rec else slot.primary_label %}
+        <div class="slot-tab-btn {% if is_rec_slot %}active{% endif %}" id="tab-{{ pitch_prefix }}-{{ slot_id }}"
+          data-slot="{{ slot_id }}" data-active-variant="{{ active_variant }}"
+          onclick="handleSlotTabClick('{{ pitch_prefix }}', '{{ slot_id }}')">
+          <span class="slot-title" id="slot-title-{{ pitch_prefix }}-{{ slot_id }}">{{ active_label }}</span>
+          {% if is_rec_slot %}
+          <span class="badge-rec"
+            style="font-size: 9px; padding: 1px 4px; border-radius: 4px; background: rgba(37, 99, 235, 0.15); color: #2563eb; font-weight: 700; margin-left: 2px;">Rec</span>
+          {% endif %}
+          <button type="button" class="slot-swap-btn"
+            onclick="handleSlotSwapClick('{{ pitch_prefix }}', '{{ slot_id }}', event)"
+            title="Switch between {{ slot.primary_label }} and {{ slot.alt_label }}">
+            ⇄
+          </button>
+        </div>
+        {% endfor %}
+      </div>
+
+      <!-- Single Compact Message Box with Top-Right Mini Copy Button & Live Editable Textarea -->
+      {% if lead.pitches.needs_manual_note %}
+      <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">ℹ️ No automated flaw detected — write a custom note below before sending.</div>
+      {% endif %}
+      <div class="message-preview-container">
+        <button type="button" class="btn-copy-mini" onclick="copyActivePitchToClipboard('{{ pitch_prefix }}', this)"
+          title="Copy pitch to clipboard">
+          <span>📋</span>
+        </button>
+        <textarea class="message-bubble message-textarea" id="pitch-textarea-{{ pitch_prefix }}" name="message_text"
+          data-lead-id="{{ pitch_prefix }}" data-digits="{{ lead.pitches.digits | default('') }}"
+          oninput="handleTextareaLiveInput('{{ pitch_prefix }}', this)"
+          placeholder="Type or customize your outreach message here...">{{ lead.recommended_pitch.text | default('') }}</textarea>
+      </div>
+    </div>
+  </div>
+  {% endif %}
 </div>
-{% endif %}
+</div>

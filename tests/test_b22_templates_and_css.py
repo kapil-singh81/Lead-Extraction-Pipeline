@@ -102,6 +102,7 @@ def test_p3_m03_manual_note_hint_and_whatsapp_fallback(b22_client_and_db):
     assert "ℹ️ No automated flaw detected — write a custom note below before sending." in card_html
     assert "💬 Open WhatsApp ↗" in card_html
     assert "https://wa.me/12145557788" in card_html
+    assert card_html.index(f'id="btn-wa-launcher-{lead_id}"') < card_html.index('class="btn-action btn-send-email-trigger"')
 
     # 2. Drawer modal endpoint
     resp_modal = client.get(f"/api/leads/{lead_id}/modal")
@@ -110,6 +111,7 @@ def test_p3_m03_manual_note_hint_and_whatsapp_fallback(b22_client_and_db):
     assert "ℹ️ No automated flaw detected — write a custom note below before sending." in modal_html
     assert "💬 Open WhatsApp ↗" in modal_html
     assert "https://wa.me/12145557788" in modal_html
+    assert modal_html.index(f'id="btn-wa-launcher-drawer-{lead_id}"') < modal_html.index('class="btn-action btn-send-email-trigger"')
 
 
 def test_p3_m06_youtube_and_dm_linkedin_external_url_and_rel_noopener(b22_client_and_db):

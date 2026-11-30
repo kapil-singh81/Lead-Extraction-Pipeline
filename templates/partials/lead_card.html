@@ -18,7 +18,7 @@
           }}</span>
       </div>
       <div class="biz-tags"
-        style="display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; padding-bottom: 2px;">
+        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
         {% if lead.niche %}
         <span class="tag-badge" style="white-space: nowrap;">🏷️ {{ lead.niche }}</span>
         {% endif %}
@@ -37,6 +37,7 @@
         </a>
         {% endif %}
       </div>
+      {% include "partials/_v3_badges.html" %}
     </div>
 
     <!-- Right Header Column: Pencil Button in Top Right Corner ABOVE Pitch Priority Score -->
@@ -87,6 +88,10 @@
       </a>
       {% endif %}
     </div>
+
+    <!-- v3 Visual Evidence, Triage, Receipts & Ad Proof -->
+    {% set is_drawer_view = false %}
+    {% include "partials/_v3_evidence.html" %}
 
     <!-- Detected Conversion Flaws & Pitch Angles -->
     <div class="audit-flaws-section">
@@ -185,6 +190,7 @@
       <div class="action-bar-title">Quick 1-Click Actions</div>
 
       <div class="action-buttons-row">
+        {% set logged_channels = (lead.contacted_channels | default([]) | map(attribute='channel') | list) %}
         {% if lead.whatsapp_launch_url or (lead.pitches and lead.pitches.digits) %}
         <a href="{{ lead.whatsapp_launch_url or ('https://wa.me/' ~ lead.pitches.digits) }}" target="_blank"
           rel="noopener noreferrer" id="btn-wa-launcher-{{ lead.id }}" class="btn-action btn-wa-launcher"
@@ -194,48 +200,75 @@
         </a>
         {% endif %}
 
-        <button class="btn-action btn-channel btn-wb-sent"
+        <button type="button" class="btn-action btn-send-email-trigger"
+          hx-get="/leads/{{ lead.id }}/email-modal"
+          hx-target="#email-modal-body"
+          hx-swap="innerHTML"
+          onclick="openEmailModal()"
+          title="Review, customize, attach files &amp; send email via SMTP">
+          ✉️ Send Email
+        </button>
+
+        <button class="btn-action btn-channel btn-wb-sent {% if 'whatsapp' in logged_channels %}is-logged{% endif %}"
           hx-post="/api/leads/{{ lead.id }}/action"
           hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
-          hx-vals='{"action": "contacted", "channel": "whatsapp"{% if in_grid %}, "in_grid": "true"{% endif %}}'
-          hx-target="{% if in_grid %}#lead-card-{{ lead.id }}{% else %}#queue-card-container{% endif %}"
-          hx-swap="{% if in_grid %}outerHTML{% else %}innerHTML{% endif %}"
-          title="Log WhatsApp touch and advance queue">
-          WB Sent
+          hx-vals='{"action": "contacted", "channel": "whatsapp", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
+          hx-target="#lead-card-{{ lead.id }}"
+          hx-swap="outerHTML"
+          title="Log WhatsApp touch on this lead">
+          {% if 'whatsapp' in logged_channels %}✓ {% endif %}WB Sent
         </button>
 
-        <button class="btn-action btn-channel btn-channel-fb" hx-post="/api/leads/{{ lead.id }}/action"
+        <button class="btn-action btn-channel btn-channel-fb {% if 'facebook' in logged_channels %}is-logged{% endif %}"
+          hx-post="/api/leads/{{ lead.id }}/action"
           hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
-          hx-vals='{"action": "contacted", "channel": "facebook"{% if in_grid %}, "in_grid": "true"{% endif %}}'
-          hx-target="{% if in_grid %}#lead-card-{{ lead.id }}{% else %}#queue-card-container{% endif %}"
-          hx-swap="{% if in_grid %}outerHTML{% else %}innerHTML{% endif %}"
-          title="Log Facebook touch and advance queue">
-          📘 FB Sent
+          hx-vals='{"action": "contacted", "channel": "facebook", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
+          hx-target="#lead-card-{{ lead.id }}"
+          hx-swap="outerHTML"
+          title="Log Facebook touch on this lead">
+          {% if 'facebook' in logged_channels %}✓ {% endif %}📘 FB Sent
         </button>
 
-        <button class="btn-action btn-channel" hx-post="/api/leads/{{ lead.id }}/action"
+        <button class="btn-action btn-channel {% if 'phone' in logged_channels %}is-logged{% endif %}"
+          hx-post="/api/leads/{{ lead.id }}/action"
           hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
-          hx-vals='{"action": "contacted", "channel": "phone"{% if in_grid %}, "in_grid": "true"{% endif %}}'
-          hx-target="{% if in_grid %}#lead-card-{{ lead.id }}{% else %}#queue-card-container{% endif %}"
-          hx-swap="{% if in_grid %}outerHTML{% else %}innerHTML{% endif %}">
-          📞 Call Logged
+          hx-vals='{"action": "contacted", "channel": "phone", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
+          hx-target="#lead-card-{{ lead.id }}"
+          hx-swap="outerHTML"
+          title="Log Phone call on this lead">
+          {% if 'phone' in logged_channels %}✓ {% endif %}📞 Call Logged
         </button>
 
-        <button class="btn-action btn-channel" hx-post="/api/leads/{{ lead.id }}/action"
+        <button class="btn-action btn-channel {% if 'email' in logged_channels %}is-logged{% endif %}"
+          hx-post="/api/leads/{{ lead.id }}/action"
           hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
-          hx-vals='{"action": "contacted", "channel": "email"{% if in_grid %}, "in_grid": "true"{% endif %}}'
-          hx-target="{% if in_grid %}#lead-card-{{ lead.id }}{% else %}#queue-card-container{% endif %}"
-          hx-swap="{% if in_grid %}outerHTML{% else %}innerHTML{% endif %}">
-          ✉️ Email Sent
+          hx-vals='{"action": "contacted", "channel": "email", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
+          hx-target="#lead-card-{{ lead.id }}"
+          hx-swap="outerHTML"
+          title="Log Email touch on this lead">
+          {% if 'email' in logged_channels %}✓ {% endif %}✉️ Email Sent
         </button>
 
-        <button class="btn-action btn-channel" hx-post="/api/leads/{{ lead.id }}/action"
+        <button class="btn-action btn-channel {% if 'form' in logged_channels %}is-logged{% endif %}"
+          hx-post="/api/leads/{{ lead.id }}/action"
           hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
-          hx-vals='{"action": "contacted", "channel": "form"{% if in_grid %}, "in_grid": "true"{% endif %}}'
-          hx-target="{% if in_grid %}#lead-card-{{ lead.id }}{% else %}#queue-card-container{% endif %}"
-          hx-swap="{% if in_grid %}outerHTML{% else %}innerHTML{% endif %}">
-          📝 Form Filled
+          hx-vals='{"action": "contacted", "channel": "form", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
+          hx-target="#lead-card-{{ lead.id }}"
+          hx-swap="outerHTML"
+          title="Log Contact Form touch on this lead">
+          {% if 'form' in logged_channels %}✓ {% endif %}📝 Form Filled
         </button>
+
+        {% if not in_grid and not is_contacted_page %}
+        <button type="button" class="btn-action btn-save-next"
+          hx-post="/api/leads/{{ lead.id }}/action"
+          hx-vals='{"action": "next"}'
+          hx-target="#queue-card-container"
+          hx-swap="innerHTML"
+          title="Save progress on this lead and move to the next lead">
+          Save &amp; Next →
+        </button>
+        {% endif %}
 
         <button class="btn-action btn-missing" hx-post="/api/leads/{{ lead.id }}/action"
           hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
@@ -263,79 +296,10 @@
       </div>
     </div>
 
-    <!-- Organized Outreach Channel & Status Manager (Shown on Contacted Page individual cards; removed from main queue panel) -->
+    <!-- Deal Lifecycle & Multi-Channel Outreach Tracker (Shown on Contacted Page cards) -->
     {% if is_contacted_page %}
-    <div class="channel-status-manager">
-      <div class="manager-header">
-        <div class="section-label" style="margin-bottom: 0;">
-          <span>⚙️</span> Outreach Channel & Status Management
-        </div>
-        <span class="status-badge {{ lead.status }}">Status: {{ lead.status | replace('_', ' ') }}</span>
-      </div>
-
-      <form class="status-manager-form">
-        <div class="manager-controls-grid">
-          <div class="ctrl-group">
-            <label class="ctrl-label">Outreach Channel Used</label>
-            <select id="sel-channel-{{ lead.id }}" name="channel" class="ctrl-select">
-              {% if lead.whatsapp_url %}<option value="whatsapp" selected>💬 WhatsApp</option>{% endif %}
-              <option value="phone" {% if not lead.whatsapp_url %}selected{% endif %}>📞 Phone Call</option>
-              <option value="email">✉️ Cold Email</option>
-              <option value="form">📝 Website Contact Form</option>
-              <option value="facebook">📘 Facebook</option>
-              <option value="sms">📱 SMS / Text</option>
-              <option value="linkedin">💼 LinkedIn</option>
-              {% if not lead.whatsapp_url %}<option value="whatsapp">💬 WhatsApp</option>{% endif %}
-            </select>
-          </div>
-
-          <div class="ctrl-group">
-            <label class="ctrl-label">Set Pipeline Status</label>
-            <select id="sel-status-{{ lead.id }}" name="action" class="ctrl-select">
-              <option value="contacted" selected>✓ Mark Contacted</option>
-              <option value="outreach_ready">🎯 Keep Outreach Ready</option>
-              <option value="missing_info">🔍 Move to Needs Research</option>
-              <option value="defer">⏳ Defer 24 Hours</option>
-              <option value="disqualified">❌ Disqualify Lead</option>
-            </select>
-          </div>
-
-          <div class="ctrl-group">
-            <label class="ctrl-label">Outcome / Response</label>
-            <select id="sel-outcome-{{ lead.id }}" name="outcome" class="ctrl-select">
-              <option value="sent" selected>Sent / Initiated</option>
-              <option value="replied">Replied / Interested</option>
-              <option value="call_scheduled">Meeting / Call Scheduled</option>
-              <option value="left_voicemail">Left Voicemail</option>
-              <option value="no_answer">No Answer</option>
-              <option value="not_interested">Not Interested</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="ctrl-group" style="margin-top: 10px;">
-          <label class="ctrl-label">Outreach Notes / Custom Response</label>
-          <textarea id="txt-notes-{{ lead.id }}" name="notes" class="ctrl-textarea" rows="2"
-            placeholder="Log notes, prospect response, or specific pitch details...">{% if lead.manual_notes and lead.manual_notes != 'None' %}{{ lead.manual_notes }}{% endif %}</textarea>
-        </div>
-
-        <div class="manager-btn-row">
-          <!-- Stay on Lead: Saves status and keeps card active for review -->
-          <button type="button" class="btn-mgr-save"
-            onclick="submitStatusAction('{{ lead.id }}', true, {{ 'true' if in_grid else 'false' }})"
-            title="Save status & channel without moving away from this lead">
-            <span>💾</span> Save Status (Stay Here)
-          </button>
-
-          <!-- Advance Queue: Saves status and progresses to next lead -->
-          <button type="button" class="btn-mgr-next"
-            onclick="submitStatusAction('{{ lead.id }}', false, {{ 'true' if in_grid else 'false' }})"
-            title="Save status and advance to next lead in queue">
-            <span>➡️</span> Save & Next Lead
-          </button>
-        </div>
-      </form>
-    </div>
+    {% set is_drawer = false %}
+    {% include "partials/_deal_stage_manager.html" %}
     {% endif %}
 
   </div> <!-- End card-view-content-{{ lead.id }} -->

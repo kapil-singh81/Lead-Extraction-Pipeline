@@ -123,19 +123,24 @@ def test_p3_m06_drawer_preselects_history_channel_status_outcome(b17_client_and_
     assert resp.status_code == 200
     html = resp.text
 
-    # Channel select should pre-select email
+    # Removed old Outreach Channel & Status Management block; unified under Deal Lifecycle & Follow-Up
+    assert "Outreach Channel & Status Management" not in html
+    assert "Deal Lifecycle &amp; Follow-Up" in html
+    # Channel selector should pre-select email in Deal Lifecycle
+    assert f'id="deal-sel-channel-drawer-{lead_id}"' in html
     assert '<option value="email" selected>✉️ Cold Email</option>' in html
-    # Pipeline status select (action) should pre-select contacted
-    assert '<option value="contacted" selected>✓ Mark Contacted</option>' in html
-    # Outcome select should pre-select replied
-    assert '<option value="replied" selected>Replied / Interested</option>' in html
+    # Pipeline status select should pre-select contacted
+    assert f'id="deal-sel-status-drawer-{lead_id}"' in html
+    assert '<option value="contacted" selected>✓ Contacted</option>' in html
+    # Email channel chip should show Replied selected
+    assert '<option value="replied" selected>✓ Replied</option>' in html
 
 
 def test_p3_m06_drawer_infers_channel_from_contacts_when_no_history(b17_client_and_db):
     """
     P3-M06: Opening GET /api/leads/{id}/modal for a lead with no outreach_log
     and dm_email='a@b.com' (no WhatsApp) pre-selects email rather than hardcoding whatsapp.
-    Also tests phone inference, and deferred status mapping to 'defer'.
+    Also tests phone inference, and deferred status selection inside unified Deal Lifecycle.
     """
     client, db_path = b17_client_and_db
 
@@ -156,8 +161,8 @@ def test_p3_m06_drawer_infers_channel_from_contacts_when_no_history(b17_client_a
     # Channel should be inferred as email, NOT whatsapp
     assert '<option value="email" selected>✉️ Cold Email</option>' in html_email
     assert '<option value="whatsapp" selected>' not in html_email
-    # Action should match missing_info
-    assert '<option value="missing_info" selected>🔍 Move to Needs Research</option>' in html_email
+    # Pipeline status should match missing_info
+    assert '<option value="missing_info" selected>🔍 Needs Research</option>' in html_email
     # Default outcome is sent
     assert '<option value="sent" selected>Sent / Initiated</option>' in html_email
 
@@ -176,4 +181,4 @@ def test_p3_m06_drawer_infers_channel_from_contacts_when_no_history(b17_client_a
     html_phone = resp_phone.text
 
     assert '<option value="phone" selected>📞 Phone Call</option>' in html_phone
-    assert '<option value="defer" selected>⏳ Defer 24 Hours</option>' in html_phone
+    assert '<option value="deferred" selected>⏳ Deferred</option>' in html_phone

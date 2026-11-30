@@ -7,91 +7,85 @@
 {% block content %}
 <div class="archive-page-wrapper">
 
-  <!-- Top KPI Summary Cards -->
-  <div class="contacted-kpi-grid">
-    <div class="contacted-kpi-card">
+  <!-- Top Clickable KPI Filter Cards (Multi-Channel Reach, Reply Rates & Direct Filtering) -->
+  {% set multi_ch = contacted_stats.multi_channel_counts | default({}) %}
+  {% set ch_reps = contacted_stats.channel_replies | default({}) %}
+  {% set active_ch = (current_channel or 'all') | lower %}
+  <div class="contacted-kpi-grid" role="navigation" aria-label="Filter contacted leads by channel">
+    <a href="/contacted?channel=all{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+      class="contacted-kpi-card {% if active_ch == 'all' or not active_ch %}active{% endif %}" data-filter-channel="all"
+      {% if active_ch=='all' or not active_ch %}aria-current="page" {% endif %} title="Show all contacted leads">
       <div class="kpi-icon-wrap" style="background: rgba(37, 99, 235, 0.12); color: #3b82f6;">📞</div>
       <div class="kpi-info">
         <span class="kpi-label">Total Contacted</span>
         <strong class="kpi-num">{{ contacted_stats.total | default(0) }}</strong>
       </div>
-    </div>
+    </a>
 
-    <div class="contacted-kpi-card">
-      <div class="kpi-icon-wrap" style="background: rgba(34, 197, 94, 0.12); color: #22c55e;">💬</div>
+    {% for ch_key, icon_bg, icon_fg, icon_emoji, card_title, filter_hint in [
+    ('whatsapp', 'rgba(34, 197, 94, 0.12)', '#22c55e', '💬', 'WhatsApp Touches', 'Filter leads contacted via WhatsApp'),
+    ('phone', 'rgba(59, 130, 246, 0.12)', '#60a5fa', '📱', 'Phone Calls', 'Filter leads contacted via Phone Call'),
+    ('email', 'rgba(168, 85, 247, 0.12)', '#a855f7', '✉️', 'Emails Sent', 'Filter leads contacted via Cold Email'),
+    ('form', 'rgba(245, 158, 11, 0.12)', '#f59e0b', '📝', 'Forms Sent', 'Filter leads contacted via Contact Form'),
+    ('facebook', 'rgba(37, 99, 235, 0.12)', '#2563eb', '📘', 'Facebook Sent', 'Filter leads contacted via Facebook')
+    ] %}
+    {% set ch_stat = ch_reps.get(ch_key, {}) %}
+    {% set ch_url_target = 'all' if active_ch == ch_key else ch_key %}
+    <a href="/contacted?channel={{ ch_url_target }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+      class="contacted-kpi-card {% if active_ch == ch_key %}active{% endif %}" data-filter-channel="{{ ch_key }}" {% if
+      active_ch==ch_key %}aria-current="page" {% endif %} title="{{ filter_hint }}">
+      <div class="kpi-icon-wrap" style="background: {{ icon_bg }}; color: {{ icon_fg }};">{{ icon_emoji }}</div>
       <div class="kpi-info">
-        <span class="kpi-label">WhatsApp Touches</span>
-        <strong class="kpi-num">{{ contacted_stats.whatsapp | default(0) }}</strong>
+        <span class="kpi-label">{{ card_title }}</span>
+        <strong class="kpi-num">{{ multi_ch.get(ch_key, contacted_stats.get(ch_key, 0)) }}</strong>
+        {% if (ch_stat.contacted_leads | default(0)) > 0 %}
+        <span class="kpi-reply-meta">{{ ch_stat.replied_leads | default(0) }} replied • {{ ch_stat.reply_rate_pct |
+          default(0) }}%</span>
+        {% endif %}
       </div>
-    </div>
+    </a>
+    {% endfor %}
 
-    <div class="contacted-kpi-card">
-      <div class="kpi-icon-wrap" style="background: rgba(59, 130, 246, 0.12); color: #60a5fa;">📱</div>
+    {% if multi_ch.get('sms', 0) > 0 or active_ch == 'sms' %}
+    {% set ch_stat = ch_reps.get('sms', {}) %}
+    <a href="/contacted?channel={{ 'all' if active_ch == 'sms' else 'sms' }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+      class="contacted-kpi-card {% if active_ch == 'sms' %}active{% endif %}" data-filter-channel="sms" {% if
+      active_ch=='sms' %}aria-current="page" {% endif %} title="Filter leads contacted via SMS">
+      <div class="kpi-icon-wrap" style="background: rgba(14, 165, 233, 0.12); color: #0ea5e9;">📱</div>
       <div class="kpi-info">
-        <span class="kpi-label">Phone Calls</span>
-        <strong class="kpi-num">{{ contacted_stats.phone | default(0) }}</strong>
+        <span class="kpi-label">SMS Sent</span>
+        <strong class="kpi-num">{{ multi_ch.get('sms', 0) }}</strong>
+        {% if (ch_stat.contacted_leads | default(0)) > 0 %}
+        <span class="kpi-reply-meta">{{ ch_stat.replied_leads | default(0) }} replied • {{ ch_stat.reply_rate_pct |
+          default(0) }}%</span>
+        {% endif %}
       </div>
-    </div>
+    </a>
+    {% endif %}
 
-    <div class="contacted-kpi-card">
-      <div class="kpi-icon-wrap" style="background: rgba(168, 85, 247, 0.12); color: #a855f7;">✉️</div>
+    {% if multi_ch.get('linkedin', 0) > 0 or active_ch == 'linkedin' %}
+    {% set ch_stat = ch_reps.get('linkedin', {}) %}
+    <a href="/contacted?channel={{ 'all' if active_ch == 'linkedin' else 'linkedin' }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+      class="contacted-kpi-card {% if active_ch == 'linkedin' %}active{% endif %}" data-filter-channel="linkedin" {% if
+      active_ch=='linkedin' %}aria-current="page" {% endif %} title="Filter leads contacted via LinkedIn">
+      <div class="kpi-icon-wrap" style="background: rgba(180, 83, 9, 0.12); color: #b45309;">💼</div>
       <div class="kpi-info">
-        <span class="kpi-label">Emails Sent</span>
-        <strong class="kpi-num">{{ contacted_stats.email | default(0) }}</strong>
+        <span class="kpi-label">LinkedIn Sent</span>
+        <strong class="kpi-num">{{ multi_ch.get('linkedin', 0) }}</strong>
+        {% if (ch_stat.contacted_leads | default(0)) > 0 %}
+        <span class="kpi-reply-meta">{{ ch_stat.replied_leads | default(0) }} replied • {{ ch_stat.reply_rate_pct |
+          default(0) }}%</span>
+        {% endif %}
       </div>
-    </div>
-
-    <div class="contacted-kpi-card">
-      <div class="kpi-icon-wrap" style="background: rgba(245, 158, 11, 0.12); color: #f59e0b;">📝</div>
-      <div class="kpi-info">
-        <span class="kpi-label">Forms Sent</span>
-        <strong class="kpi-num">{{ contacted_stats.form | default(0) }}</strong>
-      </div>
-    </div>
-
-    <div class="contacted-kpi-card">
-      <div class="kpi-icon-wrap" style="background: rgba(37, 99, 235, 0.12); color: #2563eb;">📘</div>
-      <div class="kpi-info">
-        <span class="kpi-label">Facebook Sent</span>
-        <strong class="kpi-num">{{ contacted_stats.facebook | default(0) }}</strong>
-      </div>
-    </div>
+    </a>
+    {% endif %}
   </div>
 
-  <!-- Toolbar: Channel Filter Tabs + Search + View Mode Switcher -->
+  <!-- Toolbar: Search + View Mode Switcher (Top KPI cards above serve as Channel Filters) -->
   <div class="table-card">
     <div class="table-filter-bar">
-      <!-- Channel Filter Tabs -->
-      <div class="status-tabs">
-        <a href="/contacted?channel=all{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
-          class="tab-btn {% if current_channel == 'all' or not current_channel %}active{% endif %}">
-          All ({{ contacted_stats.total | default(0) }})
-        </a>
-        <a href="/contacted?channel=whatsapp{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
-          class="tab-btn {% if current_channel == 'whatsapp' %}active{% endif %}">
-          💬 WhatsApp ({{ contacted_stats.whatsapp | default(0) }})
-        </a>
-        <a href="/contacted?channel=phone{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
-          class="tab-btn {% if current_channel == 'phone' %}active{% endif %}">
-          📞 Phone ({{ contacted_stats.phone | default(0) }})
-        </a>
-        <a href="/contacted?channel=email{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
-          class="tab-btn {% if current_channel == 'email' %}active{% endif %}">
-          ✉️ Email ({{ contacted_stats.email | default(0) }})
-        </a>
-        <a href="/contacted?channel=form{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
-          class="tab-btn {% if current_channel == 'form' %}active{% endif %}">
-          📝 Form ({{ contacted_stats.form | default(0) }})
-        </a>
-        <a href="/contacted?channel=facebook{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
-          class="tab-btn {% if current_channel == 'facebook' %}active{% endif %}">
-          📘 Facebook ({{ contacted_stats.facebook | default(0) }})
-        </a>
-      </div>
-
-      <!-- Search & Controls -->
-      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-        <!-- Search Form -->
+      <!-- Search Form & Active Channel Reset -->
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
         <form method="GET" action="/contacted" style="display: flex; gap: 8px; align-items: center;">
           {% if current_channel %}
           <input type="hidden" name="channel" value="{{ current_channel }}">
@@ -100,7 +94,7 @@
           <input type="hidden" name="view" value="{{ view_mode }}">
           {% endif %}
           <input type="text" name="search" class="search-input" placeholder="Search name, phone, city, notes..."
-            value="{{ search | default('') }}" style="min-width: 220px;">
+            value="{{ search | default('') }}" style="min-width: 240px;">
           <button type="submit" class="btn-action"
             style="background: var(--bg-subtle); border: 1px solid var(--border-color);">
             Filter
@@ -114,19 +108,27 @@
           {% endif %}
         </form>
 
-        <!-- View Switcher (Individual Cards Grid vs Table View) -->
-        <div class="view-toggle-bar">
-          <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
-            class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}"
-            title="Switch to compact tabular view">
-            <span>☰</span> Table View
-          </a>
-          <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
-            class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}"
-            title="Switch to detailed cards grid view">
-            <span>▦</span> Cards Grid
-          </a>
-        </div>
+        {% if active_ch and active_ch != 'all' %}
+        <a href="/contacted?channel=all{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+          class="active-channel-reset" title="Clear channel filter and show all contacted leads">
+          <span>{{ (CHANNEL_EMOJIS or {}).get(active_ch, '📣') }} {{ (CHANNEL_LABELS or {}).get(active_ch, active_ch |
+            title) }}</span>
+          <span aria-hidden="true">✕</span>
+        </a>
+        {% endif %}
+      </div>
+
+      <!-- View Switcher (Individual Cards Grid vs Table View) -->
+      <div class="view-toggle-bar">
+        <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
+          class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}" title="Switch to compact tabular view">
+          <span>☰</span> Table View
+        </a>
+        <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
+          class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}"
+          title="Switch to detailed cards grid view">
+          <span>▦</span> Cards Grid
+        </a>
       </div>
     </div>
 
@@ -138,30 +140,21 @@
         {% for c_lead in contacted_leads %}
         <div class="card-grid-item" id="grid-lead-{{ c_lead.id }}">
           <div class="grid-card-banner">
-            <div style="display: flex; align-items: center; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span class="grid-lead-num">#{{ loop.index }} • Lead ID #{{ c_lead.id }}</span>
-              {% set ch = c_lead.last_channel | lower %}
-              {% if ch == 'whatsapp' %}
-              <span class="channel-pill"
-                style="background: rgba(34, 197, 94, 0.15); color: #22c55e; border-color: rgba(34, 197, 94, 0.3); font-weight: 600;">💬
-                WhatsApp</span>
-              {% elif ch == 'phone' %}
-              <span class="channel-pill"
-                style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; border-color: rgba(59, 130, 246, 0.3); font-weight: 600;">📞
-                Phone Call</span>
-              {% elif ch == 'email' %}
-              <span class="channel-pill"
-                style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border-color: rgba(168, 85, 247, 0.3); font-weight: 600;">✉️
-                Cold Email</span>
-              {% elif ch == 'form' %}
-              <span class="channel-pill"
-                style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; border-color: rgba(245, 158, 11, 0.3); font-weight: 600;">📝
-                Contact Form</span>
-              {% elif ch == 'facebook' %}
-              <span class="channel-pill"
-                style="background: rgba(37, 99, 235, 0.15); color: #3b82f6; border-color: rgba(37, 99, 235, 0.3); font-weight: 600;">📘
-                Facebook</span>
+              {% set ch_list = c_lead.contacted_channels or [] %}
+              {% if ch_list %}
+              {% for ch_item in ch_list %}
+              {% set ch = ch_item.channel | lower %}
+              {% set ch_label = (CHANNEL_LABELS or {}).get(ch, ch | title) %}
+              {% set ch_emoji = (CHANNEL_EMOJIS or {}).get(ch, '📣') %}
+              <span class="deal-ch-summary-tag {% if ch_item.has_replied %}is-replied{% endif %}"
+                title="{{ ch_label }}: {{ (OUTCOME_LABELS or {}).get(ch_item.outcome, ch_item.outcome | default('sent')) }}">
+                {{ ch_emoji }} {{ ch_label }}{% if ch_item.has_replied %} ✓{% endif %}
+              </span>
+              {% endfor %}
               {% else %}
+              {% set ch = c_lead.last_channel | lower %}
               <span class="status-badge contacted">{{ ch | title }}</span>
               {% endif %}
             </div>
@@ -171,9 +164,7 @@
               </span>
               <button class="btn-action"
                 style="padding: 3px 8px; font-size: 11px; background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border-color);"
-                hx-get="/api/leads/{{ c_lead.id }}/modal"
-                hx-target="#lead-drawer-content"
-                hx-swap="innerHTML"
+                hx-get="/api/leads/{{ c_lead.id }}/modal" hx-target="#lead-drawer-content" hx-swap="innerHTML"
                 onclick="openDrawer()">
                 Slide-Out ↗
               </button>
@@ -184,248 +175,249 @@
           {% set is_contacted_page = true %}
           {% include "partials/lead_card.html" %}
         </div>
-      {% endfor %}
+        {% endfor %}
+        {% else %}
+        <div class="empty-queue-card" style="grid-column: 1 / -1;">
+          <div class="empty-icon">📭</div>
+          <h2>No Contacted Leads Found</h2>
+          <p>No contacted leads match your current filter or search criteria.</p>
+          <div style="margin-top: 16px;">
+            <a href="/" class="btn-action btn-channel" style="text-decoration: none; display: inline-flex;">
+              Go to Daily Queue 🎯
+            </a>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
     {% else %}
-    <div class="empty-queue-card" style="grid-column: 1 / -1;">
-      <div class="empty-icon">📭</div>
-      <h2>No Contacted Leads Found</h2>
-      <p>No contacted leads match your current filter or search criteria.</p>
-      <div style="margin-top: 16px;">
-        <a href="/" class="btn-action btn-channel" style="text-decoration: none; display: inline-flex;">
-          Go to Daily Queue 🎯
+    <!-- Clear CRM Table View with Slide-Over Drawer Integration -->
+    <div style="overflow-x: auto;">
+      <table class="crm-table">
+        <thead>
+          <tr>
+            <th style="width: 50px;">ID</th>
+            <th style="width: 26%;">Business & Reputation</th>
+            <th style="width: 18%;">Contact Channel & Time</th>
+            <th style="width: 22%;">Direct Contact Info</th>
+            <th style="width: 14%;">City / Niche</th>
+            <th style="width: 20%;">Outreach Pitch & Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% if contacted_leads %}
+          {% for c_lead in contacted_leads %}
+          <tr class="table-lead-row" id="row-contacted-{{ c_lead.id }}" hx-get="/api/leads/{{ c_lead.id }}/modal"
+            hx-target="#lead-drawer-content" hx-swap="innerHTML" onclick="handleRowClick(event)">
+
+            <!-- ID -->
+            <td style="font-family: monospace; color: var(--text-muted);">#{{ c_lead.id }}</td>
+
+            <!-- Business & Reputation -->
+            <td>
+              <strong style="color: var(--text-primary); font-size: 14px; display: block;">{{ c_lead.business_name
+                }}</strong>
+              <div style="display: flex; align-items: center; gap: 8px; margin-top: 3px;">
+                {% if c_lead.rating and c_lead.rating > 0 %}
+                <span class="tbl-rating-meta">★ {{ "%.1f"|format(c_lead.rating) }} ({{
+                  c_lead.review_count | default(0) }})</span>
+                {% endif %}
+                {% if c_lead.website_url %}
+                <a href="{{ c_lead.website_url | external_url }}" target="_blank" rel="noopener noreferrer"
+                  class="table-link" style="font-size: 11px;" onclick="event.stopPropagation()">
+                  🌐 {{ c_lead.clean_domain | default('Visit') }} ↗
+                </a>
+                {% endif %}
+              </div>
+            </td>
+
+            <!-- Channel & Timestamp -->
+            <td>
+              {% set ch_list = c_lead.contacted_channels or [] %}
+              {% if ch_list %}
+              <div class="tbl-ch-list">
+                {% for ch_item in ch_list %}
+                {% include "partials/_channel_table_icons.html" %}
+                {% endfor %}
+              </div>
+              {% else %}
+              <span class="status-badge contacted">
+                {{ (c_lead.last_channel | default('unknown')) | title }}
+              </span>
+              {% endif %}
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
+                ⏱️ {{ c_lead.contacted_at | default(c_lead.updated_at) }}
+              </div>
+              {% if c_lead.deal_stage_label or c_lead.is_followup_due %}
+              <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;">
+                {% if c_lead.deal_stage_label %}
+                <span class="deal-stage-pill stage-{{ c_lead.deal_stage }}">{{ c_lead.deal_stage_label }}</span>
+                {% endif %}
+                {% if c_lead.is_followup_due %}
+                <span class="followup-due-pill">⏰ Due</span>
+                {% endif %}
+              </div>
+              {% endif %}
+            </td>
+
+            <!-- Direct Contact Info -->
+            <td>
+              {% if c_lead.clean_phone or c_lead.phone %}
+              <div>
+                <a href="tel:{{ c_lead.clean_phone | default(c_lead.phone) }}" class="table-link"
+                  onclick="event.stopPropagation()">
+                  📞 {{ c_lead.clean_phone | default(c_lead.phone) }}
+                </a>
+              </div>
+              {% endif %}
+              {% if c_lead.dm_email or c_lead.generic_email %}
+              <div style="font-size: 12px; margin-top: 2px;">
+                <a href="mailto:{{ c_lead.dm_email | default(c_lead.generic_email) }}" class="table-link"
+                  onclick="event.stopPropagation()">
+                  ✉️ {{ c_lead.dm_email | default(c_lead.generic_email) }}
+                </a>
+              </div>
+              {% endif %}
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; font-size: 11px;">
+                {% if c_lead.whatsapp_url %}
+                <a href="{{ c_lead.whatsapp_url | external_url }}" target="_blank" rel="noopener noreferrer"
+                  class="table-link tbl-ch-wa" onclick="event.stopPropagation()">
+                  WhatsApp ↗
+                </a>
+                {% endif %}
+                {% if c_lead.facebook_url %}
+                <a href="{{ c_lead.facebook_url | external_url }}" target="_blank" rel="noopener noreferrer"
+                  class="table-link tbl-ch-fb" onclick="event.stopPropagation()">
+                  Facebook ↗
+                </a>
+                {% endif %}
+                {% if c_lead.instagram_url %}
+                <a href="{{ c_lead.instagram_url | external_url }}" target="_blank" rel="noopener noreferrer"
+                  class="table-link tbl-ch-ig" onclick="event.stopPropagation()">
+                  Instagram ↗
+                </a>
+                {% endif %}
+                {% if c_lead.form_url %}
+                <a href="{{ c_lead.form_url | external_url }}" target="_blank" rel="noopener noreferrer"
+                  class="table-link tbl-ch-form" onclick="event.stopPropagation()">
+                  Form ↗
+                </a>
+                {% endif %}
+                {% if c_lead.dm_linkedin %}
+                <a href="{{ c_lead.dm_linkedin | external_url }}" target="_blank" rel="noopener noreferrer"
+                  class="table-link tbl-ch-li" onclick="event.stopPropagation()">
+                  LinkedIn ↗
+                </a>
+                {% endif %}
+              </div>
+              {% if not (c_lead.clean_phone or c_lead.phone or c_lead.dm_email or c_lead.generic_email or
+              c_lead.whatsapp_url or c_lead.facebook_url or c_lead.instagram_url or c_lead.form_url or
+              c_lead.dm_linkedin) %}
+              <span style="color: var(--text-muted); font-size: 12px;">—</span>
+              {% endif %}
+            </td>
+
+            <!-- Location / Niche -->
+            <td>
+              <div>📍 {{ c_lead.city | default('US') }}</div>
+              <div style="font-size: 11px; color: var(--text-muted);">{{ c_lead.niche | default('Local Business') }}
+              </div>
+            </td>
+
+            <!-- Outreach Notes / Pitch Type -->
+            <td>
+              {% if c_lead.message_sent %}
+              {% set p_type = c_lead.message_sent | lower %}
+              {% set raw_msg = (c_lead.message_sent | default('') | string).strip() %}
+              {% if raw_msg.startswith('[') and ']' in raw_msg %}
+              {% set bracket_end = raw_msg.index(']') %}
+              {% set strategy_tag = raw_msg[1:bracket_end] | lower | trim %}
+              {% set sent_body = raw_msg[bracket_end + 1:] | trim %}
+              {% else %}
+              {% set strategy_tag = '' %}
+              {% set sent_body = raw_msg %}
+              {% endif %}
+              <div style="margin-bottom: 4px;">
+                {% if strategy_tag == 'naive_curiosity' %}
+                <span class="pitch-badge curiosity">🔍 Curiosity</span>
+                {% elif strategy_tag == 'loss_aversion' %}
+                <span class="pitch-badge loss-aversion">⚠️ Loss Aversion</span>
+                {% elif strategy_tag == 'accusation_audit' %}
+                <span class="pitch-badge accusation">🛡️ Accusation</span>
+                {% elif strategy_tag in ['no_oriented', 'no-oriented'] %}
+                <span class="pitch-badge no-oriented">🧠 No-Oriented</span>
+                {% elif strategy_tag == 'local_contrast' %}
+                <span class="pitch-badge local-contrast">📍 Local Contrast</span>
+                {% elif strategy_tag == 'reputation_dissonance' %}
+                <span class="pitch-badge reputation-dissonance">⭐ Reputation</span>
+                {% elif strategy_tag == 'gatekeeper' %}
+                <span class="pitch-badge gatekeeper">🚪 Gatekeeper</span>
+                {% elif strategy_tag == 'reciprocity' %}
+                <span class="pitch-badge reciprocity">🎁 Reciprocity</span>
+                {% elif strategy_tag %}
+                <span class="pitch-badge default">📋 {{ strategy_tag | replace('_', ' ') | title }}</span>
+                {% endif %}
+                {% if sent_body %}
+                <div class="contact-msg-snippet" title="{{ sent_body }}">{{ sent_body }}</div>
+                {% endif %}
+              </div>
+              {% endif %}
+              {% if c_lead.contact_notes %}
+              <div class="contact-notes-pill">
+                <strong>Note:</strong> {{ c_lead.contact_notes }}
+              </div>
+              {% elif not c_lead.message_sent %}
+              <span style="color: var(--text-muted); font-size: 12px;">Logged in queue cockpit</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+          {% else %}
+          <tr>
+            <td colspan="6" style="text-align: center; padding: 40px; color: var(--text-muted);">
+              <div style="font-size: 32px; margin-bottom: 8px;">📭</div>
+              <strong>No Contacted Leads Found</strong>
+              <p style="margin-top: 4px; font-size: 12px;">
+                {% if search or (current_channel and current_channel != 'all') %}
+                Try clearing your search query or channel filter.
+                {% else %}
+                Triaged and contacted leads from your Daily Queue will appear here.
+                {% endif %}
+              </p>
+            </td>
+          </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% set page_size = 50 %}
+    {% set total_pages = (((total_count | default(0)) - 1) // page_size + 1) if (total_count | default(0)) > 0 else 1 %}
+    <!-- Footer Stats / Pagination info -->
+    <div
+      style="padding: 14px 20px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;">
+      <span>Showing {{ contacted_leads | length }} of {{ total_count | default(0) }} contacted leads in archive</span>
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span>Page {{ page }} of {{ total_pages }}</span>
+        {% if page > 1 %}
+        <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page - 1 }}"
+          class="btn-action"
+          style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
+          ← Prev
         </a>
+        {% endif %}
+        {% if page < total_pages %} <a
+          href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page + 1 }}"
+          class="btn-action"
+          style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
+          Next →
+          </a>
+          {% endif %}
       </div>
     </div>
-    {% endif %}
-  </div>
-</div>
 
-{% else %}
-<!-- Clear CRM Table View with Slide-Over Drawer Integration -->
-<div style="overflow-x: auto;">
-  <table class="crm-table">
-    <thead>
-      <tr>
-        <th style="width: 50px;">ID</th>
-        <th style="width: 26%;">Business & Reputation</th>
-        <th style="width: 18%;">Contact Channel & Time</th>
-        <th style="width: 22%;">Direct Contact Info</th>
-        <th style="width: 14%;">City / Niche</th>
-        <th style="width: 20%;">Outreach Pitch & Notes</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% if contacted_leads %}
-      {% for c_lead in contacted_leads %}
-      <tr class="table-lead-row" id="row-contacted-{{ c_lead.id }}" hx-get="/api/leads/{{ c_lead.id }}/modal"
-        hx-target="#lead-drawer-content" hx-swap="innerHTML" onclick="handleRowClick(event)">
-
-        <!-- ID -->
-        <td style="font-family: monospace; color: var(--text-muted);">#{{ c_lead.id }}</td>
-
-        <!-- Business & Reputation -->
-        <td>
-          <strong style="color: var(--text-primary); font-size: 14px; display: block;">{{ c_lead.business_name
-            }}</strong>
-          <div style="display: flex; align-items: center; gap: 8px; margin-top: 3px;">
-            {% if c_lead.rating and c_lead.rating > 0 %}
-            <span style="font-size: 11px; color: #b45309; font-weight: 600;">★ {{ "%.1f"|format(c_lead.rating) }} ({{
-              c_lead.review_count | default(0) }})</span>
-            {% endif %}
-            {% if c_lead.website_url %}
-            <a href="{{ c_lead.website_url | external_url }}" target="_blank" rel="noopener noreferrer"
-              class="table-link" style="font-size: 11px;" onclick="event.stopPropagation()">
-              🌐 {{ c_lead.clean_domain | default('Visit') }} ↗
-            </a>
-            {% endif %}
-          </div>
-        </td>
-
-        <!-- Channel & Timestamp -->
-        <td>
-          {% set ch_list = c_lead.contacted_channels or [] %}
-          {% if ch_list %}
-          <div class="tbl-ch-list">
-            {% for ch_item in ch_list %}
-            {% include "partials/_channel_table_icons.html" %}
-            {% endfor %}
-          </div>
-          {% else %}
-          <span class="status-badge contacted">
-            {{ (c_lead.last_channel | default('unknown')) | title }}
-          </span>
-          {% endif %}
-          <div style="font-size: 11px; color: var(--text-muted); margin-top: 5px;">
-            ⏱️ {{ c_lead.contacted_at | default(c_lead.updated_at) }}
-          </div>
-        </td>
-
-        <!-- Direct Contact Info -->
-        <td>
-          {% if c_lead.clean_phone or c_lead.phone %}
-          <div>
-            <a href="tel:{{ c_lead.clean_phone | default(c_lead.phone) }}" class="table-link"
-              onclick="event.stopPropagation()">
-              📞 {{ c_lead.clean_phone | default(c_lead.phone) }}
-            </a>
-          </div>
-          {% endif %}
-          {% if c_lead.dm_email or c_lead.generic_email %}
-          <div style="font-size: 12px; margin-top: 2px;">
-            <a href="mailto:{{ c_lead.dm_email | default(c_lead.generic_email) }}" class="table-link"
-              onclick="event.stopPropagation()">
-              ✉️ {{ c_lead.dm_email | default(c_lead.generic_email) }}
-            </a>
-          </div>
-          {% endif %}
-          <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; font-size: 11px;">
-            {% if c_lead.whatsapp_url %}
-            <a href="{{ c_lead.whatsapp_url | external_url }}" target="_blank" rel="noopener noreferrer"
-              class="table-link" style="color: #15803d; font-weight: 600;" onclick="event.stopPropagation()">
-              WhatsApp ↗
-            </a>
-            {% endif %}
-            {% if c_lead.facebook_url %}
-            <a href="{{ c_lead.facebook_url | external_url }}" target="_blank" rel="noopener noreferrer"
-              class="table-link" style="color: #2563eb; font-weight: 600;" onclick="event.stopPropagation()">
-              Facebook ↗
-            </a>
-            {% endif %}
-            {% if c_lead.instagram_url %}
-            <a href="{{ c_lead.instagram_url | external_url }}" target="_blank" rel="noopener noreferrer"
-              class="table-link" style="color: #db2777; font-weight: 600;" onclick="event.stopPropagation()">
-              Instagram ↗
-            </a>
-            {% endif %}
-            {% if c_lead.form_url %}
-            <a href="{{ c_lead.form_url | external_url }}" target="_blank" rel="noopener noreferrer"
-              class="table-link" style="color: #b45309; font-weight: 600;" onclick="event.stopPropagation()">
-              Form ↗
-            </a>
-            {% endif %}
-            {% if c_lead.dm_linkedin %}
-            <a href="{{ c_lead.dm_linkedin | external_url }}" target="_blank" rel="noopener noreferrer"
-              class="table-link" style="color: #6b3e26; font-weight: 600;" onclick="event.stopPropagation()">
-              LinkedIn ↗
-            </a>
-            {% endif %}
-          </div>
-          {% if not (c_lead.clean_phone or c_lead.phone or c_lead.dm_email or c_lead.generic_email or c_lead.whatsapp_url or c_lead.facebook_url or c_lead.instagram_url or c_lead.form_url or c_lead.dm_linkedin) %}
-          <span style="color: var(--text-muted); font-size: 12px;">—</span>
-          {% endif %}
-        </td>
-
-        <!-- Location / Niche -->
-        <td>
-          <div>📍 {{ c_lead.city | default('US') }}</div>
-          <div style="font-size: 11px; color: var(--text-muted);">{{ c_lead.niche | default('Local Business') }}</div>
-        </td>
-
-        <!-- Outreach Notes / Pitch Type -->
-        <td>
-          {% if c_lead.message_sent %}
-          {% set p_type = c_lead.message_sent | lower %}
-          {% set raw_msg = (c_lead.message_sent | default('') | string).strip() %}
-          {% if raw_msg.startswith('[') and ']' in raw_msg %}
-          {% set bracket_end = raw_msg.index(']') %}
-          {% set strategy_tag = raw_msg[1:bracket_end] | lower | trim %}
-          {% set sent_body = raw_msg[bracket_end + 1:] | trim %}
-          {% else %}
-          {% set strategy_tag = '' %}
-          {% set sent_body = raw_msg %}
-          {% endif %}
-          <div style="margin-bottom: 4px;">
-            {% if strategy_tag == 'naive_curiosity' %}
-            <span class="pitch-badge curiosity">🔍 Curiosity</span>
-            {% elif strategy_tag == 'loss_aversion' %}
-            <span class="pitch-badge loss-aversion">⚠️ Loss Aversion</span>
-            {% elif strategy_tag == 'accusation_audit' %}
-            <span class="pitch-badge accusation">🛡️ Accusation</span>
-            {% elif strategy_tag in ['no_oriented', 'no-oriented'] %}
-            <span class="pitch-badge no-oriented">🧠 No-Oriented</span>
-            {% elif strategy_tag == 'local_contrast' %}
-            <span class="pitch-badge local-contrast">📍 Local Contrast</span>
-            {% elif strategy_tag == 'reputation_dissonance' %}
-            <span class="pitch-badge reputation-dissonance">⭐ Reputation</span>
-            {% elif strategy_tag == 'gatekeeper' %}
-            <span class="pitch-badge gatekeeper">🚪 Gatekeeper</span>
-            {% elif strategy_tag == 'reciprocity' %}
-            <span class="pitch-badge reciprocity">🎁 Reciprocity</span>
-            {% elif strategy_tag %}
-            <span class="pitch-badge default">📋 {{ strategy_tag | replace('_', ' ') | title }}</span>
-            {% endif %}
-            {% if sent_body %}
-            <div class="contact-msg-snippet" title="{{ sent_body }}">{{ sent_body }}</div>
-            {% endif %}
-          </div>
-          {% endif %}
-          {% if c_lead.contact_notes %}
-          <div class="contact-notes-pill">
-            <strong>Note:</strong> {{ c_lead.contact_notes }}
-          </div>
-          {% elif not c_lead.message_sent %}
-          <span style="color: var(--text-muted); font-size: 12px;">Logged in queue cockpit</span>
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-      {% else %}
-      <tr>
-        <td colspan="6" style="text-align: center; padding: 40px; color: var(--text-muted);">
-          <div style="font-size: 32px; margin-bottom: 8px;">📭</div>
-          <strong>No Contacted Leads Found</strong>
-          <p style="margin-top: 4px; font-size: 12px;">
-            {% if search or (current_channel and current_channel != 'all') %}
-            Try clearing your search query or channel filter.
-            {% else %}
-            Triaged and contacted leads from your Daily Queue will appear here.
-            {% endif %}
-          </p>
-        </td>
-      </tr>
-      {% endif %}
-    </tbody>
-  </table>
-</div>
-{% endif %}
-
-{% set page_size = 50 %}
-{% set total_pages = (((total_count | default(0)) - 1) // page_size + 1) if (total_count | default(0)) > 0 else 1 %}
-<!-- Footer Stats / Pagination info -->
-<div
-  style="padding: 14px 20px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;">
-  <span>Showing {{ contacted_leads | length }} of {{ total_count | default(0) }} contacted leads in archive</span>
-  <div style="display: flex; align-items: center; gap: 12px;">
-    <span>Page {{ page }} of {{ total_pages }}</span>
-    {% if page > 1 %}
-    <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page - 1 }}"
-      class="btn-action"
-      style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
-      ← Prev
-    </a>
-    {% endif %}
-    {% if page < total_pages %} <a
-      href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page + 1 }}"
-      class="btn-action"
-      style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
-      Next →
-      </a>
-      {% endif %}
-  </div>
-</div>
-
-</div>
-</div>
-
-<!-- Slide-Over Lead Drawer Inspector -->
-<div id="lead-drawer" class="drawer-overlay" onclick="handleDrawerBackdropClick(event)">
-  <div class="drawer-panel">
-    <div id="lead-drawer-content">
-      <div style="padding: 48px; text-align: center; color: var(--text-muted);">
-        <div style="font-size: 28px; margin-bottom: 8px;">⏳</div>
-        <div>Loading complete lead data...</div>
-      </div>
-    </div>
   </div>
 </div>
 {% endblock %}

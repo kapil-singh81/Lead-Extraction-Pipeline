@@ -112,3 +112,65 @@ def test_relative_config_resolution_from_foreign_cwd(tmp_path, monkeypatch):
         asyncio.run(auditor.run_site_auditor("config.json"))
     finally:
         os.chdir(orig_cwd)
+
+
+def test_run_bat_shifted_cli_args_preserve_quotes_and_never_use_pct_star(tmp_path):
+    """Verify run.bat uses REST_ARGS (never %*) after shift and preserves quoted multi-word args."""
+    import subprocess
+    import sys
+
+    text = (PROJECT_ROOT / "run.bat").read_text(encoding="utf-8")
+    assert "%REST_ARGS%" in text
+    for label in (":run_real_test_cli", ":run_pipeline_args", ":run_reaudit_cli"):
+        section = text.split(label, 1)[1].split("exit /b", 1)[0]
+        assert "%REST_ARGS%" in section, f"{label} must pass %REST_ARGS%"
+        assert "%*" not in section, f"{label} must not pass unshifted %*"
+    assert "set REST_ARGS=%REST_ARGS% %1" in text
+    assert 'set "REST_ARGS=%REST_ARGS%' not in text
+
+    if sys.platform != "win32":
+        return
+
+    # Extract the exact argument-collection block from run.bat and execute via cmd.exe
+    block_start = text.index(":prep_shifted_args")
+    block_end = text.index(":dispatch_shifted_cmd")
+    prep_block = text[block_start:block_end]
+
+    harness = tmp_path / "test_shift.bat"
+    out_txt = tmp_path / "captured.txt"
+    bat_src = (
+        "@echo off\r\n"
+        "setlocal EnableExtensions EnableDelayedExpansion\r\n"
+        "goto prep_shifted_args\r\n"
+        + prep_block.replace("\n", "\r\n").replace("\r\r\n", "\r\n")
+        + ":dispatch_shifted_cmd\r\n"
+        + f'"{sys.executable}" -c "import sys, json; open(r\'{out_txt}\', \'w\').write(json.dumps(sys.argv[1:]))" %REST_ARGS%\r\n'
+    )
+    harness.write_bytes(bat_src.encode("utf-8"))
+
+    res = subprocess.run(
+        ["cmd.exe", "/c", str(harness), "start", "--query", "commercial roofer", "--location", "Dallas TX"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res.returncode == 0
+    captured = out_txt.read_text(encoding="utf-8")
+    assert captured == '["--query", "commercial roofer", "--location", "Dallas TX"]'
+
+    # Zero extra args after subcommand leaves REST_ARGS undefined/empty
+    harness_empty = tmp_path / "test_shift_empty.bat"
+    out_empty = tmp_path / "captured_empty.txt"
+    bat_empty = (
+        "@echo off\r\n"
+        "setlocal EnableExtensions EnableDelayedExpansion\r\n"
+        "goto prep_shifted_args\r\n"
+        + prep_block.replace("\n", "\r\n").replace("\r\r\n", "\r\n")
+        + ":dispatch_shifted_cmd\r\n"
+        + "if defined REST_ARGS exit /b 9\r\n"
+        + f'"{sys.executable}" -c "import sys, json; open(r\'{out_empty}\', \'w\').write(json.dumps(sys.argv[1:]))" %REST_ARGS%\r\n'
+    )
+    harness_empty.write_bytes(bat_empty.encode("utf-8"))
+    res_empty = subprocess.run(["cmd.exe", "/c", str(harness_empty), "reaudit"], capture_output=True, text=True, check=True)
+    assert res_empty.returncode == 0
+    assert out_empty.read_text(encoding="utf-8") == "[]"

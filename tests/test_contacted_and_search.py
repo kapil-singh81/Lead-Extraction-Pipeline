@@ -345,9 +345,10 @@ def test_lead_card_contains_edit_and_clean_dossier(isolated_db):
     )
     resp_drawer = client.get("/api/leads/51/modal")
     assert resp_drawer.status_code == 200
-    assert "Outreach Channel & Status Management" in resp_drawer.text
-    assert 'id="sel-channel-drawer-51"' in resp_drawer.text
-    assert "Save Status & Log Touch" in resp_drawer.text
+    assert "Outreach Channel & Status Management" not in resp_drawer.text
+    assert "Deal Lifecycle &amp; Follow-Up" in resp_drawer.text
+    assert 'id="deal-sel-channel-drawer-51"' in resp_drawer.text
+    assert "Save Deal" in resp_drawer.text
     assert "Edit Mode Active:" not in resp_drawer.text
     assert "btn-delete-log" in resp_drawer.text
 

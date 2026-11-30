@@ -97,6 +97,328 @@ def extract_phone_from_text(text: str) -> Optional[str]:
     return None
 
 
+DEFAULT_V3_SCRAPER_SIGNALS: Dict[str, Any] = {
+    "sponsored_detection": {
+        "enabled": True,
+        "badge_markers": ["sponsored", "ad"],
+        "ad_url_markers": ["/aclk", "googleadservices.com", "adurl="],
+    },
+    "review_mining": {
+        "enabled": True,
+        "max_snippets": 3,
+        "max_snippet_chars": 160,
+        "min_snippet_chars": 20,
+        "tab_timeout_ms": 1500,
+        "praised_themes": {
+            "fast_response": ["fast", "quick", "prompt", "on time", "same day", "responsive"],
+            "trustworthy_service": ["honest", "transparent", "fair price", "fair pricing", "upfront", "professional"],
+            "quality_workmanship": ["thorough", "clean", "great job", "fixed right", "knowledgeable"],
+        },
+        "pain_themes": {
+            "hard_to_reach": ["no answer", "never called back", "hard to reach", "voicemail", "unresponsive", "slow reply"],
+            "booking_friction": ["scheduling", "appointment", "website", "online form", "quoted", "wait time"],
+            "pricing_confusion": ["expensive", "overcharged", "surprise", "hidden fee", "unclear quote"],
+        },
+    },
+}
+
+_CHROME_REVIEW_PATTERNS = (
+    re.compile(r"^local guide(?:\s*[·•|\-]\s*(?:\d[\d,]*\s*(?:reviews?|photos?)|[·•|\s]))*$", re.IGNORECASE),
+    re.compile(r"^(?:see all reviews|write a review|more reviews|filter reviews|sort reviews|translated by google)\b", re.IGNORECASE),
+    re.compile(r"^(?:overview|reviews|photos|about|sort by|most relevant|newest|highest|lowest)$", re.IGNORECASE),
+    re.compile(r"^\d[\d,]*\s+reviews?$", re.IGNORECASE),
+    re.compile(r"^\d(?:\.\d)?\s*stars?$", re.IGNORECASE),
+)
+
+
+def _get_v3_scraper_signals(config: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    raw = (config or {}).get("v3_scraper_signals") or DEFAULT_V3_SCRAPER_SIGNALS
+    sponsored_cfg = raw.get("sponsored_detection") or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]
+    review_cfg = raw.get("review_mining") or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]
+    return sponsored_cfg, review_cfg
+
+
+def is_sponsored_ad_card(
+    card_text: str = "",
+    badge_texts: Optional[List[str]] = None,
+    hrefs: Optional[List[str]] = None,
+    sponsored_cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """
+    Strictly detects Google Maps sponsored ad cards via standalone badge lines/tokens
+    or dedicated ad-tracker URL markers, never substring-matching 'ad' against business names.
+    """
+    cfg = sponsored_cfg or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]
+    if not cfg.get("enabled", True):
+        return False
+
+    ad_url_markers = [
+        str(m).strip().lower()
+        for m in (cfg.get("ad_url_markers") or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]["ad_url_markers"])
+        if str(m).strip()
+    ]
+    for href in hrefs or []:
+        h_low = str(href or "").strip().lower()
+        if h_low and any(marker in h_low for marker in ad_url_markers):
+            return True
+
+    badge_markers = [
+        re.escape(str(m).strip())
+        for m in (cfg.get("badge_markers") or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]["badge_markers"])
+        if str(m).strip()
+    ]
+    if not badge_markers:
+        return False
+    badge_re = re.compile(r"^\s*(?:" + "|".join(badge_markers) + r")\s*$", re.IGNORECASE)
+
+    for b_txt in badge_texts or []:
+        s_txt = str(b_txt or "").strip()
+        if not s_txt:
+            continue
+        if badge_re.match(s_txt):
+            return True
+        if any(badge_re.match(line) for line in s_txt.splitlines()):
+            return True
+
+    for line in str(card_text or "").splitlines():
+        if badge_re.match(line):
+            return True
+
+    return False
+
+
+def _is_ui_chrome_review(text: str) -> bool:
+    """Filters UI chrome labels such as 'Local Guide', 'See all reviews', or pure review counts."""
+    s = text.strip()
+    if not s:
+        return True
+    return any(pat.match(s) for pat in _CHROME_REVIEW_PATTERNS)
+
+
+def _match_theme_map(corpus_lower: str, theme_map: Dict[str, Any]) -> List[str]:
+    matched: List[str] = []
+    if not isinstance(theme_map, dict):
+        return matched
+    for theme_name, keywords in theme_map.items():
+        if not isinstance(keywords, list):
+            continue
+        for kw in keywords:
+            kw_clean = str(kw or "").strip().lower()
+            if not kw_clean:
+                continue
+            if re.search(r"(?<!\w)" + re.escape(kw_clean) + r"(?!\w)", corpus_lower):
+                matched.append(str(theme_name))
+                break
+    return matched
+
+
+def extract_review_highlights(
+    raw_snippets: Optional[List[str]],
+    review_cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """
+    Cleans, deduplicates, filters UI chrome, and extracts praised/pain theme tags from
+    raw review snippets into compact JSON, returning None when no valid reviews exist.
+    """
+    cfg = review_cfg or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]
+    if not cfg.get("enabled", True):
+        return None
+    if not raw_snippets:
+        return None
+
+    max_snippets = max(1, int(cfg.get("max_snippets", 3)))
+    max_chars = max(40, int(cfg.get("max_snippet_chars", 160)))
+    min_chars = max(1, int(cfg.get("min_snippet_chars", 20)))
+
+    cleaned_snippets: List[str] = []
+    seen_lower = set()
+    for raw in raw_snippets:
+        if not raw or not isinstance(raw, str):
+            continue
+        norm = " ".join(raw.split()).strip()
+        if len(norm) < min_chars or _is_ui_chrome_review(norm):
+            continue
+        if len(norm) > max_chars:
+            norm = norm[: max_chars - 3].rstrip() + "..."
+        key = norm.lower()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        cleaned_snippets.append(norm)
+        if len(cleaned_snippets) >= max_snippets:
+            break
+
+    if not cleaned_snippets:
+        return None
+
+    corpus_lower = " ".join(cleaned_snippets).lower()
+    praised_cfg = cfg.get("praised_themes") or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]["praised_themes"]
+    pain_cfg = cfg.get("pain_themes") or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]["pain_themes"]
+
+    payload = {
+        "snippets": cleaned_snippets,
+        "praised_themes": _match_theme_map(corpus_lower, praised_cfg),
+        "pain_themes": _match_theme_map(corpus_lower, pain_cfg),
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+async def _detect_card_sponsored(
+    card,
+    maps_url: Optional[str],
+    selectors: Dict[str, Any],
+    sponsored_cfg: Dict[str, Any],
+    card_text: str = "",
+) -> bool:
+    """Passively inspects visible card markers, aria labels, and hrefs without clicking ad links."""
+    if not sponsored_cfg.get("enabled", True):
+        return False
+    hrefs: List[str] = [maps_url] if maps_url else []
+    badge_texts: List[str] = []
+    try:
+        card_aria = await card.get_attribute("aria-label")
+        if card_aria:
+            badge_texts.append(card_aria)
+    except Exception:
+        pass
+    try:
+        badge_sel = selectors.get(
+            "sponsored_badge",
+            "[aria-label='Sponsored' i], [aria-label='Ad' i], [aria-label*='Why this ad' i], span.jGGQ5e, span.f5kc3, span.hGz87c",
+        )
+        badge_loc = card.locator(badge_sel)
+        b_cnt = min(5, await badge_loc.count())
+        for idx in range(b_cnt):
+            elem = badge_loc.nth(idx)
+            try:
+                aria = await elem.get_attribute("aria-label")
+                if aria:
+                    badge_texts.append(aria)
+            except Exception:
+                pass
+            try:
+                txt = await elem.inner_text()
+                if txt:
+                    badge_texts.append(txt)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        anchors = await card.locator("a[href]").all()
+        for anc in anchors[:10]:
+            try:
+                href = await anc.get_attribute("href")
+                if href:
+                    hrefs.append(href)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return is_sponsored_ad_card(
+        card_text=card_text,
+        badge_texts=badge_texts,
+        hrefs=hrefs,
+        sponsored_cfg=sponsored_cfg,
+    )
+
+
+async def _detect_single_result_sponsored(
+    page: Page,
+    selectors: Dict[str, Any],
+    sponsored_cfg: Dict[str, Any],
+) -> bool:
+    """Passively inspects single-result detail view for sponsored markers."""
+    if not sponsored_cfg.get("enabled", True):
+        return False
+    hrefs: List[str] = []
+    if getattr(page, "url", None):
+        hrefs.append(str(page.url))
+    badge_texts: List[str] = []
+    try:
+        badge_sel = selectors.get(
+            "sponsored_badge",
+            "[aria-label='Sponsored' i], [aria-label='Ad' i], span.jGGQ5e, span.f5kc3, span.hGz87c",
+        )
+        badge_loc = page.locator(badge_sel)
+        b_cnt = min(4, await badge_loc.count())
+        for idx in range(b_cnt):
+            elem = badge_loc.nth(idx)
+            try:
+                aria = await elem.get_attribute("aria-label")
+                if aria:
+                    badge_texts.append(aria)
+                txt = await elem.inner_text()
+                if txt:
+                    badge_texts.append(txt)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return is_sponsored_ad_card(
+        card_text="",
+        badge_texts=badge_texts,
+        hrefs=hrefs,
+        sponsored_cfg=sponsored_cfg,
+    )
+
+
+async def _collect_detail_pane_reviews(
+    page: Page,
+    selectors: Dict[str, Any],
+    review_cfg: Dict[str, Any],
+) -> Optional[str]:
+    """
+    Bounded review-mining helper intended to run LAST inside the detail pane after all
+    Overview fields have been captured. Reads visible Overview snippets first, falling back
+    to a single bounded Reviews-tab click only when Overview yields zero usable snippets.
+    """
+    if not review_cfg.get("enabled", True):
+        return None
+
+    tab_timeout = max(500, int(review_cfg.get("tab_timeout_ms", 1500)))
+    review_sel = selectors.get("detail_pane_review_snippets", "div[data-review-id] span.wiI7pd, span.wiI7pd")
+
+    async def _read_visible_snippets() -> List[str]:
+        collected: List[str] = []
+        try:
+            loc = page.locator(review_sel)
+            cnt = await loc.count()
+            for idx in range(min(8, cnt)):
+                try:
+                    txt = (await loc.nth(idx).inner_text()).strip()
+                    if txt:
+                        collected.append(txt)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return collected
+
+    try:
+        overview_raw = await _read_visible_snippets()
+        highlights = extract_review_highlights(overview_raw, review_cfg=review_cfg)
+        if highlights:
+            return highlights
+
+        tab_sel = selectors.get(
+            "detail_pane_reviews_tab",
+            "button[role='tab'][aria-label*='Reviews' i], button[role='tab']:has-text('Reviews')",
+        )
+        tab_loc = page.locator(tab_sel).first
+        if await tab_loc.count() > 0:
+            await tab_loc.click(timeout=tab_timeout)
+            try:
+                await page.wait_for_selector(review_sel, timeout=tab_timeout)
+            except Exception:
+                await page.wait_for_timeout(min(600, tab_timeout))
+            tab_raw = await _read_visible_snippets()
+            return extract_review_highlights(tab_raw, review_cfg=review_cfg)
+    except Exception as rev_err:
+        logging.debug(f"Bounded review mining degraded cleanly: {rev_err}")
+    return None
+
+
 SOCIAL_DOMAIN_MAP = (
     ("instagram.com", "instagram_url"),
     ("instagr.am", "instagram_url"),
@@ -129,7 +451,14 @@ def classify_social_or_website_url(raw_url: Optional[str], excluded_domains=None
     if not raw_url:
         return result
     raw_s = raw_url.strip()
-    if not raw_s or raw_s.startswith("/aclk") or "google.com/aclk" in raw_s:
+    raw_low = raw_s.lower()
+    if (
+        not raw_s
+        or raw_low.startswith("/aclk")
+        or "google.com/aclk" in raw_low
+        or "googleadservices.com" in raw_low
+        or "adurl=" in raw_low
+    ):
         return result
 
     if "google.com/url" in raw_s:
@@ -458,6 +787,11 @@ async def extract_single_result(
         except Exception:
             pass
 
+    sponsored_cfg, review_cfg = _get_v3_scraper_signals(config)
+    maps_sponsored = 1 if await _detect_single_result_sponsored(page, selectors, sponsored_cfg) else 0
+    # Run review mining LAST in detail pane after all Overview fields are captured
+    review_highlights_json = await _collect_detail_pane_reviews(page, selectors, review_cfg)
+
     clean_phone = clean_phone_number(phone, default_prefix)
     parsed_niche, parsed_city = parse_niche_and_city(query, target_country)
     niche = explicit_niche if explicit_niche is not None else parsed_niche
@@ -475,6 +809,15 @@ async def extract_single_result(
         city=city,
         db_path=db_path
     ):
+        database.merge_scraped_lead_signals(
+            place_id=place_id,
+            clean_domain=clean_domain,
+            business_name=business_name,
+            city=city,
+            maps_sponsored=maps_sponsored,
+            review_highlights_json=review_highlights_json,
+            db_path=db_path,
+        )
         logging.info(f"Skipping duplicate lead: '{business_name}' ({clean_domain or clean_phone or place_id})")
         return 0
 
@@ -496,6 +839,8 @@ async def extract_single_result(
         "search_query": query,
         "status": "new",
         "review_snippet": review_snippet,
+        "maps_sponsored": maps_sponsored,
+        "review_highlights_json": review_highlights_json,
         **social_links,
     }
 
@@ -763,6 +1108,10 @@ async def scrape_single_query(
 
     # Path A: Multi-result virtualized feed scroll
     seen_card_keys = set()
+    sponsored_cfg, review_cfg = _get_v3_scraper_signals(config)
+    sponsored_names = set()
+    sponsored_place_ids = set()
+    sponsored_entries: List[Dict[str, Optional[str]]] = []
     consecutive_empty_scrolls = 0
     consecutive_dup_only_passes = 0
     total_saved_for_query = 0
@@ -791,24 +1140,13 @@ async def scrape_single_query(
                     if await anchor.count() > 0:
                         maps_url = await anchor.get_attribute("href")
 
-                if not maps_url or maps_url in seen_card_keys:
-                    continue
-
-                seen_card_keys.add(maps_url)
-                new_cards_found_in_pass += 1
-
                 raw_place_id = None
                 if maps_url:
                     m = re.search(r"!1s(0x[0-9a-fA-F]+:0x[0-9a-fA-F]+)", maps_url) or re.search(r"(0x[0-9a-fA-F]{12,})", maps_url)
                     if m:
                         raw_place_id = m.group(1)
 
-                # Early deduplication: skip before any DOM interaction or detail pane click
-                if raw_place_id and database.lead_exists(place_id=raw_place_id, db_path=db_path):
-                    logging.info(f"Duplicate skipped (early place_id check): {raw_place_id}")
-                    continue
-
-                # Extract Business Name
+                # Extract Business Name early (needed for passive sponsored tracking as well as dedup)
                 name_elem = card.locator(selectors["business_name"]).first
                 business_name = None
                 if await name_elem.count() > 0:
@@ -816,7 +1154,67 @@ async def scrape_single_query(
                 if not business_name:
                     business_name = await card.get_attribute("aria-label")
 
+                card_text_raw = ""
+                try:
+                    card_text_raw = await card.inner_text()
+                except Exception:
+                    pass
+
+                # Passively detect sponsored cards BEFORE clicking anything (never click /aclk ads)
+                is_card_ad = await _detect_card_sponsored(
+                    card, maps_url, selectors, sponsored_cfg, card_text=card_text_raw
+                )
+                if is_card_ad:
+                    ad_seen_key = f"ad::{maps_url or business_name}"
+                    if ad_seen_key not in seen_card_keys:
+                        seen_card_keys.add(ad_seen_key)
+                        new_cards_found_in_pass += 1
+                        norm_ad_name = database.normalize_business_name(business_name or "")
+                        if norm_ad_name:
+                            sponsored_names.add(norm_ad_name)
+                        if raw_place_id:
+                            sponsored_place_ids.add(raw_place_id)
+                        ad_clean_domain = None
+                        try:
+                            w_btn = card.locator(selectors["website_button"]).first
+                            if await w_btn.count() > 0:
+                                w_href = await w_btn.get_attribute("href")
+                                w_cls = classify_social_or_website_url(w_href, excluded_domains=excluded_domains)
+                                ad_clean_domain = w_cls.get("clean_domain")
+                        except Exception:
+                            pass
+                        sponsored_entries.append({
+                            "place_id": raw_place_id,
+                            "clean_domain": ad_clean_domain,
+                            "business_name": business_name,
+                            "city": city,
+                        })
+                    continue
+
+                if not maps_url or maps_url in seen_card_keys:
+                    continue
+
+                seen_card_keys.add(maps_url)
+                new_cards_found_in_pass += 1
+
                 if not business_name:
+                    continue
+
+                norm_card_name = database.normalize_business_name(business_name)
+                is_sponsored_match = 1 if (
+                    (raw_place_id and raw_place_id in sponsored_place_ids)
+                    or (norm_card_name and norm_card_name in sponsored_names)
+                ) else 0
+
+                # Early deduplication: skip before any DOM interaction or detail pane click
+                if raw_place_id and database.lead_exists(place_id=raw_place_id, db_path=db_path):
+                    if is_sponsored_match:
+                        database.merge_scraped_lead_signals(
+                            place_id=raw_place_id,
+                            maps_sponsored=1,
+                            db_path=db_path,
+                        )
+                    logging.info(f"Duplicate skipped (early place_id check): {raw_place_id}")
                     continue
 
                 # Extract Rating and Review Count
@@ -889,8 +1287,19 @@ async def scrape_single_query(
                     city=city,
                     db_path=db_path
                 ):
+                    if is_sponsored_match:
+                        database.merge_scraped_lead_signals(
+                            place_id=raw_place_id,
+                            clean_domain=clean_domain,
+                            business_name=business_name,
+                            city=city,
+                            maps_sponsored=1,
+                            db_path=db_path,
+                        )
                     logging.info(f"Skipping known lead (Tier 1): '{business_name}'")
                     continue
+
+                review_highlights_json = None
 
                 # Tier 2: Automatic Detail Pane Fallback (for missing fields, missing reviews when rating > 0, or review snippet)
                 needs_detail_pane = (not website_url) or (not phone) or (rating > 0 and review_count == 0) or (review_count > 0 and not review_snippet)
@@ -1057,6 +1466,9 @@ async def scrape_single_query(
                                 except Exception:
                                     pass
 
+                            # Run bounded review mining LAST in detail pane after all Overview fields are captured
+                            review_highlights_json = await _collect_detail_pane_reviews(page, selectors, review_cfg)
+
                         # Dismiss the detail pane and restore feed focus
                         await page.keyboard.press("Escape")
                         await page.wait_for_timeout(400)
@@ -1087,6 +1499,12 @@ async def scrape_single_query(
 
                 clean_phone = clean_phone_number(phone, default_prefix)
                 place_id = get_or_derive_place_id(maps_url, business_name, city, clean_phone)
+                is_sponsored_final = 1 if (
+                    is_sponsored_match
+                    or place_id in sponsored_place_ids
+                    or (raw_place_id and raw_place_id in sponsored_place_ids)
+                    or (norm_card_name and norm_card_name in sponsored_names)
+                ) else 0
 
                 # Deduplication Check against SQLite Master Archive
                 if database.lead_exists(
@@ -1097,6 +1515,15 @@ async def scrape_single_query(
                     city=city,
                     db_path=db_path
                 ):
+                    database.merge_scraped_lead_signals(
+                        place_id=place_id,
+                        clean_domain=clean_domain,
+                        business_name=business_name,
+                        city=city,
+                        maps_sponsored=is_sponsored_final,
+                        review_highlights_json=review_highlights_json,
+                        db_path=db_path,
+                    )
                     logging.info(f"Skipping duplicate lead from detail pane: '{business_name}'")
                     continue
 
@@ -1119,6 +1546,8 @@ async def scrape_single_query(
                     "search_query": query,
                     "status": "new",
                     "review_snippet": review_snippet,
+                    "maps_sponsored": is_sponsored_final,
+                    "review_highlights_json": review_highlights_json,
                     **social_links,
                 }
 
@@ -1168,6 +1597,19 @@ async def scrape_single_query(
             if (el) el.scrollTop = el.scrollHeight;
         }""", feed_selector)
         await page.wait_for_timeout(random.randint(scraper_cfg["scroll_delay_min_ms"], scraper_cfg["scroll_delay_max_ms"]))
+
+    for sp_entry in sponsored_entries:
+        try:
+            database.merge_scraped_lead_signals(
+                place_id=sp_entry.get("place_id"),
+                clean_domain=sp_entry.get("clean_domain"),
+                business_name=sp_entry.get("business_name"),
+                city=sp_entry.get("city"),
+                maps_sponsored=1,
+                db_path=db_path,
+            )
+        except Exception as merge_err:
+            logging.debug(f"Sponsored signal merge error: {merge_err}")
 
     if stats_out is not None:
         stats_out["seen_cards"] = len(seen_card_keys)

@@ -57,46 +57,58 @@ if errorlevel 1 (
 call "venv\Scripts\activate.bat"
 
 if /i "%~1"=="dashboard" goto launch_dashboard_cli
-if /i "%~1"=="start" (
-    shift
-    goto run_pipeline_args
-)
-if /i "%~1"=="pipeline" (
-    shift
-    goto run_pipeline_args
-)
 if /i "%~1"=="test" goto run_tests_cli
 if /i "%~1"=="tests" goto run_tests_cli
-if /i "%~1"=="real-test" (
-    shift
-    goto run_real_test_cli
-)
-if /i "%~1"=="live-test" (
-    shift
-    goto run_real_test_cli
-)
-if /i "%~1"=="test-query" (
-    shift
-    goto run_real_test_cli
-)
 if /i "%~1"=="nanpa" goto run_nanpa_cli
 if /i "%~1"=="inspect" goto run_inspect_cli
+if /i "%~1"=="config" goto run_config_wizard_cli
+if /i "%~1"=="configure" goto run_config_wizard_cli
 if /i "%~1"=="health" goto run_health_cli
+
+set "CLI_CMD=%~1"
+if /i "%CLI_CMD%"=="start" goto prep_shifted_args
+if /i "%CLI_CMD%"=="pipeline" goto prep_shifted_args
+if /i "%CLI_CMD%"=="real-test" goto prep_shifted_args
+if /i "%CLI_CMD%"=="live-test" goto prep_shifted_args
+if /i "%CLI_CMD%"=="test-query" goto prep_shifted_args
+if /i "%CLI_CMD%"=="reaudit" goto prep_shifted_args
 
 "%VENV_PY%" main.py %*
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
 
+:prep_shifted_args
+shift
+set "REST_ARGS="
+:collect_rest_args
+if "%~1"=="" goto dispatch_shifted_cmd
+if defined REST_ARGS goto append_rest_arg
+set REST_ARGS=%1
+shift
+goto collect_rest_args
+:append_rest_arg
+set REST_ARGS=%REST_ARGS% %1
+shift
+goto collect_rest_args
+
+:dispatch_shifted_cmd
+if /i "%CLI_CMD%"=="start" goto run_pipeline_args
+if /i "%CLI_CMD%"=="pipeline" goto run_pipeline_args
+if /i "%CLI_CMD%"=="real-test" goto run_real_test_cli
+if /i "%CLI_CMD%"=="live-test" goto run_real_test_cli
+if /i "%CLI_CMD%"=="test-query" goto run_real_test_cli
+if /i "%CLI_CMD%"=="reaudit" goto run_reaudit_cli
+
 :run_real_test_cli
-"%VENV_PY%" scripts\real_world_test.py %*
+"%VENV_PY%" scripts\real_world_test.py %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
 
 :run_pipeline_args
-if "%~1"=="" goto interactive_pipeline_cli
-"%VENV_PY%" main.py %*
+if not defined REST_ARGS goto interactive_pipeline_cli
+"%VENV_PY%" main.py %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
@@ -123,15 +135,16 @@ echo Select an option:
 echo   [1] Setup / Repair Environment ^(Python, venv, Playwright, DB^)
 echo   [2] Run Lead Scraper ^& Auditor ^(interactive query prompt^)
 echo   [3] Open Verification Cockpit Dashboard ^(http://127.0.0.1:8000^)
-echo   [4] Real-World Test ^(Query ^& Location, Temporary Session^)
+echo   [4] Real-World Test ^(Temp Session, Load / Save / Merge DBs^)
 echo   [5] Seed Offline FCC/NANPA Phone Prefix Database ^(requires internet^)
-echo   [6] View Plain-English Guide to config.json Settings
-echo   [7] Test System, Database ^& Playwright Health
+echo   [6] Setup / Modify Basic Settings ^(config.json ^& .env^)
+echo   [7] Test System, DB, API Keys, Gmail ^& Playwright Health
 echo   [8] Run Automated Test Suite ^(pytest^)
-echo   [9] Exit
+echo   [9] Re-Audit / Upgrade Existing Leads to Latest Auditor
+echo  [10] Exit
 echo.
 set "RUN_CHOICE="
-set /p "RUN_CHOICE=Enter your choice (1-9): "
+set /p "RUN_CHOICE=Enter your choice (1-10): "
 if defined RUN_CHOICE set "RUN_CHOICE=!RUN_CHOICE: =!"
 
 if "%RUN_CHOICE%"=="1" goto menu_setup
@@ -139,10 +152,11 @@ if "%RUN_CHOICE%"=="2" goto menu_scraper
 if "%RUN_CHOICE%"=="3" goto menu_dashboard
 if "%RUN_CHOICE%"=="4" goto menu_real_world_test
 if "%RUN_CHOICE%"=="5" goto menu_nanpa
-if "%RUN_CHOICE%"=="6" goto explain_config
+if "%RUN_CHOICE%"=="6" goto menu_config_wizard
 if "%RUN_CHOICE%"=="7" goto menu_health
 if "%RUN_CHOICE%"=="8" goto menu_tests
-if "%RUN_CHOICE%"=="9" goto exit_clean
+if "%RUN_CHOICE%"=="9" goto menu_reaudit
+if "%RUN_CHOICE%"=="10" goto exit_clean
 goto menu
 
 :exit_clean
@@ -211,6 +225,44 @@ echo.
 pause
 goto menu
 
+:menu_reaudit
+call :ensure_venv_for_menu
+if errorlevel 1 goto menu
+call "venv\Scripts\activate.bat"
+cls
+echo ==============================================================================
+echo        RE-AUDIT / UPGRADE EXISTING LEADS TO LATEST AUDITOR
+echo ==============================================================================
+echo.
+echo Upgrades uncontacted leads from ANY prior version to the latest Auditor:
+echo   - Eligible  : outreach_ready, missing_info, and deferred leads
+echo   - No-Website: upgraded straight in DB ^(no Playwright audit needed^)
+echo   - Untouched : disqualified and all contacted / CRM leads
+echo.
+"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); db=cfg.get('app',{}).get('db_path','data/lead_pipeline.db'); c=database.get_version_upgrade_counts(db); print(f\"  Current DB Preview -> Outreach Ready: {c['outreach_ready']} | Missing Info: {c['missing_info']} | Deferred: {c['deferred']} (Total Eligible: {c['total_eligible']})\"); print(f\"  Protected/Untouched -> Disqualified: {c['disqualified_skipped']} | Contacted/CRM: {c['contacted_protected']}\")"
+echo.
+set "REAUDIT_LIMIT="
+set /p "REAUDIT_LIMIT=Max leads to upgrade (press Enter for ALL eligible leads): "
+if defined REAUDIT_LIMIT set "REAUDIT_LIMIT=!REAUDIT_LIMIT: =!"
+
+set "REAUDIT_CONFIRM="
+set /p "REAUDIT_CONFIRM=Proceed with upgrading eligible leads? [Y/n]: "
+if defined REAUDIT_CONFIRM set "REAUDIT_CONFIRM=!REAUDIT_CONFIRM: =!"
+if /i "!REAUDIT_CONFIRM!"=="N" goto menu
+if /i "!REAUDIT_CONFIRM!"=="NO" goto menu
+
+set "REAUDIT_ARGS=--reaudit-upgrade"
+if defined REAUDIT_LIMIT (
+    if not "!REAUDIT_LIMIT!"=="" set "REAUDIT_ARGS=!REAUDIT_ARGS! --limit !REAUDIT_LIMIT!"
+)
+
+echo.
+echo [*] Running: python -m core.auditor !REAUDIT_ARGS!
+"%VENV_PY%" -m core.auditor !REAUDIT_ARGS!
+echo.
+pause
+goto menu
+
 :: ==============================================================================
 :: CLI SUBCOMMAND HANDLERS
 :: ==============================================================================
@@ -235,6 +287,12 @@ set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
 
+:run_config_wizard_cli
+"%VENV_PY%" scripts\config_and_health.py --wizard
+set "EXIT_CODE=!errorlevel!"
+popd
+exit /b !EXIT_CODE!
+
 :run_health_cli
 call :do_health_check
 set "EXIT_CODE=!errorlevel!"
@@ -244,6 +302,13 @@ exit /b !EXIT_CODE!
 :run_tests_cli
 echo [*] Running pytest verification suite...
 "%VENV_PY%" -m pytest tests/ -v
+set "EXIT_CODE=!errorlevel!"
+popd
+exit /b !EXIT_CODE!
+
+:run_reaudit_cli
+echo [*] Upgrading eligible leads (outreach_ready, missing_info, deferred) to latest Auditor...
+"%VENV_PY%" -m core.auditor --reaudit-upgrade %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
@@ -344,57 +409,25 @@ popd
 exit /b !DASH_EXIT!
 
 :: ==============================================================================
-:: CONFIG GUIDE & HEALTH CHECK
+:: BASIC CONFIG WIZARD & HEALTH CHECK
 :: ==============================================================================
-:explain_config
+:menu_config_wizard
+call :ensure_venv_for_menu
+if errorlevel 1 goto menu
+call "venv\Scripts\activate.bat"
 cls
-echo ==============================================================================
-echo             PLAIN-ENGLISH GUIDE TO ALL 'config.json' SETTINGS
-echo ==============================================================================
+"%VENV_PY%" scripts\config_and_health.py --wizard
 echo.
-echo 1. [app]
-echo    - "db_path" ^(Default: data/lead_pipeline.db^):
-echo        Local SQLite WAL database storing scraped businesses, deduplication
-echo        hashes, audit telemetry, and outreach logs. Runs 100%% locally.
-echo    - "target_country" ^(Default: "US"^):
-echo        Default country code used to format phone numbers and parse queries.
-echo    - "log_level" ^(Default: "INFO"^):
-echo        Terminal logging verbosity ^(DEBUG or INFO^).
-echo.
-echo 2. [scraper_c1] ^(Google Maps Harvester^)
-echo    - "browser_channel": Uses local Google Chrome if installed, or
-echo      automatically falls back to Playwright's bundled Chromium on devices
-echo      without Chrome.
-echo    - "headless": true/false ^(false opens a visible browser window^).
-echo    - "user_data_dir" ^(Default: data/chrome_lead_profile^):
-echo        Local browser profile directory ^(created per device, git-ignored^).
-echo    - "target_queries": Default list of Google Maps search terms.
-echo    - "max_results_per_query" ^(Default: 50^): Max listings per query.
-echo.
-echo 3. [auditor] ^(Mobile Website Auditor ^& Contact Finder^)
-echo    - "concurrency_limit" ^(Default: 2^): Parallel headless mobile audit tabs.
-echo    - "page_timeout_ms" ^(Default: 25000 / 25 seconds^): Page load timeout.
-echo    - "thresholds":
-echo        * "max_load_time_seconds" ^(Default: 6.0^): Sites slower than 6.0s fail.
-echo        * "max_ttfb_ms" ^(Default: 2500^): Server response over 2.5s fails.
-echo        * "max_page_weight_mb" ^(Default: 5.0^): Heavy sites over 5MB fail.
-echo        * "max_dom_nodes" ^(Default: 1800^): Bloated DOM ^(^>1800 nodes^) fails.
-echo    - "mobile_viewport": iPhone viewport ^(390x844^) for overflow/tap checks.
-echo.
-echo 4. [queue] ^(Daily Verification Queue ^& Ranking^)
-echo    - "daily_queue_size" ^(Default: 35^): Max leads surfaced in daily queue.
-echo    - "ranking_weights": Priority weights for detected flaws and contacts.
-echo.
-echo ==============================================================================
 pause
 goto menu
 
 :do_health_check
 echo.
-echo [*] Running system, database, and Playwright checks...
-"%VENV_PY%" -c "import json, fastapi, uvicorn, jinja2, httpx, playwright; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); db=cfg.get('app', {}).get('db_path', 'data/lead_pipeline.db'); conn=database.get_connection(db); leads_n=conn.execute('SELECT COUNT(*) FROM leads').fetchone()[0]; nanpa_n=conn.execute('SELECT COUNT(*) FROM phone_prefixes').fetchone()[0]; conn.close(); print(f'[DB] Connected to {db} | Leads: {leads_n} | NANPA prefixes: {nanpa_n}'); print('[PKG] FastAPI, Uvicorn, Jinja2, HTTPX, Playwright imports OK.')"
+echo [*] Running system, database, API key, Gmail/SMTP, and Playwright health checks...
+"%VENV_PY%" scripts\config_and_health.py --health
+set "HEALTH_ERR=!errorlevel!"
 echo.
-exit /b %errorlevel%
+exit /b !HEALTH_ERR!
 
 :: ==============================================================================
 :: VENV VALIDATION & SETUP SUBROUTINES
@@ -545,6 +578,20 @@ if errorlevel 1 (
     exit /b 1
 )
 echo [+] Playwright Chromium ready.
+
+if not exist "data\screenshots" (
+    mkdir "data\screenshots" >nul 2>&1
+    echo [+] Created screenshots directory: data\screenshots
+)
+
+if not exist ".env" (
+    if exist ".env.example" (
+        copy /Y ".env.example" ".env" >nul
+        echo [+] Created .env from .env.example. Open .env to fill in GEMINI_API_KEYS and SMTP_* settings.
+    )
+) else (
+    echo [+] Existing .env configuration preserved.
+)
 
 echo [*] Initializing local SQLite database...
 "%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); db=cfg.get('app', {}).get('db_path', 'data/lead_pipeline.db'); database.init_db(db); print(f'[+] SQLite database ready: {db}')"

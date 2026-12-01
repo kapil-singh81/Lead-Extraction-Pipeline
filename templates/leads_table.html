@@ -10,37 +10,42 @@
   <div class="table-card">
     <div class="table-filter-bar">
       {% set tier_qs = ('&deal_tier=' ~ current_deal_tier) if (current_deal_tier and current_deal_tier != 'all') else '' %}
+      {% set t30_qs = ('&top10=1' if top10_only else '') ~ (('&industry=' ~ current_industry) if (current_industry and current_industry != 'all') else '') %}
       <!-- Status Tabs -->
       <div class="status-tabs">
-        <a href="/leads?status=all{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=all{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'all' or not current_status %}active{% endif %}">
           All ({{ stats.total | default(0) }})
         </a>
-        <a href="/leads?status=outreach_ready{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=outreach_ready{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'outreach_ready' %}active{% endif %}">
           Outreach Ready ({{ stats.outreach_ready | default(0) }})
         </a>
-        <a href="/leads?status=contacted{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=backup{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'backup' %}active{% endif %}">
+          Backup ({{ stats.backup | default(0) }})
+        </a>
+        <a href="/leads?status=contacted{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'contacted' %}active{% endif %}">
           Contacted ({{ stats.contacted | default(0) }})
         </a>
-        <a href="/leads?status=replied{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=replied{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'replied' %}active{% endif %}">
           Replied ({{ stats.replied | default(0) }})
         </a>
-        <a href="/leads?status=deferred{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=deferred{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'deferred' %}active{% endif %}">
           Deferred ({{ stats.deferred | default(0) }})
         </a>
-        <a href="/leads?status=missing_info{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=missing_info{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'missing_info' %}active{% endif %}">
           Missing Info ({{ stats.missing_info | default(0) }})
         </a>
-        <a href="/leads?status=disqualified{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=disqualified{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'disqualified' %}active{% endif %}">
           Disqualified ({{ stats.disqualified | default(0) }})
         </a>
-        <a href="/leads?status=new{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/leads?status=new{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
            class="tab-btn {% if current_status == 'new' %}active{% endif %}">
           New ({{ stats.new | default(0) }})
         </a>
@@ -49,7 +54,7 @@
       <!-- Search & Controls -->
       <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
         <!-- Search Form -->
-        <form method="GET" action="/leads" style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <form method="GET" action="/leads" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
           {% if current_status %}
             <input type="hidden" name="status" value="{{ current_status }}">
           {% endif %}
@@ -80,10 +85,25 @@
             <option value="tier_2_patch_only" {% if current_deal_tier == 'tier_2_patch_only' %}selected{% endif %}>Tier 2 Patch</option>
             <option value="disqualified" {% if current_deal_tier == 'disqualified' %}selected{% endif %}>Disqualified</option>
           </select>
+          <label class="q-filter-pill {% if top10_only %}active{% endif %}" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;">
+            <input type="checkbox" name="top10" value="1" {% if top10_only %}checked{% endif %} onchange="this.form.submit()" style="margin: 0;">
+            <span>30-Day Test: Top 10 Selected</span>
+          </label>
+          {% if test_30day_industries %}
+          <select name="industry" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()" aria-label="Filter by 30-day industry">
+            <option value="all" {% if current_industry == 'all' or not current_industry %}selected{% endif %}>All Industries</option>
+            {% for ind in test_30day_industries %}
+            <option value="{{ ind.industry_key }}" {% if current_industry == ind.industry_key %}selected{% endif %}>{{ ind.label }}</option>
+            {% endfor %}
+          </select>
+          {% endif %}
+          <button type="button" class="q-filter-pill" onclick="open30DayStatusModal()" title="View 30-Day Test progress and used cities">
+            📊 30-Day Status
+          </button>
           <button type="submit" class="btn-action" style="background: var(--bg-subtle); border: 1px solid var(--border-color);">
             Filter
           </button>
-          {% if search or (current_deal_tier and current_deal_tier != 'all') %}
+          {% if search or (current_deal_tier and current_deal_tier != 'all') or top10_only or (current_industry and current_industry != 'all') %}
             <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}&view={{ view_mode | default('table') }}"
                class="btn-action"
                style="text-decoration: none; background: transparent; border: 1px solid var(--border-color); color: var(--text-muted);">
@@ -94,12 +114,12 @@
 
         <!-- View Switcher -->
         <div class="view-toggle-bar">
-          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
              class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}"
              title="Switch to compact tabular view">
             <span>☰</span> Table View
           </a>
-          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
              class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}"
              title="Switch to detailed cards grid view">
             <span>▦</span> Cards Grid
@@ -305,14 +325,14 @@
       <div style="display: flex; align-items: center; gap: 12px;">
         <span>Page {{ page }} of {{ total_pages }}</span>
         {% if page > 1 %}
-          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page - 1 }}"
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page - 1 }}"
              class="btn-action"
              style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
             ← Prev
           </a>
         {% endif %}
         {% if page < total_pages %}
-          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page + 1 }}"
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page + 1 }}"
              class="btn-action"
              style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
             Next →

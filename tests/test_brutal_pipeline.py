@@ -365,7 +365,7 @@ def test_dashboard_cockpit_brutal():
         assert resp_queue.status_code == 200
         assert "Lone Star Commercial Roofing" in resp_queue.text
         assert "90.0" in resp_queue.text
-        assert "0 / 35 Reviewed Today" in resp_queue.text
+        assert "0 / 80 Contacted Today" in resp_queue.text
 
         # Action: Log outreach via Phone
         resp_act = client.post(
@@ -374,7 +374,7 @@ def test_dashboard_cockpit_brutal():
         )
         assert resp_act.status_code == 200
         assert "Daily Queue Completed" in resp_act.text  # Only 1 lead was queued
-        assert "1 / 35 Reviewed Today" in resp_act.text  # Progress incremented accurately
+        assert "1 / 80 Contacted Today" in resp_act.text  # Progress incremented accurately
 
         # Verify outreach_log in SQLite
         history = database.get_lead_outreach_history(lead_id, db_path=BRUTAL_DB)

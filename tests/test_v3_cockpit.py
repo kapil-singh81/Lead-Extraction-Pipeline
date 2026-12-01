@@ -359,7 +359,7 @@ def test_locked_hideable_sidebar_and_clickable_pipeline_breakdown(tmp_path, monk
     assert 'id="side-theme-btn-dark"' not in home_html
     assert 'id="wal-status-dot"' in home_html
     assert "wal-status-dot is-active" in home_html
-    assert "/ 35 Reviewed Today" in home_html
+    assert "/ 80 Contacted Today" in home_html
     health_resp = client.get("/api/health")
     assert health_resp.status_code == 200
     assert health_resp.json() == {"ok": True, "wal_active": True}

@@ -691,3 +691,82 @@ def test_email_modal_subject_pills_rendered_and_legacy_hidden(tmp_path, monkeypa
     assert resp_legacy.status_code == 200
     assert 'class="email-subject-pills"' not in resp_legacy.text
     assert "legacyroofers.example on Safari" in resp_legacy.text
+
+
+def test_every_email_signed_best_kapil_idempotently(tmp_path, monkeypatch):
+    # 1. append_email_signature & send_plain_text_email sign idempotently
+    raw_once = email_sender.append_email_signature("Hello there.")
+    assert raw_once == "Hello there.\n\nBest\nKapil"
+    assert email_sender.append_email_signature(raw_once) == "Hello there.\n\nBest\nKapil"
+    assert email_sender.append_email_signature("Hello.\nBest,\nKapil") == "Hello.\n\nBest\nKapil"
+
+    with patch("smtplib.SMTP_SSL") as mock_ssl:
+        srv = mock_ssl.return_value.__enter__.return_value
+        res = email_sender.send_plain_text_email(
+            {"user": "kapil@studio.example", "password": "pw", "host": "smtp.gmail.com", "port": 465, "use_ssl": True},
+            to_email="owner@clinic.example",
+            subject="Quick check",
+            body="Noticed your appointment link sits low on mobile.",
+        )
+        sent_msg = srv.send_message.call_args[0][0]
+        assert sent_msg.get_content().strip().endswith("Best\nKapil")
+        assert sent_msg.get_content().count("Best\nKapil") == 1
+        assert res["signed_body"].endswith("Best\nKapil")
+
+    # 2. Cockpit card, Email Modal presets, and sent log include Best\nKapil (and NOT on Initial DM / SMS)
+    db_file = str(tmp_path / "sig_test.db")
+    database.init_db(db_file)
+    cfg = _load_real_config()
+    cfg["app"]["db_path"] = db_file
+    cfg["v3_email_sender"]["dry_run"] = True
+    monkeypatch.setattr(dashboard, "load_config", lambda *a, **kw: cfg)
+    monkeypatch.setenv("SMTP_USER", "kapil@studio.example")
+    monkeypatch.setenv("SMTP_PASS", "pw")
+
+    lid = database.insert_lead(
+        {
+            "place_id": "sig:1",
+            "business_name": "Aura Clinic",
+            "city": "Chandigarh",
+            "dm_email": "owner@auraclinic.example",
+            "status": "outreach_ready",
+            "ai_pitches_json": json.dumps({
+                "model": "gemini-4-hydrogen",
+                "used_screenshot": True,
+                "pitches": {
+                    "approach_used": "Loss Aversion",
+                    "initial_email": {
+                        "subject": "Mobile appointment button",
+                        "body": "Visitors on mobile cannot find your booking button. Open to a quick layout idea?",
+                    },
+                    "initial_dm_sms": "Visitors on mobile cannot find your booking button. Open to an idea?",
+                    "followup_1": "Following up with a cleaner booking flow note. Want a look?",
+                    "followup_2": "Closing the note for now. Reach out anytime.",
+                },
+            }),
+        },
+        db_path=db_file,
+    )
+
+    client = TestClient(dashboard.app)
+    card_html = client.get(f"/api/leads/{lid}/card").text
+    assert card_html.count("Best\nKapil") == 3  # Initial Email + Follow-up 1 + Follow-up 2 only (not Initial DM/SMS)
+
+    modal_html = client.get(f"/leads/{lid}/email-modal").text
+    assert "Open to a quick layout idea?\n\nBest\nKapil" in modal_html
+
+    send_resp = client.post(
+        f"/leads/{lid}/send-email",
+        data={
+            "sender_email": "kapil@studio.example",
+            "to_email": "owner@auraclinic.example",
+            "subject": "Mobile appointment button",
+            "body": "Visitors on mobile cannot find your booking button. Open to a quick layout idea?\n\nBest\nKapil",
+            "strategy": "ai_vision",
+        },
+    )
+    assert send_resp.status_code == 200
+    hist = database.get_lead_outreach_history(lid, db_path=db_file)
+    assert hist[0]["message_sent"].strip().endswith("Best\nKapil")
+    assert hist[0]["message_sent"].count("Best\nKapil") == 1
+

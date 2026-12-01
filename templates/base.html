@@ -68,6 +68,19 @@
 
     <!-- Main Wrapper -->
     <main class="main-wrapper">
+      {% if is_30day_test_mode() %}
+      <div class="rw-mode-banner" role="region" aria-label="30-Day Test Database Banner">
+        <div class="rw-mode-info">
+          <span class="rw-mode-pill">🧪 30-DAY TEST DB</span>
+          <span class="rw-mode-sub">
+            Isolated 30-Day Database: <strong>{{ get_30day_db_label() }}</strong> • Auto-reloads when each industry finishes
+          </span>
+        </div>
+        <div class="rw-mode-actions">
+          <button type="button" class="rw-btn" onclick="open30DayStatusModal()">📊 30-Day Progress</button>
+        </div>
+      </div>
+      {% endif %}
       {% if is_real_world_test_mode() %}
       <div class="rw-mode-banner" role="region" aria-label="Real-World Test Session Controls">
         <div class="rw-mode-info">
@@ -147,12 +160,12 @@
                       class="wal-status-dot {{ 'is-active' if wal_ok else 'is-stopped' }}"
                       title="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"
                       aria-label="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"></span>
-                <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(35) }} Reviewed Today</span>
+                <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(80) }} Contacted Today</span>
               </div>
               <div class="progress-sub">{{ remaining_quota | default(0) }} Remaining</div>
             </div>
             <div class="progress-bar-bg">
-              {% set q_size = daily_queue_size | default(35) %}
+              {% set q_size = daily_queue_size | default(80) %}
               {% set pct = [((done_today | default(0)) / q_size * 100) | round | int, 100] | min if q_size > 0 else 100 %}
               <div class="progress-bar-fill" style="width: {{ pct }}%;"></div>
             </div>
@@ -196,6 +209,20 @@
       <div class="screenshot-lightbox-body">
         <img id="screenshot-lightbox-img" src="" alt="Full website screenshot" class="screenshot-lightbox-img">
       </div>
+    </div>
+  </div>
+
+  <!-- Shared 30-Day Test Status Modal -->
+  <div id="modal-30day-status" class="email-modal-backdrop" onclick="if (event.target === this) close30DayStatusModal()" role="dialog" aria-modal="true" aria-label="30-Day Test Progress">
+    <div class="email-modal-card rw-db-modal-card" onclick="event.stopPropagation()">
+      <div class="email-modal-header">
+        <div class="email-modal-title-wrap">
+          <h3 id="t30-modal-title">30-Day Test Progress</h3>
+          <span id="t30-modal-subtitle" class="email-modal-subtitle">Loading status...</span>
+        </div>
+        <button type="button" class="btn-close-modal" onclick="close30DayStatusModal()" title="Close">✕</button>
+      </div>
+      <div id="t30-modal-body" class="rw-modal-body" style="max-height: 70vh; overflow-y: auto;"></div>
     </div>
   </div>
 
@@ -266,6 +293,17 @@
       });
     }
 
+    function markBackupPitchUsed(leadId) {
+      var cleanId = String(leadId || '').replace(/^drawer-/, '');
+      [
+        document.getElementById('use-backup-pitch-' + leadId),
+        document.getElementById('use-backup-pitch-' + cleanId),
+        document.getElementById('use-backup-pitch-drawer-' + cleanId)
+      ].forEach(function(el) {
+        if (el) el.value = '1';
+      });
+    }
+
     function updatePitchWordCount(leadId, text) {
       var countEl = document.getElementById('pitch-word-count-' + leadId);
       if (!countEl) return;
@@ -275,6 +313,7 @@
     }
 
     function handleSlotTabClick(leadId, slotId) {
+      markBackupPitchUsed(leadId);
       var data = getPitchesData(leadId);
       if (!data || !data.slots || !data.slots[slotId]) return;
 
@@ -350,6 +389,7 @@
       }
 
       setTrackedPitch(leadId, approachKey);
+      markBackupPitchUsed(leadId);
 
       var textarea = document.getElementById('pitch-textarea-' + leadId);
       if (textarea) {
@@ -361,6 +401,7 @@
     }
 
     function copyActivePitchToClipboard(leadId, btnElement) {
+      markBackupPitchUsed(leadId);
       var textarea = document.getElementById('pitch-textarea-' + leadId);
       if (!textarea) return;
       var text = (textarea.value || '').trim();
@@ -390,23 +431,143 @@
     }
 
     function handleTextareaLiveInput(leadId, textareaEl) {
+      markBackupPitchUsed(leadId);
       var digits = textareaEl.getAttribute('data-digits');
       var text = textareaEl.value;
       updateWhatsAppUrl(leadId, digits, text, 'Customized');
       updatePitchWordCount(leadId, text);
     }
 
-    function syncActiveTextareaToWa(btn, leadId) {
-      var cleanId = String(leadId).replace(/^drawer-/, '');
-      var textarea = document.getElementById('pitch-textarea-' + leadId) ||
-                     document.getElementById('pitch-textarea-' + cleanId) ||
-                     document.getElementById('pitch-textarea-drawer-' + cleanId);
-      if (!textarea) return true;
-      var digits = textarea.getAttribute('data-digits');
-      if (digits) {
-        btn.href = 'https://wa.me/' + digits + (textarea.value ? '?text=' + encodeURIComponent(textarea.value) : '');
+    function _findAiDmTextInRoot(root, prefixId, cleanId, isDrawer) {
+      if (!root) return '';
+      var el = root.querySelector('#ai-dm-sms-text-' + prefixId) ||
+               root.querySelector('#ai-dm-sms-text-' + (isDrawer ? ('drawer-' + cleanId) : cleanId)) ||
+               root.querySelector('.ai-dm-sms-source');
+      return el ? (el.textContent || '').trim() : '';
+    }
+
+    function _resolveWaDigits(btn) {
+      if (!btn) return '';
+      var digits = (btn.getAttribute('data-wa-digits') || '').trim();
+      if (!digits && btn.href) {
+        var match = btn.href.match(/wa\.me\/(\d+)/);
+        if (match) digits = match[1];
       }
-      return true;
+      return digits;
+    }
+
+    function handleOpenWhatsAppClick(evt, btn, prefixId) {
+      if (!btn) return true;
+      var rawPrefix = String(prefixId || btn.getAttribute('data-lead-id') || '');
+      var cleanId = rawPrefix.replace(/^drawer-/, '');
+      var isDrawer = rawPrefix.indexOf('drawer-') === 0 || btn.getAttribute('data-is-drawer') === 'true';
+      var scopeRoot = btn.closest('.lead-card') || document.getElementById('lead-drawer-content') || document;
+      var digits = _resolveWaDigits(btn);
+
+      var existingAiDm = _findAiDmTextInRoot(scopeRoot, rawPrefix, cleanId, isDrawer);
+      if (existingAiDm) {
+        if (digits) {
+          btn.href = 'https://wa.me/' + digits + '?text=' + encodeURIComponent(existingAiDm);
+        }
+        btn.setAttribute('data-has-ai-dm', '1');
+        return true;
+      }
+
+      if (evt && evt.preventDefault) evt.preventDefault();
+      if (!cleanId) return false;
+      if (btn.dataset.generating === '1' || window.__aiPitchLockActive || Date.now() < (window.__aiPitchCooldownUntil || 0)) {
+        return false;
+      }
+
+      var cockpit = scopeRoot.querySelector('.pitch-cockpit-container');
+      var modelSel = scopeRoot.querySelector('#ai-model-select-' + rawPrefix) ||
+                     scopeRoot.querySelector('.ai-control-select[name="ai_model"]');
+      var keySel = scopeRoot.querySelector('#ai-key-select-' + rawPrefix) ||
+                   scopeRoot.querySelector('.ai-control-select[name="ai_key_slot"]');
+      var savedModel = '';
+      var savedKey = '';
+      try {
+        savedModel = localStorage.getItem('ai_pitch_model') || '';
+        savedKey = localStorage.getItem('ai_pitch_key_slot') || '';
+      } catch (e) {}
+      var modelVal = (modelSel && modelSel.value) || savedModel || 'auto';
+      var keyVal = (keySel && keySel.value) || savedKey || 'auto';
+
+      var labelEl = btn.querySelector('.wa-btn-label');
+      var origLabel = labelEl ? labelEl.textContent : btn.textContent;
+      btn.dataset.generating = '1';
+      btn.classList.add('is-generating');
+      btn.setAttribute('aria-busy', 'true');
+      if (labelEl) labelEl.textContent = '⏳ Generating AI DM...';
+
+      if (typeof window.__acquireAiPitchUiLock === 'function') {
+        window.__acquireAiPitchUiLock(cockpit || btn);
+      }
+
+      var formBody = new URLSearchParams();
+      formBody.set('is_drawer', isDrawer ? 'true' : 'false');
+      formBody.set('ai_model', modelVal);
+      formBody.set('ai_key_slot', keyVal);
+
+      fetch('/leads/' + encodeURIComponent(cleanId) + '/generate-ai-pitch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'HX-Request': 'true'
+        },
+        body: formBody.toString()
+      })
+        .then(function(resp) {
+          return resp.text().then(function(html) {
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return html;
+          });
+        })
+        .then(function(html) {
+          var parsedDoc = new DOMParser().parseFromString(html, 'text/html');
+          var newCockpit = parsedDoc.querySelector('.pitch-cockpit-container');
+          var generatedAiDm = _findAiDmTextInRoot(parsedDoc, rawPrefix, cleanId, isDrawer);
+
+          if (newCockpit && cockpit && cockpit.parentNode && document.body.contains(cockpit)) {
+            var replacement = document.importNode(newCockpit, true);
+            cockpit.parentNode.replaceChild(replacement, cockpit);
+            if (typeof htmx !== 'undefined' && htmx.process) {
+              htmx.process(replacement);
+            }
+            applySavedAiPitchPrefs(replacement);
+          }
+
+          if (generatedAiDm) {
+            var waUrl = digits
+              ? ('https://wa.me/' + digits + '?text=' + encodeURIComponent(generatedAiDm))
+              : btn.href;
+            if (document.body.contains(btn)) {
+              btn.href = waUrl;
+              btn.setAttribute('data-has-ai-dm', '1');
+            }
+            window.open(waUrl, '_blank', 'noopener,noreferrer');
+          }
+        })
+        .catch(function(err) {
+          console.error('Failed to generate AI DM before opening WhatsApp:', err);
+        })
+        .finally(function() {
+          if (document.body.contains(btn)) {
+            delete btn.dataset.generating;
+            btn.classList.remove('is-generating');
+            btn.removeAttribute('aria-busy');
+            if (labelEl) labelEl.textContent = origLabel;
+          }
+          if (typeof window.__releaseAiPitchUiLock === 'function') {
+            window.__releaseAiPitchUiLock();
+          }
+        });
+
+      return false;
+    }
+
+    function syncActiveTextareaToWa(btn, leadId) {
+      return handleOpenWhatsAppClick(null, btn, leadId);
     }
 
     function toggleBackupPitchPanel(prefix, btn) {
@@ -456,7 +617,6 @@
 
     // Drawer Client Management
     function openDrawer() {
-      if (window.__aiPitchLockActive) return;
       const content = document.getElementById('lead-drawer-content');
       if (content) {
         content.innerHTML = '<div style="padding: 48px; text-align: center; color: var(--text-muted);"><div style="font-size: 28px; margin-bottom: 8px;">⏳</div><div>Loading complete lead data...</div></div>';
@@ -469,7 +629,6 @@
     }
 
     function closeDrawer() {
-      if (window.__aiPitchLockActive) return;
       const drawer = document.getElementById('lead-drawer');
       if (drawer) {
         drawer.classList.remove('open');
@@ -478,14 +637,12 @@
     }
 
     function handleDrawerBackdropClick(e) {
-      if (window.__aiPitchLockActive) return;
       if (e.target.id === 'lead-drawer') {
         closeDrawer();
       }
     }
 
     function handleRowClick(e) {
-      if (window.__aiPitchLockActive) return;
       // If user clicked a direct link or button inside the row, don't trigger the drawer
       if (e.target.closest('a') || e.target.closest('button')) {
         return;
@@ -585,10 +742,8 @@
         closeScreenshotModal();
         closeMobileSidebar();
         if (typeof closeRealWorldModal === 'function') closeRealWorldModal();
-        if (!window.__aiPitchLockActive) {
-          closeEmailModal();
-          closeDrawer();
-        }
+        closeEmailModal();
+        closeDrawer();
       }
     });
 
@@ -625,7 +780,6 @@
     }
 
     function openEmailModal() {
-      if (window.__aiPitchLockActive) return;
       var modal = document.getElementById('email-confirm-modal');
       var body = document.getElementById('email-modal-body');
       if (body) {
@@ -637,7 +791,6 @@
     }
 
     function closeEmailModal() {
-      if (window.__aiPitchLockActive) return;
       var modal = document.getElementById('email-confirm-modal');
       if (modal) {
         modal.classList.remove('open');
@@ -645,7 +798,6 @@
     }
 
     function handleEmailModalBackdropClick(e) {
-      if (window.__aiPitchLockActive) return;
       if (e.target && e.target.id === 'email-confirm-modal') {
         closeEmailModal();
       }
@@ -755,6 +907,11 @@
         var swapTarget = evt.detail && evt.detail.target ? evt.detail.target : document;
         applySavedAiPitchPrefs(swapTarget);
         applyAiButtonCooldown();
+        if (window.__aiPitchLockActive) {
+          document.querySelectorAll('.ai-pitch-lock-inline').forEach(function(notice) {
+            notice.removeAttribute('hidden');
+          });
+        }
         if (swapTarget && swapTarget.id === 'queue-card-container') {
           window.scrollTo({ top: 0, behavior: 'auto' });
           var mw = document.querySelector('.main-wrapper');
@@ -780,6 +937,10 @@
         ));
       }
 
+      function isUncachedWaAiTrigger(elt) {
+        return !!(elt && elt.classList && elt.classList.contains('btn-wa-launcher') && elt.getAttribute('data-has-ai-dm') !== '1');
+      }
+
       function isAiPitchPath(path) {
         if (!path) return false;
         if (path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) {
@@ -797,27 +958,6 @@
         return false;
       }
 
-      function setLeadSwitchRegionsInert(locked) {
-        var selectors = [
-          '.sidebar .nav-menu',
-          '.sidebar .stats-list',
-          '.queue-nav-panel',
-          '.view-toggle-bar',
-          '.status-tabs',
-          '.queue-toolbar form',
-          '.crm-table'
-        ];
-        selectors.forEach(function(sel) {
-          document.querySelectorAll(sel).forEach(function(el) {
-            if (locked) {
-              el.setAttribute('inert', '');
-            } else {
-              el.removeAttribute('inert');
-            }
-          });
-        });
-      }
-
       function setAllAiButtonsDisabled(disabled, isCooldown) {
         document.querySelectorAll('.btn-ai-generate, .btn-modal-ai-regen').forEach(function(btn) {
           if (disabled) {
@@ -833,14 +973,25 @@
             btn.classList.remove('is-generating', 'is-cooldown');
           }
         });
+        document.querySelectorAll('.btn-wa-launcher[data-has-ai-dm="0"]').forEach(function(waBtn) {
+          if (disabled) {
+            waBtn.setAttribute('aria-disabled', 'true');
+          } else if (waBtn.dataset.generating !== '1') {
+            waBtn.removeAttribute('aria-disabled');
+          }
+        });
       }
 
       function toggleInlineLockNotices(triggerElt, locked) {
         document.querySelectorAll('.ai-pitch-lock-inline').forEach(function(notice) {
-          notice.setAttribute('hidden', '');
+          if (locked) {
+            notice.removeAttribute('hidden');
+          } else {
+            notice.setAttribute('hidden', '');
+          }
         });
         if (!locked || !triggerElt || !triggerElt.closest) return;
-        var container = triggerElt.closest('.ai-pitch-section, .email-modal-card');
+        var container = triggerElt.closest('.ai-pitch-section, .email-modal-card, .pitch-cockpit-container');
         if (container) {
           var notice = container.querySelector('.ai-pitch-lock-inline');
           if (notice) {
@@ -874,7 +1025,6 @@
       function lockLeadPageForAiPitch(triggerElt) {
         window.__aiPitchLockActive = true;
         document.body.classList.add('ai-pitch-locked');
-        setLeadSwitchRegionsInert(true);
         setAllAiButtonsDisabled(true, false);
         if (isAiButton(triggerElt)) {
           triggerElt.classList.add('is-generating');
@@ -886,13 +1036,15 @@
       function unlockLeadPageForAiPitch() {
         window.__aiPitchLockActive = false;
         document.body.classList.remove('ai-pitch-locked');
-        setLeadSwitchRegionsInert(false);
         toggleInlineLockNotices(null, false);
         window.__aiPitchCooldownUntil = Date.now() + AI_PITCH_COOLDOWN_MS;
         window.applyAiButtonCooldown();
       }
 
-      // Block rapid double-clicks on AI buttons and lead-switching clicks while locked
+      window.__acquireAiPitchUiLock = lockLeadPageForAiPitch;
+      window.__releaseAiPitchUiLock = unlockLeadPageForAiPitch;
+
+      // Prevent concurrent or rapid duplicate AI pitch requests across leads; allow lead switching freely.
       document.addEventListener('click', function(evt) {
         var aiBtn = evt.target && evt.target.closest ? evt.target.closest('.btn-ai-generate, .btn-modal-ai-regen') : null;
         if (aiBtn) {
@@ -903,9 +1055,9 @@
           }
           return;
         }
-        if (window.__aiPitchLockActive && evt.target && evt.target.closest) {
-          var navSwitch = evt.target.closest('.nav-item, .stat-link, .queue-tile, .btn-step, .view-toggle-btn, .tab-btn, .table-lead-row, a[href*="page="]');
-          if (navSwitch) {
+        var waBtn = evt.target && evt.target.closest ? evt.target.closest('.btn-wa-launcher') : null;
+        if (waBtn && isUncachedWaAiTrigger(waBtn)) {
+          if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil) {
             evt.preventDefault();
             evt.stopPropagation();
             evt.stopImmediatePropagation();
@@ -918,12 +1070,12 @@
         var path = detail.path || '';
         var elt = detail.elt;
         if (window.__aiPitchLockActive) {
-          if (isAiButton(elt) || isAiPitchPath(path) || (path.indexOf('/api/leads/') !== -1 && (path.indexOf('/card') !== -1 || path.indexOf('/modal') !== -1))) {
+          if (isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) {
             evt.preventDefault();
             return;
           }
         }
-        if ((isAiButton(elt) || isAiPitchPath(path)) && Date.now() < window.__aiPitchCooldownUntil) {
+        if ((isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) && Date.now() < window.__aiPitchCooldownUntil) {
           evt.preventDefault();
         }
       });
@@ -932,7 +1084,16 @@
         var detail = evt.detail || {};
         var path = (detail.pathInfo && detail.pathInfo.requestPath) || '';
         var elt = detail.elt;
-        if (!isAiPitchPath(path) && !isAiButton(elt)) return;
+        var isExplicitAi = isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1;
+        if (!isExplicitAi) {
+          if (isAiPitchPath(path) && !window.__aiPitchLockActive && Date.now() >= window.__aiPitchCooldownUntil) {
+            if (detail.xhr) {
+              activeXhrs.add(detail.xhr);
+            }
+            lockLeadPageForAiPitch(elt);
+          }
+          return;
+        }
         if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil) {
           evt.preventDefault();
           return;
@@ -1296,6 +1457,114 @@
         })
         .catch(function() { _setRwFeedback('Network error merging database.', true); });
     }
+    {% endif %}
+
+    function close30DayStatusModal() {
+      var modal = document.getElementById('modal-30day-status');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function _escHtml30(val) {
+      return String(val == null ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function open30DayStatusModal() {
+      var modal = document.getElementById('modal-30day-status');
+      var subEl = document.getElementById('t30-modal-subtitle');
+      var bodyEl = document.getElementById('t30-modal-body');
+      if (!modal || !bodyEl) return;
+      if (subEl) subEl.textContent = 'Loading 30-day batch status...';
+      bodyEl.innerHTML = '<div style="padding: 16px; color: var(--text-muted);">Loading...</div>';
+      modal.classList.add('open');
+      fetch('/api/30day/status')
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          var day = Number(data.day_count || 0);
+          var totalDays = Number(data.total_days || 30);
+          if (subEl) subEl.textContent = 'Day ' + day + ' / ' + totalDays;
+          var usCities = (data.used_cities && data.used_cities.US) || [];
+          var inCities = (data.used_cities && data.used_cities.IN) || [];
+          var usText = usCities.length ? usCities.map(function(c) { return _escHtml30(c.city_display); }).join(', ') : 'None yet';
+          var inText = inCities.length ? inCities.map(function(c) { return _escHtml30(c.city_display); }).join(', ') : 'None yet';
+          var rowsHtml = (data.industries || []).map(function(ind) {
+            return '<tr>' +
+              '<td style="padding:6px 8px;">' + _escHtml30(ind.label) + '</td>' +
+              '<td style="padding:6px 8px;">' + _escHtml30(ind.country_code) + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;font-weight:600;">' + Number(ind.top10_selected || 0) + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(ind.backup || 0) + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(ind.visual_breakdowns_done || 0) + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(ind.pitches_generated || 0) + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;color:var(--text-muted);">' + Number(ind.deprioritized || 0) + '</td>' +
+              '</tr>';
+          }).join('');
+          bodyEl.innerHTML =
+            '<div style="font-size:13px;margin-bottom:12px;line-height:1.5;">' +
+              '<div><strong>US Cities (' + usCities.length + '):</strong> ' + usText + '</div>' +
+              '<div style="margin-top:4px;"><strong>IN Cities (' + inCities.length + '):</strong> ' + inText + '</div>' +
+            '</div>' +
+            '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+              '<thead><tr style="border-bottom:1px solid var(--border-color);text-align:left;">' +
+                '<th style="padding:6px 8px;">Industry</th>' +
+                '<th style="padding:6px 8px;">CC</th>' +
+                '<th style="padding:6px 8px;text-align:right;">Top 10</th>' +
+                '<th style="padding:6px 8px;text-align:right;">Backup</th>' +
+                '<th style="padding:6px 8px;text-align:right;">Vision</th>' +
+                '<th style="padding:6px 8px;text-align:right;">Scripts</th>' +
+                '<th style="padding:6px 8px;text-align:right;">Disq</th>' +
+              '</tr></thead>' +
+              '<tbody>' + rowsHtml + '</tbody>' +
+            '</table>';
+        })
+        .catch(function() {
+          if (subEl) subEl.textContent = 'Error loading status';
+          bodyEl.innerHTML = '<div style="padding:16px;color:var(--accent-danger);">Could not load 30-Day status.</div>';
+        });
+    }
+
+    {% if is_30day_test_mode() %}
+    (function() {
+      var lastSignature = null;
+      function computeSignature(data) {
+        if (!data || !Array.isArray(data.industries)) return '';
+        return data.industries.map(function(ind) {
+          return [ind.industry_key, ind.total_leads || 0, ind.top10_selected || 0, ind.visual_breakdowns_done || 0, ind.pitches_generated || 0].join(':');
+        }).join('|');
+      }
+      function isUserBusyInModalOrInput() {
+        var drawer = document.getElementById('lead-drawer');
+        if (drawer && drawer.classList.contains('open')) return true;
+        var emailModal = document.getElementById('email-confirm-modal');
+        if (emailModal && emailModal.classList.contains('open')) return true;
+        var active = document.activeElement;
+        if (active && /^(INPUT|TEXTAREA|SELECT)$/i.test(active.tagName)) return true;
+        return false;
+      }
+      function poll30DayProgress() {
+        fetch('/api/30day/status')
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            var sig = computeSignature(data);
+            if (!sig) return;
+            if (lastSignature === null) {
+              lastSignature = sig;
+              return;
+            }
+            if (sig !== lastSignature) {
+              if (!isUserBusyInModalOrInput()) {
+                window.location.reload();
+              } else {
+                lastSignature = sig;
+              }
+            }
+          })
+          .catch(function() {});
+      }
+      setInterval(poll30DayProgress, 8000);
+    })();
     {% endif %}
   </script>
 </body>

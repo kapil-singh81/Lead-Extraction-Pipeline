@@ -75,6 +75,37 @@
     {% set is_drawer_view = true %}
     {% include "partials/_v3_evidence.html" %}
 
+    {% if lead.visual_breakdown %}
+    <!-- Gated Gemini Vision Breakdown -->
+    <div class="review-signals-panel" id="drawer-visual-breakdown-{{ lead.id }}">
+      <div class="section-label" style="display: flex; justify-content: space-between; align-items: center;">
+        <span>👁️ Vision Audit Breakdown</span>
+        {% if lead.visual_breakdown.luxury_fit_score is defined %}
+        <span class="review-theme-pill theme-praised">Luxury Fit {{ lead.visual_breakdown.luxury_fit_score }}/10</span>
+        {% endif %}
+      </div>
+      {% if lead.visual_breakdown.above_the_fold_clarity %}
+      <div style="font-size: 13px; color: var(--text-primary); margin-bottom: 6px;">
+        {{ lead.visual_breakdown.above_the_fold_clarity }}
+      </div>
+      {% endif %}
+      {% if lead.visual_breakdown.concrete_visual_flaws %}
+      <ul class="review-highlights-list">
+        {% for vflaw in lead.visual_breakdown.concrete_visual_flaws %}
+        <li>{{ vflaw }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if lead.visual_breakdown.missing_trust_signals %}
+      <div class="review-themes-row" style="margin-top: 6px;">
+        {% for sig in lead.visual_breakdown.missing_trust_signals %}
+        <span class="review-theme-pill theme-pain">Missing: {{ sig }}</span>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
     {% if lead.review_highlights %}
     <!-- v3 Step 7: Review Context Mining Signals -->
     <div class="review-signals-panel">
@@ -206,11 +237,16 @@
       <div class="action-bar-title">Update Lead Status</div>
       <div class="action-buttons-row">
         {% if lead.whatsapp_launch_url or (lead.pitches and lead.pitches.digits) %}
+        {% set has_ai_dm = (lead.ai_pitches and lead.ai_pitches.pitches and lead.ai_pitches.pitches.initial_dm_sms) %}
         <a href="{{ lead.whatsapp_launch_url or ('https://wa.me/' ~ lead.pitches.digits) }}" target="_blank"
           rel="noopener noreferrer" id="btn-wa-launcher-drawer-{{ lead.id }}" class="btn-action btn-wa-launcher"
-          onclick="syncActiveTextareaToWa(this, 'drawer-{{ lead.id }}')"
-          title="Direct link hopping to open WhatsApp with recommended message">
-          💬 Open WhatsApp ↗
+          data-lead-id="{{ lead.id }}"
+          data-is-drawer="true"
+          data-wa-digits="{{ lead.pitches.digits | default('') }}"
+          data-has-ai-dm="{{ '1' if has_ai_dm else '0' }}"
+          onclick="return handleOpenWhatsAppClick(event, this, 'drawer-{{ lead.id }}')"
+          title="Open WhatsApp with AI Initial DM / SMS (generates AI message first if needed)">
+          <span class="wa-btn-label">💬 Open WhatsApp ↗</span>
         </a>
         {% endif %}
 
@@ -226,35 +262,35 @@
         <button class="btn-action btn-channel btn-wb-sent"
           hx-post="/api/leads/{{ lead.id }}/action"
           hx-vals='{"action": "contacted", "channel": "whatsapp", "source": "drawer", "stay": "drawer"}'
-          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}"
+          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}, #use-backup-pitch-drawer-{{ lead.id }}"
           hx-target="#lead-drawer-content" hx-swap="innerHTML" title="Log WhatsApp touch">
           WB Sent
         </button>
 
         <button class="btn-action btn-channel btn-channel-fb" hx-post="/api/leads/{{ lead.id }}/action"
           hx-vals='{"action": "contacted", "channel": "facebook", "source": "drawer", "stay": "drawer"}'
-          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}"
+          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}, #use-backup-pitch-drawer-{{ lead.id }}"
           hx-target="#lead-drawer-content" hx-swap="innerHTML" title="Log Facebook touch">
           📘 FB Sent
         </button>
 
         <button class="btn-action btn-channel" hx-post="/api/leads/{{ lead.id }}/action"
           hx-vals='{"action": "contacted", "channel": "phone", "source": "drawer", "stay": "drawer"}'
-          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}"
+          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}, #use-backup-pitch-drawer-{{ lead.id }}"
           hx-target="#lead-drawer-content" hx-swap="innerHTML">
           📞 Call Logged
         </button>
 
         <button class="btn-action btn-channel" hx-post="/api/leads/{{ lead.id }}/action"
           hx-vals='{"action": "contacted", "channel": "email", "source": "drawer", "stay": "drawer"}'
-          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}"
+          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}, #use-backup-pitch-drawer-{{ lead.id }}"
           hx-target="#lead-drawer-content" hx-swap="innerHTML">
           ✉️ Email Sent
         </button>
 
         <button class="btn-action btn-channel" hx-post="/api/leads/{{ lead.id }}/action"
           hx-vals='{"action": "contacted", "channel": "form", "source": "drawer", "stay": "drawer"}'
-          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}"
+          hx-include="#tracked-pitch-drawer-{{ lead.id }}, #pitch-textarea-drawer-{{ lead.id }}, #use-backup-pitch-drawer-{{ lead.id }}"
           hx-target="#lead-drawer-content" hx-swap="innerHTML">
           📝 Form Filled
         </button>

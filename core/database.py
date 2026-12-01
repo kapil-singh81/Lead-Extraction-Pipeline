@@ -50,6 +50,7 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 10000;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     return conn
 
@@ -151,6 +152,15 @@ def init_db(db_path: Optional[str] = None) -> None:
                     next_followup_at TEXT,
                     maps_sponsored INTEGER DEFAULT 0,
                     review_highlights_json TEXT,
+                    industry_key TEXT,
+                    country_code TEXT,
+                    test_30day_batch_id TEXT,
+                    is_top10_selected INTEGER DEFAULT 0,
+                    visual_breakdown_json TEXT,
+                    assigned_to TEXT,
+                    claimed_at TEXT,
+                    send_lock_at TEXT,
+                    send_lock_by TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -170,7 +180,8 @@ def init_db(db_path: Optional[str] = None) -> None:
                     strategy TEXT,
                     stage_snapshot TEXT,
                     recipient_email TEXT,
-                    sender_account TEXT
+                    sender_account TEXT,
+                    sent_by TEXT
                 );
             """)
 
@@ -181,6 +192,19 @@ def init_db(db_path: Optional[str] = None) -> None:
                     nxx TEXT,
                     line_type TEXT,
                     PRIMARY KEY (npa, nxx)
+                );
+            """)
+
+            # 5. 30-Day Test City Registry
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS test_30day_cities (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    country_code TEXT NOT NULL,
+                    city_normalized TEXT NOT NULL,
+                    city_display TEXT NOT NULL,
+                    batch_id TEXT,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(country_code, city_normalized)
                 );
             """)
 
@@ -195,7 +219,7 @@ def init_db(db_path: Optional[str] = None) -> None:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_outreach_sent_at ON outreach_log(sent_at);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_phone_prefix_lookup ON phone_prefixes(npa, nxx);")
 
-            # Migration: ensure social and v3 columns exist in existing leads table
+            # Migration: ensure social, v3, and test_30day columns exist in existing leads table
             try:
                 cursor.execute("PRAGMA table_info(leads);")
                 cols = {r["name"] for r in cursor.fetchall()}
@@ -221,6 +245,15 @@ def init_db(db_path: Optional[str] = None) -> None:
                     ("next_followup_at", "TEXT"),
                     ("maps_sponsored", "INTEGER DEFAULT 0"),
                     ("review_highlights_json", "TEXT"),
+                    ("industry_key", "TEXT"),
+                    ("country_code", "TEXT"),
+                    ("test_30day_batch_id", "TEXT"),
+                    ("is_top10_selected", "INTEGER DEFAULT 0"),
+                    ("visual_breakdown_json", "TEXT"),
+                    ("assigned_to", "TEXT"),
+                    ("claimed_at", "TEXT"),
+                    ("send_lock_at", "TEXT"),
+                    ("send_lock_by", "TEXT"),
                 )
                 for col, col_def in migration_columns:
                     if col not in cols:
@@ -228,7 +261,11 @@ def init_db(db_path: Optional[str] = None) -> None:
             except Exception:
                 pass
 
-            # Migration: ensure v3 columns exist on outreach_log
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_test_30day_batch ON leads(test_30day_batch_id);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_industry_country ON leads(industry_key, country_code);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_assigned_to ON leads(assigned_to);")
+
+            # Migration: ensure v3 & multi_user columns exist on outreach_log
             try:
                 cursor.execute("PRAGMA table_info(outreach_log);")
                 ol_cols = {r["name"] for r in cursor.fetchall()}
@@ -237,6 +274,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                     ("stage_snapshot", "TEXT"),
                     ("recipient_email", "TEXT"),
                     ("sender_account", "TEXT"),
+                    ("sent_by", "TEXT"),
                 ):
                     if col not in ol_cols:
                         cursor.execute(f"ALTER TABLE outreach_log ADD COLUMN {col} {col_def};")
@@ -711,43 +749,64 @@ def update_lead_audit(
         conn.close()
 
 
-def get_daily_queue(daily_queue_size: int = 35, db_path: Optional[str] = None) -> Dict[str, Any]:
+def _build_owner_filter_clause(
+    owner_filter: Optional[str],
+    current_operator: Optional[str],
+) -> Tuple[Optional[str], List[Any]]:
+    """Builds SQL predicate + params for 'all' | 'unclaimed' | 'mine' lead ownership filter."""
+    norm = str(owner_filter or "all").strip().lower()
+    if norm == "unclaimed":
+        return "(assigned_to IS NULL OR TRIM(assigned_to) = '')", []
+    if norm == "mine":
+        op = str(current_operator or "").strip()
+        if op:
+            return "LOWER(TRIM(COALESCE(assigned_to, ''))) = LOWER(TRIM(?))", [op]
+    return None, []
+
+
+def get_daily_queue(
+    daily_queue_size: int = 80,
+    db_path: Optional[str] = None,
+    owner_filter: Optional[str] = None,
+    current_operator: Optional[str] = None,
+) -> Dict[str, Any]:
     """
-    Returns today's review progress and remaining queue items.
-    Prevents endless refills by calculating done_today.
+    Returns today's contacted progress and remaining queue items.
+    Counts distinct leads contacted today in outreach_log so rejecting/disqualifying
+    leads never shrinks the daily outreach target.
     """
     conn = get_connection(db_path)
     try:
         cursor = conn.cursor()
 
-        # Count leads processed today by human review (outreach logged or manually triaged in cockpit)
         cursor.execute("""
-            SELECT (
-                (SELECT COUNT(DISTINCT lead_id) FROM outreach_log WHERE date(sent_at, 'localtime') = date('now', 'localtime'))
-                +
-                (SELECT COUNT(*) FROM leads WHERE date(updated_at, 'localtime') = date('now', 'localtime')
-                    AND (manual_notes LIKE '%[reviewed]%' OR status = 'deferred')
-                    AND id NOT IN (SELECT lead_id FROM outreach_log WHERE date(sent_at, 'localtime') = date('now', 'localtime')))
-            ) AS done_today;
+            SELECT COUNT(DISTINCT lead_id) AS done_today
+            FROM outreach_log
+            WHERE date(sent_at, 'localtime') = date('now', 'localtime');
         """)
         done_today = cursor.fetchone()["done_today"] or 0
         remaining_quota = max(0, daily_queue_size - done_today)
 
         leads = []
         if remaining_quota > 0:
-            cursor.execute("""
+            owner_sql, owner_params = _build_owner_filter_clause(owner_filter, current_operator)
+            owner_clause = f"AND {owner_sql}" if owner_sql else ""
+            cursor.execute(f"""
                 SELECT * FROM leads
                 WHERE (
-                    status = 'outreach_ready'
-                    AND (deferred_until IS NULL OR deferred_until <= datetime('now'))
-                ) OR (
-                    status = 'deferred'
-                    AND deferred_until IS NOT NULL
-                    AND deferred_until <= datetime('now')
+                    (
+                        status = 'outreach_ready'
+                        AND (deferred_until IS NULL OR deferred_until <= datetime('now'))
+                    ) OR (
+                        status = 'deferred'
+                        AND deferred_until IS NOT NULL
+                        AND deferred_until <= datetime('now')
+                    )
                 )
+                {owner_clause}
                 ORDER BY priority_score DESC
                 LIMIT ?
-            """, (remaining_quota,))
+            """, (*owner_params, remaining_quota))
             leads = [dict(row) for row in cursor.fetchall()]
 
         return {
@@ -1161,6 +1220,175 @@ def has_recent_email_to_recipient(
         conn.close()
 
 
+def claim_lead(
+    conn: sqlite3.Connection,
+    lead_id: int,
+    operator: str,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """
+    Atomically claims a lead for an operator using BEGIN IMMEDIATE.
+    Returns {"ok": False, "assigned_to": current_owner} if already claimed by another operator and force=False.
+    """
+    op = str(operator or "").strip()
+    if not op:
+        return {"ok": False, "error": "Operator name is required."}
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE;")
+        row = conn.execute(
+            "SELECT id, assigned_to, claimed_at FROM leads WHERE id = ?",
+            (lead_id,),
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            return {"ok": False, "not_found": True, "error": "Lead not found."}
+
+        current_owner = str(row["assigned_to"] or "").strip()
+        if current_owner and current_owner.lower() != op.lower() and not force:
+            conn.rollback()
+            return {
+                "ok": False,
+                "assigned_to": current_owner,
+                "claimed_at": row["claimed_at"],
+            }
+
+        conn.execute(
+            """
+            UPDATE leads
+            SET assigned_to = ?,
+                claimed_at = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (op, now_iso, lead_id),
+        )
+        conn.commit()
+        return {"ok": True, "assigned_to": op, "claimed_at": now_iso}
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+
+
+def unclaim_lead(
+    conn: sqlite3.Connection,
+    lead_id: int,
+    operator: str,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Releases a lead claim (assigned_to and claimed_at cleared) if owned by operator or force=True."""
+    op = str(operator or "").strip()
+    try:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE;")
+        row = conn.execute(
+            "SELECT id, assigned_to FROM leads WHERE id = ?",
+            (lead_id,),
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            return {"ok": False, "not_found": True, "error": "Lead not found."}
+
+        current_owner = str(row["assigned_to"] or "").strip()
+        if current_owner and op and current_owner.lower() != op.lower() and not force:
+            conn.rollback()
+            return {"ok": False, "assigned_to": current_owner}
+
+        conn.execute(
+            """
+            UPDATE leads
+            SET assigned_to = NULL,
+                claimed_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (lead_id,),
+        )
+        conn.commit()
+        return {"ok": True, "assigned_to": None}
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+
+
+def acquire_send_lock(
+    conn: sqlite3.Connection,
+    lead_id: int,
+    operator: str,
+    ttl_sec: int = 90,
+) -> Dict[str, Any]:
+    """
+    Atomically acquires an expiring per-lead send lock using BEGIN IMMEDIATE + conditional UPDATE.
+    Guarantees only one operator can initiate an SMTP send for the lead at a time.
+    """
+    op = str(operator or "local").strip() or "local"
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff_iso = (now_dt - timedelta(seconds=max(1, int(ttl_sec or 90)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE;")
+        exists_row = conn.execute("SELECT id FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        if not exists_row:
+            conn.rollback()
+            return {"ok": False, "not_found": True, "locked_by": None}
+
+        cursor = conn.execute(
+            """
+            UPDATE leads
+            SET send_lock_at = ?,
+                send_lock_by = ?
+            WHERE id = ?
+              AND (send_lock_at IS NULL OR send_lock_at < ?)
+            """,
+            (now_iso, op, lead_id, cutoff_iso),
+        )
+        if cursor.rowcount == 1:
+            conn.commit()
+            return {"ok": True, "locked_by": op, "send_lock_at": now_iso}
+
+        cur_row = conn.execute(
+            "SELECT send_lock_by, send_lock_at FROM leads WHERE id = ?",
+            (lead_id,),
+        ).fetchone()
+        conn.rollback()
+        return {
+            "ok": False,
+            "locked_by": cur_row["send_lock_by"] if cur_row else None,
+            "send_lock_at": cur_row["send_lock_at"] if cur_row else None,
+        }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+
+
+def release_send_lock(conn: sqlite3.Connection, lead_id: int) -> None:
+    """Clears send_lock_at and send_lock_by on a lead."""
+    try:
+        conn.execute(
+            "UPDATE leads SET send_lock_at = NULL, send_lock_by = NULL WHERE id = ?",
+            (lead_id,),
+        )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
 def log_outreach(
     lead_id: int,
     channel: str,
@@ -1175,6 +1403,7 @@ def log_outreach(
     recipient_email: Optional[str] = None,
     sender_account: Optional[str] = None,
     bypass_burst_dedup: bool = False,
+    sent_by: Optional[str] = None,
 ) -> int:
     """
     Logs an outreach interaction, marks lead as 'contacted', records strategy & stage_snapshot,
@@ -1195,6 +1424,7 @@ def log_outreach(
 
     norm_recipient = str(recipient_email).strip().lower() if recipient_email and str(recipient_email).strip() else None
     norm_sender = str(sender_account).strip().lower() if sender_account and str(sender_account).strip() else None
+    norm_sent_by = str(sent_by).strip() if sent_by and str(sent_by).strip() else None
 
     norm_outcome = (outcome or "sent").strip().lower()
     is_reply = norm_outcome in reply_outcomes
@@ -1255,14 +1485,15 @@ def log_outreach(
                         stage_snapshot = COALESCE(?, stage_snapshot),
                         recipient_email = COALESCE(?, recipient_email),
                         sender_account = COALESCE(?, sender_account),
+                        sent_by = COALESCE(?, sent_by),
                         sent_at = CURRENT_TIMESTAMP
                     WHERE id = ?
-                """, (outcome, message_sent, notes, resolved_next_fu, norm_strategy, new_stage, norm_recipient, norm_sender, log_id))
+                """, (outcome, message_sent, notes, resolved_next_fu, norm_strategy, new_stage, norm_recipient, norm_sender, norm_sent_by, log_id))
             else:
                 cursor.execute("""
-                    INSERT INTO outreach_log (lead_id, channel, message_sent, outcome, next_followup_at, notes, strategy, stage_snapshot, recipient_email, sender_account)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (lead_id, channel, message_sent, outcome, resolved_next_fu, notes, norm_strategy, new_stage, norm_recipient, norm_sender))
+                    INSERT INTO outreach_log (lead_id, channel, message_sent, outcome, next_followup_at, notes, strategy, stage_snapshot, recipient_email, sender_account, sent_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (lead_id, channel, message_sent, outcome, resolved_next_fu, notes, norm_strategy, new_stage, norm_recipient, norm_sender, norm_sent_by))
                 log_id = cursor.lastrowid
 
             cursor.execute("""
@@ -1543,7 +1774,7 @@ def get_lead_outreach_history(lead_id: int, db_path: Optional[str] = None) -> Li
         cursor = conn.cursor()
         cursor.execute("""
             SELECT id, lead_id, channel, message_sent, outcome, sent_at, next_followup_at, notes,
-                   strategy, stage_snapshot, recipient_email, sender_account
+                   strategy, stage_snapshot, recipient_email, sender_account, sent_by
             FROM outreach_log
             WHERE lead_id = ?
             ORDER BY sent_at DESC, id DESC
@@ -1560,6 +1791,8 @@ def get_leads_master(
     flaw_type: Optional[str] = None,
     min_rating: Optional[float] = None,
     deal_tier: Optional[str] = None,
+    owner_filter: Optional[str] = None,
+    current_operator: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
     db_path: Optional[str] = None
@@ -1628,6 +1861,11 @@ def get_leads_master(
         if deal_tier and deal_tier.strip().lower() in VALID_DEAL_TIERS:
             where_clauses.append("deal_tier = ?")
             params.append(deal_tier.strip().lower())
+
+        owner_sql, owner_params = _build_owner_filter_clause(owner_filter, current_operator)
+        if owner_sql:
+            where_clauses.append(owner_sql)
+            params.extend(owner_params)
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
@@ -2247,4 +2485,48 @@ def get_v3_analytics_summary(
         "due_followups": due_followups[:25],
         "due_followups_count": len(due_followups),
     }
+
+
+def normalize_city_key(city: str) -> str:
+    """Normalizes a city string for country-scoped 30-day deduplication checks."""
+    if not city:
+        return ""
+    cleaned = re.sub(r"[^\w\s]", " ", str(city).lower())
+    return " ".join(cleaned.split())
+
+
+def has_used_30day_city(conn: sqlite3.Connection, country_code: str, city: str) -> bool:
+    """Returns True if (country_code, normalized city) already exists in test_30day_cities."""
+    cc = str(country_code or "").strip().upper()
+    city_key = normalize_city_key(city)
+    if not cc or not city_key:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM test_30day_cities WHERE country_code = ? AND city_normalized = ? LIMIT 1",
+        (cc, city_key),
+    ).fetchone()
+    return bool(row)
+
+
+def record_30day_city(
+    conn: sqlite3.Connection,
+    country_code: str,
+    city: str,
+    batch_id: Optional[str] = None,
+) -> None:
+    """Records a city under a country code in test_30day_cities; relies on UNIQUE constraint."""
+    cc = str(country_code or "").strip().upper()
+    city_display = " ".join(str(city or "").split())
+    city_key = normalize_city_key(city_display)
+    if not cc or not city_key:
+        raise ValueError("country_code and city must be non-empty")
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO test_30day_cities (country_code, city_normalized, city_display, batch_id)
+            VALUES (?, ?, ?, ?)
+            """,
+            (cc, city_key, city_display, batch_id),
+        )
+
 

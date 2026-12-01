@@ -87,7 +87,7 @@
 
   <div class="ai-pitch-lock-inline" role="status" aria-live="polite" hidden>
     <span class="ai-circle-spinner" aria-hidden="true"></span>
-    <span>Generating AI pitch — lead switching is locked until complete. You can keep working on this lead.</span>
+    <span>Generating AI pitch — other AI generation requests are paused until complete. You can keep browsing leads.</span>
   </div>
 
   {% if ai_pitch_error %}
@@ -118,7 +118,7 @@
         </div>
       </div>
       <div class="ai-copy-source ai-block-text"><strong>Subject:</strong> {{ ap.initial_email.subject }}
-{{ ap.initial_email.body }}</div>
+{{ append_email_signature(ap.initial_email.body) }}</div>
     </div>
 
     <div class="ai-pitch-block">
@@ -129,7 +129,7 @@
           📋 Copy
         </button>
       </div>
-      <div class="ai-copy-source ai-block-text">{{ ap.initial_dm_sms }}</div>
+      <div class="ai-copy-source ai-dm-sms-source ai-block-text" id="ai-dm-sms-text-{{ pitch_prefix }}">{{ ap.initial_dm_sms }}</div>
     </div>
 
     <div class="ai-pitch-block">
@@ -149,7 +149,7 @@
           </button>
         </div>
       </div>
-      <div class="ai-copy-source ai-block-text">{{ ap.followup_1 }}</div>
+      <div class="ai-copy-source ai-block-text">{{ append_email_signature(ap.followup_1) }}</div>
     </div>
 
     <div class="ai-pitch-block">
@@ -169,13 +169,14 @@
           </button>
         </div>
       </div>
-      <div class="ai-copy-source ai-block-text">{{ ap.followup_2 }}</div>
+      <div class="ai-copy-source ai-block-text">{{ append_email_signature(ap.followup_2) }}</div>
     </div>
   </div>
   {% endif %}
 
   {% if lead.pitches %}
   <div class="v2-backup-panel" id="v2-backup-panel-{{ pitch_prefix }}" hidden>
+    <input type="hidden" id="use-backup-pitch-{{ pitch_prefix }}" name="use_backup_pitch" value="0">
     <input type="hidden" id="tracked-pitch-{{ pitch_prefix }}" name="pitch_type"
       value="{{ lead.pitches.recommended | default('naive_curiosity') }}">
     <script type="application/json" id="pitches-data-{{ pitch_prefix }}">

@@ -17,6 +17,8 @@ import ssl
 import threading
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from core import database
+
 DEFAULT_V3_EMAIL_SENDER: Dict[str, Any] = {
     "enabled": True,
     "dry_run": False,
@@ -445,6 +447,24 @@ def _prepare_attachments(
     return prepared
 
 
+DEFAULT_EMAIL_SIGNATURE = "Best\nKapil"
+_EXISTING_KAPIL_SIG_RE = re.compile(r"(?:^|\r?\n)best\s*,?\s*\r?\n+\s*kapil\s*\Z", re.IGNORECASE)
+
+
+def append_email_signature(body: str, signature: str = DEFAULT_EMAIL_SIGNATURE) -> str:
+    """Idempotently appends the standard 'Best\\nKapil' signature to email bodies."""
+    text = str(body or "").rstrip()
+    sig = str(signature or "").strip()
+    if not sig:
+        return text
+    if _EXISTING_KAPIL_SIG_RE.search(text):
+        cleaned = _EXISTING_KAPIL_SIG_RE.sub("", text).rstrip()
+        return f"{cleaned}\n\n{sig}" if cleaned else sig
+    if not text:
+        return sig
+    return f"{text}\n\n{sig}"
+
+
 def send_plain_text_email(
     account: Dict[str, Any],
     to_email: str,
@@ -455,11 +475,20 @@ def send_plain_text_email(
     attachments: Optional[List[Tuple[str, bytes, str]]] = None,
     max_attachments: int = 3,
     max_total_mb: float = 10.0,
+    operator: str = "local",
+    lead_id: Optional[int] = None,
+    db_path: Optional[str] = None,
+    send_lock_ttl_sec: int = 90,
+    cooldown_hours: Optional[int] = None,
+    allow_duplicate: bool = False,
 ) -> Dict[str, Any]:
     """
     Builds and transmits a plain-text EmailMessage (with optional MIME attachments) via SMTP_SSL
-    or STARTTLS, or simulates delivery when dry_run=True. Never exposes passwords.
+    or STARTTLS, or simulates delivery when dry_run=True.
+    When lead_id is supplied, acquires an atomic per-lead SQLite send lock before touching SMTP
+    and always releases the lock in finally. Never exposes passwords.
     """
+    op_name = str(operator or "local").strip() or "local"
     sender_email = str(account.get("user") or "").strip().lower()
     password = str(account.get("password") or "")
     from_name = str(account.get("from_name") or "").strip()
@@ -477,6 +506,7 @@ def send_plain_text_email(
         raise EmailSendError("Email subject cannot be empty.")
     if not clean_body:
         raise EmailSendError("Email body cannot be empty.")
+    signed_body = append_email_signature(clean_body)
     if any(ch in clean_subject for ch in _HEADER_INJECTION_CHARS):
         raise EmailSendError("Email subject contains invalid header newline characters.")
     if any(ch in str(to_email or "") for ch in (*_HEADER_INJECTION_CHARS, ",", ";", "<", ">")):
@@ -494,50 +524,112 @@ def send_plain_text_email(
     msg["Subject"] = clean_subject
     msg["Date"] = formatdate(localtime=False)
     msg["Message-ID"] = message_id
-    msg.set_content(clean_body, subtype="plain", charset="utf-8")
+    msg.set_content(signed_body, subtype="plain", charset="utf-8")
     for safe_name, payload, maintype, subtype in prepared_attachments:
         msg.add_attachment(payload, maintype=maintype, subtype=subtype, filename=safe_name)
 
-    if dry_run:
+    lock_conn = None
+    if lead_id is not None:
+        lock_conn = database.get_connection(db_path)
+        lock_res = database.acquire_send_lock(
+            lock_conn,
+            int(lead_id),
+            op_name,
+            ttl_sec=int(send_lock_ttl_sec or 90),
+        )
+        if not lock_res.get("ok"):
+            try:
+                lock_conn.close()
+            except Exception:
+                pass
+            if lock_res.get("not_found"):
+                return {"ok": False, "sent": False, "error": "Lead not found."}
+            blocker = lock_res.get("locked_by") or "another operator"
+            return {
+                "ok": False,
+                "sent": False,
+                "locked_by": blocker,
+                "error": f"Send already in progress by {blocker}. Please wait a moment and try again.",
+            }
+
+    try:
+        if (
+            lead_id is not None
+            and cooldown_hours is not None
+            and int(cooldown_hours or 0) > 0
+            and not allow_duplicate
+        ):
+            if database.has_recent_email_to_recipient(
+                lead_id=int(lead_id),
+                recipient_email=msg["To"],
+                cooldown_hours=int(cooldown_hours),
+                db_path=db_path,
+            ):
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "duplicate_cooldown": True,
+                    "error": (
+                        f"Already emailed {msg['To']} within the last {int(cooldown_hours)}h. "
+                        "Check 'Allow duplicate follow-up' and click Confirm & Send Email to override."
+                    ),
+                }
+
+        if dry_run:
+            return {
+                "ok": True,
+                "sent": True,
+                "dry_run": True,
+                "sender_email": sender_email,
+                "recipient_email": msg["To"],
+                "message_id": message_id,
+                "attachment_names": attachment_names,
+                "signed_body": signed_body,
+                "sent_by": op_name,
+            }
+
+        if not password:
+            raise EmailSendError(f"Missing SMTP password for {sender_email}.")
+
+        host = str(account.get("host") or "smtp.gmail.com").strip()
+        port = int(account.get("port") or 465)
+        use_ssl = bool(account.get("use_ssl", port == 465))
+        timeout = max(5, int(timeout_seconds))
+        ssl_ctx = ssl.create_default_context()
+
+        try:
+            if use_ssl:
+                with smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl_ctx) as server:
+                    server.login(sender_email, password)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(host, port, timeout=timeout) as server:
+                    server.ehlo()
+                    server.starttls(context=ssl_ctx)
+                    server.ehlo()
+                    server.login(sender_email, password)
+                    server.send_message(msg)
+        except Exception as exc:
+            safe_msg = _sanitize_secret(str(exc), password)
+            raise EmailSendError(f"SMTP send failed via {sender_email}: {safe_msg}") from exc
+
         return {
+            "ok": True,
             "sent": True,
-            "dry_run": True,
+            "dry_run": False,
             "sender_email": sender_email,
             "recipient_email": msg["To"],
             "message_id": message_id,
             "attachment_names": attachment_names,
+            "signed_body": signed_body,
+            "sent_by": op_name,
         }
-
-    if not password:
-        raise EmailSendError(f"Missing SMTP password for {sender_email}.")
-
-    host = str(account.get("host") or "smtp.gmail.com").strip()
-    port = int(account.get("port") or 465)
-    use_ssl = bool(account.get("use_ssl", port == 465))
-    timeout = max(5, int(timeout_seconds))
-    ssl_ctx = ssl.create_default_context()
-
-    try:
-        if use_ssl:
-            with smtplib.SMTP_SSL(host, port, timeout=timeout, context=ssl_ctx) as server:
-                server.login(sender_email, password)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=timeout) as server:
-                server.ehlo()
-                server.starttls(context=ssl_ctx)
-                server.ehlo()
-                server.login(sender_email, password)
-                server.send_message(msg)
-    except Exception as exc:
-        safe_msg = _sanitize_secret(str(exc), password)
-        raise EmailSendError(f"SMTP send failed via {sender_email}: {safe_msg}") from exc
-
-    return {
-        "sent": True,
-        "dry_run": False,
-        "sender_email": sender_email,
-        "recipient_email": msg["To"],
-        "message_id": message_id,
-        "attachment_names": attachment_names,
-    }
+    finally:
+        if lock_conn is not None:
+            try:
+                database.release_send_lock(lock_conn, int(lead_id))
+            finally:
+                try:
+                    lock_conn.close()
+                except Exception:
+                    pass

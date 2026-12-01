@@ -10,17 +10,18 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, Union, List
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 from fastapi import FastAPI, Request, Form, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core import auditor, database, classifier, real_world_db
+from core import auditor, database, classifier, real_world_db, test_30day_runner
 from core.email_sender import (
     DEFAULT_V3_EMAIL_SENDER,
     EmailSendError,
+    append_email_signature,
     collect_lead_emails,
     load_local_env,
     load_smtp_accounts,
@@ -78,8 +79,37 @@ def load_config(config_path: Optional[Union[str, Path]] = None) -> Dict[str, Any
 
 
 def get_db_path(cfg: Dict[str, Any]) -> str:
-    """Returns configured SQLite database path, defaulting to data/lead_pipeline.db."""
+    """Returns configured SQLite database path, honoring LEAD_PIPELINE_DB or TEST_30DAY_MODE."""
+    env_db = os.environ.get("LEAD_PIPELINE_DB", "").strip()
+    if env_db:
+        return env_db
+    if os.environ.get("TEST_30DAY_MODE") == "1":
+        return (cfg.get("test_30day") or {}).get("db_path", "data/test_30day.db")
     return cfg.get("app", {}).get("db_path", "data/lead_pipeline.db")
+
+
+def get_daily_queue_size(cfg: Dict[str, Any]) -> int:
+    """Returns configured daily queue quota (base default 80 across all modes)."""
+    if os.environ.get("TEST_30DAY_MODE") == "1":
+        t30_cfg = cfg.get("test_30day") or {}
+        if "daily_queue_size" in t30_cfg:
+            return int(t30_cfg["daily_queue_size"])
+    q_cfg = cfg.get("queue") or {}
+    if "daily_queue_size" in q_cfg:
+        return int(q_cfg["daily_queue_size"])
+    return 80
+
+
+def get_active_screenshots_dir(cfg: Dict[str, Any]) -> str:
+    """Returns active screenshots directory honoring LEAD_PIPELINE_SCREENSHOTS_DIR and TEST_30DAY_MODE."""
+    env_shots = os.environ.get("LEAD_PIPELINE_SCREENSHOTS_DIR", "").strip()
+    if env_shots:
+        return env_shots
+    if os.environ.get("TEST_30DAY_MODE") == "1":
+        t30_shots = (cfg.get("test_30day") or {}).get("screenshots_dir")
+        if t30_shots:
+            return str(t30_shots).strip()
+    return (cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir") or "data/screenshots").strip()
 
 
 def _reclassify_after_contact_edit(lead: Dict[str, Any], cfg: Dict[str, Any], db_path: str) -> Dict[str, Any]:
@@ -148,6 +178,18 @@ def _attach_drawer_defaults(lead_dict: Optional[Dict[str, Any]], history: list) 
         lead_dict.setdefault("contacted_channels", [])
     lead_dict["default_deal_channel"] = _resolve_default_deal_channel(lead_dict)
     return lead_dict
+
+
+DEFAULT_MULTI_USER: Dict[str, Any] = {
+    "host": "127.0.0.1",
+    "port": 8000,
+    "send_lock_ttl_sec": 90,
+}
+
+
+def _get_multi_user_cfg(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    raw = (cfg or {}).get("multi_user") if isinstance((cfg or {}).get("multi_user"), dict) else {}
+    return {**DEFAULT_MULTI_USER, **raw}
 
 
 @asynccontextmanager
@@ -271,6 +313,7 @@ def get_ai_pitch_controls(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any
 
 
 templates.env.globals["get_ai_pitch_controls"] = get_ai_pitch_controls
+templates.env.globals["append_email_signature"] = append_email_signature
 
 
 def is_sqlite_wal_active() -> bool:
@@ -303,8 +346,15 @@ def is_real_world_test_mode() -> bool:
     return os.environ.get("REAL_WORLD_TEST_MODE") == "1"
 
 
+def is_30day_test_mode() -> bool:
+    """Returns True when the dashboard is serving the isolated 30-Day Test database."""
+    return os.environ.get("TEST_30DAY_MODE") == "1"
+
+
 templates.env.globals["is_real_world_test_mode"] = is_real_world_test_mode
 templates.env.globals["get_real_world_loaded_name"] = lambda: os.environ.get("REAL_WORLD_LOADED_NAME", "")
+templates.env.globals["is_30day_test_mode"] = is_30day_test_mode
+templates.env.globals["get_30day_db_label"] = lambda: os.environ.get("LEAD_PIPELINE_DB", "data/test_30day.db")
 
 
 def _resolve_real_world_paths() -> Dict[str, Any]:
@@ -434,11 +484,20 @@ def post_real_world_merge(confirm: Optional[str] = Form(None)):
     )
 
 
+@app.get("/health")
 @app.get("/api/health")
 def get_health_status():
     """Lightweight health check reporting whether server and SQLite WAL mode are active."""
     wal_active = is_sqlite_wal_active()
     return {"ok": True, "wal_active": wal_active}
+
+
+@app.get("/api/30day/status")
+def get_30day_status():
+    """Read-only 30-day test progress: used US/IN cities (Day X/30) and per-industry Top-10 counts."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    return test_30day_runner.get_30day_status_summary(db_path=db_path, config=cfg)
 
 
 def _derive_channel_statuses_from_history(
@@ -673,8 +732,15 @@ def resolve_lead_screenshot_file(lead: Dict[str, Any], cfg: Dict[str, Any]) -> O
     if not segments or ".." in segments:
         return None
 
+    env_shots = os.environ.get("LEAD_PIPELINE_SCREENSHOTS_DIR", "").strip()
     configured_dir = (
-        cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
+        env_shots
+        or (
+            (cfg.get("test_30day") or {}).get("screenshots_dir")
+            if is_30day_test_mode()
+            else None
+        )
+        or cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
         or "data/screenshots"
     ).strip()
     active_dir = (
@@ -684,10 +750,11 @@ def resolve_lead_screenshot_file(lead: Dict[str, Any], cfg: Dict[str, Any]) -> O
     )
     allowed_active_real = os.path.realpath(active_dir)
     allowed_default_real = os.path.realpath(os.path.join(str(BASE_DIR), "data", "screenshots"))
+    allowed_30d_real = os.path.realpath(os.path.join(str(BASE_DIR), "data", "screenshots_30day"))
 
     # 1. Standard repo-relative path (e.g., data/screenshots/lead_42.jpg)
     repo_candidate_real = os.path.realpath(os.path.join(str(BASE_DIR), *segments))
-    for root_real in (allowed_default_real, allowed_active_real):
+    for root_real in (allowed_default_real, allowed_active_real, allowed_30d_real):
         try:
             if os.path.commonpath([root_real, repo_candidate_real]) == root_real:
                 if os.path.isfile(repo_candidate_real):
@@ -737,6 +804,9 @@ def unpack_audit(
         if not (s.startswith("http://") or s.startswith("https://")):
             lead_copy["website_url"] = f"https://{s}"
 
+    # Parse AI pitches before building WhatsApp launch URL
+    lead_copy["ai_pitches"] = parse_ai_pitches(lead_copy.get("ai_pitches_json"))
+
     # On-demand calculation only: compute pitches when viewing single card or drawer
     if include_pitches:
         pitches_data = generate_pitches(lead_copy)
@@ -746,8 +816,15 @@ def unpack_audit(
         rec_approach = pitches_data.get("approaches", {}).get(rec_key, {})
         lead_copy["recommended_pitch"] = rec_approach
 
-        # Assign WhatsApp launch URL whenever available from recommended pitch
-        lead_copy["whatsapp_launch_url"] = rec_approach.get("wa_url")
+        # Prefer AI-generated Initial DM / SMS for WhatsApp launch when already generated
+        ai_dm_sms = (
+            ((lead_copy.get("ai_pitches") or {}).get("pitches") or {}).get("initial_dm_sms") or ""
+        ).strip()
+        digits = (pitches_data.get("digits") or "").strip()
+        if ai_dm_sms and digits:
+            lead_copy["whatsapp_launch_url"] = f"https://wa.me/{digits}?text={quote(ai_dm_sms)}"
+        else:
+            lead_copy["whatsapp_launch_url"] = rec_approach.get("wa_url")
     else:
         lead_copy["pitches"] = None
         lead_copy["recommended_pitch"] = None
@@ -763,6 +840,8 @@ def unpack_audit(
             and audit_dict.get("whatsapp_url")
         ):
             wa_url = audit_dict.get("whatsapp_url")
+        elif audit_dict.get("whatsapp_source") != "removed":
+            wa_url = classifier.extract_indian_whatsapp_url(lead_copy)
 
     if wa_url:
         lead_copy["whatsapp_url"] = wa_url
@@ -810,7 +889,18 @@ def unpack_audit(
     lead_copy["is_followup_due"] = bool(
         next_fu and ds_raw not in {"closed_won", "closed_lost"} and next_fu[:10] <= today_str
     )
-    lead_copy["ai_pitches"] = parse_ai_pitches(lead_copy.get("ai_pitches_json"))
+    raw_vb = lead_copy.get("visual_breakdown_json")
+    vb_parsed = None
+    if isinstance(raw_vb, dict):
+        vb_parsed = raw_vb
+    elif isinstance(raw_vb, str) and raw_vb.strip():
+        try:
+            cand = json.loads(raw_vb)
+            if isinstance(cand, dict):
+                vb_parsed = cand
+        except Exception:
+            vb_parsed = None
+    lead_copy["visual_breakdown"] = vb_parsed
     lead_copy["lead_emails"] = collect_lead_emails(lead_copy, cfg.get("v3_email_sender"))
 
     reply_outcomes = database._get_reply_outcomes_set(cfg)
@@ -829,6 +919,100 @@ def unpack_audit(
     return lead_copy
 
 
+def _get_30day_industries(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
+    industries = ((cfg or {}).get("test_30day") or {}).get("industries") or []
+    out: List[Dict[str, str]] = []
+    for entry in industries:
+        if isinstance(entry, dict) and entry.get("industry_key"):
+            out.append({
+                "industry_key": str(entry["industry_key"]).strip(),
+                "label": str(entry.get("label") or entry["industry_key"]).strip(),
+                "country_code": str(entry.get("country_code") or "").strip().upper(),
+            })
+    return out
+
+
+def _get_filtered_30day_leads_master(
+    db_path: str,
+    status: Optional[str],
+    search: Optional[str],
+    channel: Optional[str],
+    flaw_type: Optional[str],
+    min_rating: Optional[float],
+    deal_tier: Optional[str],
+    top10_only: bool,
+    industry_key: str,
+    limit: int,
+    offset: int,
+) -> tuple:
+    conn = database.get_connection(db_path)
+    try:
+        where_clauses: List[str] = []
+        params: List[Any] = []
+
+        st_norm = (status or "all").strip().lower()
+        if st_norm != "all":
+            where_clauses.append("status = ?")
+            params.append(st_norm)
+        else:
+            where_clauses.append("COALESCE(status, '') NOT IN ('deprioritized_cutoff', 'backup')")
+
+        if top10_only:
+            where_clauses.append("COALESCE(is_top10_selected, 0) = 1")
+
+        if industry_key and industry_key != "all":
+            where_clauses.append("industry_key = ?")
+            params.append(industry_key)
+
+        if search and search.strip():
+            raw_s = search.strip()
+            term = f"%{raw_s}%"
+            id_check = ""
+            if raw_s.lstrip("#").isdigit():
+                id_check = "id = ? OR "
+                params.append(int(raw_s.lstrip("#")))
+            where_clauses.append(
+                f"({id_check}business_name LIKE ? OR city LIKE ? OR clean_domain LIKE ? OR website_url LIKE ? "
+                "OR clean_phone LIKE ? OR phone LIKE ? OR niche LIKE ? OR dm_name LIKE ? "
+                "OR dm_email LIKE ? OR generic_email LIKE ? OR status_reason LIKE ? OR audit_json LIKE ?)"
+            )
+            params.extend([term] * 12)
+
+        if channel and channel.lower() != "all":
+            ch = channel.lower()
+            if ch == "whatsapp":
+                where_clauses.append("(whatsapp_url IS NOT NULL AND whatsapp_url != '')")
+            elif ch == "phone":
+                where_clauses.append("(clean_phone IS NOT NULL AND clean_phone != '')")
+            elif ch == "email":
+                where_clauses.append("((dm_email IS NOT NULL AND dm_email != '') OR (generic_email IS NOT NULL AND generic_email != ''))")
+            elif ch == "form":
+                where_clauses.append("(form_url IS NOT NULL AND form_url != '')")
+
+        if flaw_type and flaw_type.lower() != "all":
+            ft = f"%{flaw_type.strip().lower()}%"
+            where_clauses.append("(audit_json LIKE ? OR status_reason LIKE ?)")
+            params.extend([ft, ft])
+
+        if min_rating and min_rating > 0:
+            where_clauses.append("rating >= ?")
+            params.append(min_rating)
+
+        if deal_tier and deal_tier.strip().lower() in VALID_DEAL_TIERS:
+            where_clauses.append("deal_tier = ?")
+            params.append(deal_tier.strip().lower())
+
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        total_count = conn.execute(f"SELECT COUNT(*) AS total FROM leads {where_sql}", params).fetchone()["total"]
+        rows = conn.execute(
+            f"SELECT * FROM leads {where_sql} ORDER BY priority_score DESC, updated_at DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+        return [dict(r) for r in rows], total_count
+    finally:
+        conn.close()
+
+
 @app.get("/", response_class=HTMLResponse)
 async def get_daily_queue_view(
     request: Request,
@@ -836,13 +1020,20 @@ async def get_daily_queue_view(
     view: Optional[str] = "split",
     search: Optional[str] = None,
     deal_tier: Optional[str] = "all",
+    top10: Optional[str] = None,
+    industry: Optional[str] = "all",
 ):
     """Renders the Daily Verification Cockpit with split-view and all-cards grid support."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
+    t30_industries = _get_30day_industries(cfg)
+    valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
 
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+    queue_data = database.get_daily_queue(
+        daily_queue_size=daily_size,
+        db_path=db_path,
+    )
     stats = database.get_pipeline_stats(db_path=db_path)
 
     raw_leads = queue_data.get("leads", [])
@@ -855,6 +1046,15 @@ async def get_daily_queue_view(
             l for l in queue_leads
             if (l.get("deal_tier") or "").strip().lower() == active_deal_tier
         ]
+
+    top10_only = str(top10 or "").strip().lower() in {"1", "true", "yes"}
+    if top10_only:
+        queue_leads = [l for l in queue_leads if int(l.get("is_top10_selected") or 0) == 1]
+
+    ind_norm = (industry or "all").strip()
+    active_industry = ind_norm if ind_norm in valid_industry_keys else "all"
+    if active_industry != "all":
+        queue_leads = [l for l in queue_leads if (l.get("industry_key") or "").strip() == active_industry]
 
     if search:
         s_lower = search.lower().strip()
@@ -895,6 +1095,9 @@ async def get_daily_queue_view(
             "view_mode": view or "split",
             "search": search or "",
             "current_deal_tier": active_deal_tier,
+            "top10_only": top10_only,
+            "current_industry": active_industry,
+            "test_30day_industries": t30_industries,
         }
     )
 
@@ -971,7 +1174,7 @@ async def post_lead_reaudit(
     contacted_raw = is_contacted_page if is_contacted_page is not None else request.query_params.get("is_contacted_page")
     contacted_page_flag = str(contacted_raw or "").strip().lower() in {"1", "true", "yes"}
 
-    screenshots_dir = cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
+    screenshots_dir = get_active_screenshots_dir(cfg)
     reaudit_error: Optional[str] = None
     status_saved = False
     status_message: Optional[str] = None
@@ -983,6 +1186,8 @@ async def post_lead_reaudit(
             cfg=cfg,
             db_path=db_path,
             screenshots_dir=screenshots_dir,
+            include_visual_breakdown=True,
+            bypass_visual_gate=True,
         )
         if isinstance(result, dict) and result.get("ok"):
             status_saved = True
@@ -1018,7 +1223,7 @@ async def post_lead_reaudit(
             },
         )
 
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
     stats = database.get_pipeline_stats(db_path=db_path)
     reaudit_ctx: Dict[str, Any] = {
@@ -1140,7 +1345,7 @@ def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[s
                 "key": "ai_email",
                 "label": f"AI Email ({'Vision' if ai_strat == 'ai_vision' else 'Text'})",
                 "subject": ai_subj,
-                "body": ai_body,
+                "body": append_email_signature(ai_body),
                 "strategy": ai_strat,
             }
         if p.get("followup_1"):
@@ -1148,7 +1353,7 @@ def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[s
                 "key": "ai_followup_1",
                 "label": "AI Follow-up 1",
                 "subject": f"Re: {ai_subj}",
-                "body": str(p["followup_1"]).strip(),
+                "body": append_email_signature(str(p["followup_1"]).strip()),
                 "strategy": ai_strat,
             }
         if p.get("followup_2"):
@@ -1156,7 +1361,7 @@ def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[s
                 "key": "ai_followup_2",
                 "label": "AI Follow-up 2",
                 "subject": f"Re: {ai_subj}",
-                "body": str(p["followup_2"]).strip(),
+                "body": append_email_signature(str(p["followup_2"]).strip()),
                 "strategy": ai_strat,
             }
 
@@ -1167,7 +1372,7 @@ def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[s
             "key": "v2_email",
             "label": "v2 Template",
             "subject": f"Quick note about {biz}",
-            "body": v2_text,
+            "body": append_email_signature(v2_text),
             "strategy": "v2_template",
         }
 
@@ -1175,7 +1380,7 @@ def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[s
         "key": "manual",
         "label": "Manual / Custom",
         "subject": f"Quick question for {biz}",
-        "body": "",
+        "body": "\n\nBest\nKapil",
         "strategy": "manual",
     }
     return presets
@@ -1737,6 +1942,10 @@ async def post_send_lead_email(
             preserve_to=clean_to,
         )
 
+    mu_cfg = _get_multi_user_cfg(cfg)
+    send_lock_ttl_sec = int(mu_cfg.get("send_lock_ttl_sec") or 90)
+    cooldown_hours = int(sender_cfg.get("duplicate_cooldown_hours", 24))
+
     try:
         send_res = send_plain_text_email(
             account=selected_account,
@@ -1748,15 +1957,35 @@ async def post_send_lead_email(
             attachments=assembled_attachments or None,
             max_attachments=max_attachments,
             max_total_mb=max_total_mb,
+            lead_id=lead_id,
+            db_path=db_path,
+            send_lock_ttl_sec=send_lock_ttl_sec,
+            cooldown_hours=cooldown_hours,
+            allow_duplicate=allow_dup_flag,
         )
     except EmailSendError as exc:
         return _render_send_response(lead, error_msg=str(exc), preserve_to=clean_to)
     except Exception:
         return _render_send_response(lead, error_msg="Unexpected error while sending email.", preserve_to=clean_to)
 
+    if not send_res.get("ok", True):
+        if send_res.get("duplicate_cooldown"):
+            return _render_send_response(
+                lead,
+                dup_warning=send_res.get("error"),
+                preserve_to=clean_to,
+                keep_dup_checked=False,
+            )
+        return _render_send_response(
+            lead,
+            error_msg=send_res.get("error") or "Unable to acquire send lock for this lead.",
+            preserve_to=clean_to,
+        )
+
     sender_used = send_res["sender_email"]
     att_names = send_res.get("attachment_names") or []
-    logged_message = f"Subject: {subj_raw}\n\n{body_raw}"
+    signed_body = send_res.get("signed_body") or append_email_signature(body_raw)
+    logged_message = f"Subject: {subj_raw}\n\n{signed_body}"
     if att_names:
         logged_message += f"\n\n[Attachments: {', '.join(att_names)}]"
 
@@ -1969,7 +2198,7 @@ async def get_lead_card_partial(request: Request, lead_id: int):
     """Returns single detailed lead inspection card for interactive selection."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
@@ -2069,6 +2298,7 @@ async def post_lead_action(
     message_text: Optional[str] = Form(None),
     in_grid: Optional[str] = Form(None),
     strategy: Optional[str] = Form(None),
+    use_backup_pitch: Optional[str] = Form(None),
 ):
     """
     Inline action handler for daily queue verification card and contacted lead drawer.
@@ -2077,7 +2307,7 @@ async def post_lead_action(
     """
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     if action == "contacted":
         outreach_ch = channel or "whatsapp"
@@ -2097,14 +2327,43 @@ async def post_lead_action(
             if o and o.strip()
         }
         is_reply = (outcome or "sent").strip().lower() in reply_outcomes
+        current_l = database.get_lead_by_id(lead_id, db_path=db_path)
+        ai_data = parse_ai_pitches(current_l.get("ai_pitches_json")) if current_l else None
+        raw_strat = strategy if isinstance(strategy, str) else request.query_params.get("strategy")
+        valid_strategies = set(cfg.get("v3_lifecycle", {}).get("strategies", ["ai_vision", "ai_text", "v2_template", "manual"]))
+        use_backup_flag = (
+            str(use_backup_pitch or "").strip().lower() in {"1", "true", "yes"}
+            or (raw_strat is not None and str(raw_strat).strip().lower() in {"v2_template", "manual"})
+        )
+
         prior_strategy = database.get_channel_last_strategy(lead_id, outreach_ch, db_path=db_path) if is_reply else None
+
+        ai_msg_body = ""
+        ai_approach_tag = ""
+        if not is_reply and not use_backup_flag and isinstance(ai_data, dict):
+            ai_pitches_obj = ai_data.get("pitches") if isinstance(ai_data.get("pitches"), dict) else {}
+            if outreach_ch in {"email", "form"}:
+                init_email = ai_pitches_obj.get("initial_email") if isinstance(ai_pitches_obj.get("initial_email"), dict) else {}
+                subj = str(init_email.get("subject") or "").strip()
+                body = str(init_email.get("body") or "").strip()
+                if outreach_ch == "email" and (subj or body):
+                    signed_email_body = append_email_signature(body)
+                    ai_msg_body = f"Subject: {subj}\n{signed_email_body}".strip()
+                else:
+                    ai_msg_body = f"Subject: {subj}\n{body}".strip() if (subj or body) else str(ai_pitches_obj.get("initial_dm_sms") or "").strip()
+            else:
+                ai_msg_body = str(ai_pitches_obj.get("initial_dm_sms") or "").strip()
+            ai_approach_raw = str(ai_pitches_obj.get("approach_used") or "").strip()
+            if ai_approach_raw:
+                ai_approach_tag = re.sub(r"[^a-z0-9]+", "_", ai_approach_raw.lower()).strip("_")
 
         if prior_strategy:
             strategy_key = prior_strategy
+        elif ai_msg_body and ai_approach_tag:
+            strategy_key = ai_approach_tag
         elif pitch_type and pitch_type.strip():
             strategy_key = pitch_type.strip()
         else:
-            current_l = database.get_lead_by_id(lead_id, db_path=db_path)
             if current_l:
                 unp = unpack_audit(current_l, include_pitches=True, include_history=False, db_path=db_path)
                 strategy_key = unp.get("pitches", {}).get("recommended", "naive_curiosity") if unp else "naive_curiosity"
@@ -2113,18 +2372,21 @@ async def post_lead_action(
 
         pitch_label = pitch_map.get(strategy_key, strategy_key.replace("_", " ").title())
 
-        # Record exact strategy key and user edited textarea text if provided
-        if message_text and message_text.strip():
+        if ai_msg_body:
+            ai_default_strat = "ai_vision" if ai_data.get("used_screenshot") else "ai_text"
+            tag = ai_approach_tag or ai_default_strat
+            final_logged_msg = f"[{tag}] {ai_msg_body}"
+        elif message_text and message_text.strip():
             final_logged_msg = f"[{strategy_key}] {message_text.strip()}"
         else:
             final_logged_msg = f"[{strategy_key}]"
 
-        raw_strat = strategy if isinstance(strategy, str) else request.query_params.get("strategy")
-        valid_strategies = set(cfg.get("v3_lifecycle", {}).get("strategies", ["ai_vision", "ai_text", "v2_template", "manual"]))
         if raw_strat is not None and str(raw_strat).strip() != "":
             resolved_strategy = str(raw_strat).strip().lower()
             if resolved_strategy not in valid_strategies:
                 raise HTTPException(status_code=400, detail=f"Invalid strategy: {raw_strat}")
+        elif ai_msg_body:
+            resolved_strategy = "ai_vision" if ai_data.get("used_screenshot") else "ai_text"
         elif (pitch_type and pitch_type.strip()) or (message_text and message_text.strip()):
             resolved_strategy = "v2_template"
         else:
@@ -2140,24 +2402,41 @@ async def post_lead_action(
             strategy=resolved_strategy,
             cfg=cfg,
         )
-    elif action == "disqualified":
-        review_note = f"[reviewed] {notes or reason or 'Manual Disqualification'}".strip()
-        database.update_lead_status(
-            lead_id=lead_id,
-            new_status="disqualified",
-            reason=reason or "Manual Disqualification",
-            notes=review_note,
-            db_path=db_path
-        )
-    elif action == "missing_info":
-        review_note = f"[reviewed] {notes or reason or 'Moved to Missing Info'}".strip()
-        database.update_lead_status(
-            lead_id=lead_id,
-            new_status="missing_info",
-            reason=reason or "Moved to Missing Info",
-            notes=review_note,
-            db_path=db_path
-        )
+    elif action in ("disqualified", "missing_info"):
+        pre_lead = database.get_lead_by_id(lead_id, db_path=db_path)
+        was_top10 = bool(pre_lead and int(pre_lead.get("is_top10_selected") or 0) == 1)
+        lead_industry_key = str((pre_lead or {}).get("industry_key") or "").strip()
+        if action == "disqualified":
+            review_note = f"[reviewed] {notes or reason or 'Manual Disqualification'}".strip()
+            database.update_lead_status(
+                lead_id=lead_id,
+                new_status="disqualified",
+                reason=reason or "Manual Disqualification",
+                notes=review_note,
+                db_path=db_path,
+            )
+        else:
+            review_note = f"[reviewed] {notes or reason or 'Moved to Missing Info'}".strip()
+            database.update_lead_status(
+                lead_id=lead_id,
+                new_status="missing_info",
+                reason=reason or "Moved to Missing Info",
+                notes=review_note,
+                db_path=db_path,
+            )
+        if was_top10:
+            conn_p = database.get_connection(db_path)
+            try:
+                with conn_p:
+                    conn_p.execute("UPDATE leads SET is_top10_selected = 0 WHERE id = ?", (lead_id,))
+            finally:
+                conn_p.close()
+            if lead_industry_key and lead_industry_key != "other":
+                test_30day_runner.promote_backup_lead(
+                    db_path=db_path,
+                    industry_key=lead_industry_key,
+                    config=cfg,
+                )
     elif action == "defer":
         deferred_until = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
         review_note = f"[reviewed] {notes or 'Deferred 24h by user'}".strip()
@@ -2330,7 +2609,7 @@ async def post_lead_update(
     """Updates editable lead information in the SQLite database and refreshes the card or drawer in-place."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     existing = database.get_lead_by_id(lead_id, db_path=db_path)
     if not existing:
@@ -2464,7 +2743,7 @@ async def toggle_whatsapp_channel(
     """
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
@@ -2556,7 +2835,7 @@ async def post_add_channel(
     """Adds a custom digital channel (Facebook, Instagram, LinkedIn, Contact Form, etc.) to a lead."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
@@ -2706,7 +2985,7 @@ async def get_contacted_leads_view(
     """Renders the dedicated Contacted Leads view tracking all outreach interactions."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     limit = 50
     offset = max(0, (page - 1) * limit)
@@ -2758,7 +3037,7 @@ async def get_v3_analytics_view(request: Request):
     """Renders the v3 Deal Pipeline, Strategy Attribution, and Due Follow-Ups analytics page."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
 
     analytics = database.get_v3_analytics_summary(db_path=db_path, cfg=cfg)
     stats = database.get_pipeline_stats(db_path=db_path)
@@ -2791,30 +3070,52 @@ async def get_master_leads_view(
     flaw_type: Optional[str] = None,
     min_rating: Optional[float] = None,
     deal_tier: Optional[str] = "all",
+    top10: Optional[str] = None,
+    industry: Optional[str] = "all",
     view: Optional[str] = "table",
     page: int = 1
 ):
     """Renders the Master Leads Archive table view with omni-search, status filters and cards grid mode."""
     cfg = load_config()
     db_path = get_db_path(cfg)
-    daily_size = cfg.get("queue", {}).get("daily_queue_size", 35)
+    daily_size = get_daily_queue_size(cfg)
+    t30_industries = _get_30day_industries(cfg)
+    valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
 
     limit = 50
     offset = max(0, (page - 1) * limit)
     tier_norm = (deal_tier or "all").strip().lower()
     active_deal_tier = tier_norm if tier_norm in VALID_DEAL_TIERS else "all"
+    top10_only = str(top10 or "").strip().lower() in {"1", "true", "yes"}
+    ind_norm = (industry or "all").strip()
+    active_industry = ind_norm if ind_norm in valid_industry_keys else "all"
 
-    leads, total_count = database.get_leads_master(
-        status=status,
-        search=search,
-        channel=channel,
-        flaw_type=flaw_type,
-        min_rating=min_rating,
-        deal_tier=active_deal_tier,
-        limit=limit,
-        offset=offset,
-        db_path=db_path
-    )
+    if top10_only or active_industry != "all":
+        leads, total_count = _get_filtered_30day_leads_master(
+            db_path=db_path,
+            status=status,
+            search=search,
+            channel=channel,
+            flaw_type=flaw_type,
+            min_rating=min_rating,
+            deal_tier=active_deal_tier,
+            top10_only=top10_only,
+            industry_key=active_industry,
+            limit=limit,
+            offset=offset,
+        )
+    else:
+        leads, total_count = database.get_leads_master(
+            status=status,
+            search=search,
+            channel=channel,
+            flaw_type=flaw_type,
+            min_rating=min_rating,
+            deal_tier=active_deal_tier,
+            limit=limit,
+            offset=offset,
+            db_path=db_path
+        )
     unpacked_leads = [unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path) for l in leads]
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
@@ -2831,6 +3132,9 @@ async def get_master_leads_view(
             "flaw_type": flaw_type or "",
             "min_rating": min_rating or "",
             "current_deal_tier": active_deal_tier,
+            "top10_only": top10_only,
+            "current_industry": active_industry,
+            "test_30day_industries": t30_industries,
             "view_mode": view or "table",
             "page": page,
             "stats": stats,
@@ -2850,9 +3154,14 @@ if __name__ == "__main__":
     import webbrowser
     import uvicorn
 
+    startup_cfg = load_config()
+    mu_cfg = _get_multi_user_cfg(startup_cfg)
+    default_host = os.environ.get("DASHBOARD_HOST") or str(mu_cfg.get("host") or "127.0.0.1").strip() or "127.0.0.1"
+    default_port = int(os.environ.get("DASHBOARD_PORT") or mu_cfg.get("port") or 8000)
+
     parser = argparse.ArgumentParser(description="Lead Extraction Verification Cockpit")
-    parser.add_argument("--host", default=os.environ.get("DASHBOARD_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("DASHBOARD_PORT", "8000")))
+    parser.add_argument("--host", default=default_host)
+    parser.add_argument("--port", type=int, default=default_port)
     parser.add_argument("--open-browser", action="store_true", help="Open browser once server is listening")
     parser.add_argument("--no-reload", action="store_true", help="Disable auto-reloader")
     cli_args = parser.parse_args()

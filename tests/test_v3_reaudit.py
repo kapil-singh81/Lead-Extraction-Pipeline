@@ -246,8 +246,8 @@ def test_dashboard_reaudit_endpoint_card_drawer_404_and_graceful_error(tmp_path,
 
     captured_calls = []
 
-    def fake_reaudit(lid, cfg=None, db_path=None, screenshots_dir=None):
-        captured_calls.append({"lid": lid, "db_path": db_path, "shots": screenshots_dir})
+    def fake_reaudit(lid, cfg=None, db_path=None, screenshots_dir=None, **kwargs):
+        captured_calls.append({"lid": lid, "db_path": db_path, "shots": screenshots_dir, **kwargs})
         Path(shots_dir).mkdir(parents=True, exist_ok=True)
         shot_file = Path(shots_dir) / f"lead_{lid}.jpg"
         shot_file.write_bytes(b"\xff\xd8\xff\xe0dummy")
@@ -288,6 +288,8 @@ def test_dashboard_reaudit_endpoint_card_drawer_404_and_graceful_error(tmp_path,
     assert "Reaudit UI Roofing" in card_resp.text
     assert captured_calls[0]["db_path"] == db_file
     assert captured_calls[0]["shots"] == shots_dir
+    assert captured_calls[0]["include_visual_breakdown"] is True
+    assert captured_calls[0]["bypass_visual_gate"] is True
 
     # 3. Drawer view refresh returns lead_drawer partial
     drawer_resp = client.post(f"/leads/{lead_id}/reaudit", data={"is_drawer": "true"})

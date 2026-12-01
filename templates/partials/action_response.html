@@ -22,12 +22,12 @@
               class="wal-status-dot {{ 'is-active' if wal_ok else 'is-stopped' }}"
               title="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"
               aria-label="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"></span>
-        <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(35) }} Reviewed Today</span>
+        <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(80) }} Contacted Today</span>
       </div>
       <div class="progress-sub">{{ remaining_quota | default(0) }} Remaining</div>
     </div>
     <div class="progress-bar-bg">
-      {% set q_size = daily_queue_size | default(35) %}
+      {% set q_size = daily_queue_size | default(80) %}
       {% set pct = [((done_today | default(0)) / q_size * 100) | round | int, 100] | min if q_size > 0 else 100 %}
       <div class="progress-bar-fill" style="width: {{ pct }}%;"></div>
     </div>

@@ -138,6 +138,14 @@ DEFAULT_V3_AI_PITCHES: Dict[str, Any] = {
             "truly",
             "genuinely",
             "oakridge",
+            "is a shame",
+            "tap to call",
+            "tap to dial",
+            "i built a",
+            "i made a",
+            "i created a",
+            "not a priority right now, and that is",
+            "not a priority right now, which is",
         ],
         "banned_subject_phrases": [
             "mobile experience",
@@ -165,6 +173,7 @@ DEFAULT_V3_AI_PITCHES: Dict[str, Any] = {
         "disallow_phone_and_browser_same_sentence": True,
         "require_question_in": ["initial_email", "initial_dm_sms", "followup_1"],
         "max_loom_mentions_across_sequence": 1,
+        "enforce_you_over_i_ratio": True,
     },
 }
 
@@ -825,9 +834,28 @@ def validate_ai_pitch_payload(
                     violations.append(f"{field_name} uses both '{term}' and 'browser' in the same sentence.")
                     break
 
+    lead_domain = ""
+    if lead:
+        raw_dom = str(lead.get("clean_domain") or "").strip().lower()
+        if not raw_dom and lead.get("website_url"):
+            parsed_u = urllib.parse.urlparse(str(lead.get("website_url")).strip())
+            raw_dom = (parsed_u.netloc or parsed_u.path or "").split("/")[0].lower()
+        if raw_dom.startswith("www."):
+            raw_dom = raw_dom[4:]
+        if "." in raw_dom:
+            lead_domain = raw_dom
+
+    for l_name, l_text in named_texts:
+        if re.search(r"(?:https?://|\bwww\.)", l_text, flags=re.IGNORECASE):
+            violations.append(
+                f"{l_name} contains a URL link (forbidden across all messages because links trigger spam filters)."
+            )
+        elif lead_domain and re.search(rf"(?<![\w@]){re.escape(lead_domain)}(?![\w-])", l_text, flags=re.IGNORECASE):
+            violations.append(
+                f"{l_name} includes the website domain '{lead_domain}' (forbidden across all messages to avoid spam filters; say 'your website' or the business name instead)."
+            )
+
     for t1_name, t1_text in (("initial_email.body", email_body), ("initial_dm_sms", dm_sms)):
-        if re.search(r"https?://", t1_text, flags=re.IGNORECASE):
-            violations.append(f"{t1_name} contains a URL link (forbidden on Touch 1).")
         if _STANDALONE_GREETING_RE.search(t1_text):
             violations.append(f"{t1_name} starts with a standalone greeting line instead of preview-first copy.")
         if disallow_review_opener:
@@ -912,7 +940,66 @@ def validate_ai_pitch_payload(
         if shared_flaws:
             violations.append(f"followup_1 repeats Touch-1 flaw phrase '{shared_flaws[0]}' instead of pivoting angle.")
 
+    if bool(rules.get("enforce_you_over_i_ratio", False)):
+        you_count = len(re.findall(r"\b(?:you|your|yours|you're)\b", email_body, flags=re.IGNORECASE))
+        i_count = len(re.findall(r"\b(?:i|we|my|our|i'm|we're)\b", email_body, flags=re.IGNORECASE))
+        if you_count <= i_count:
+            violations.append(
+                f"initial_email.body is self-focused (you/your count {you_count} <= I/we count {i_count}); keep copy prospect-focused."
+            )
+
     return violations
+
+
+def _lookup_industry_angle(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> str:
+    """Returns a 1-line industry angle from test_30day.industries when industry_key matches."""
+    industry_key = str((lead or {}).get("industry_key") or "").strip()
+    if not industry_key or industry_key == "other":
+        return ""
+    cfg = config
+    if cfg is None:
+        from core import database
+        cfg = database.get_default_config()
+    industries = ((cfg or {}).get("test_30day") or {}).get("industries") or []
+    for entry in industries:
+        if isinstance(entry, dict) and str(entry.get("industry_key") or "").strip() == industry_key:
+            angle = str(entry.get("niche_angle") or "").strip()
+            if angle:
+                return _scrub_raw_jargon(angle)
+    return ""
+
+
+def _extract_visual_breakdown_points(lead: Dict[str, Any]) -> List[str]:
+    """Parses up to 2 plain-English visual findings from lead.visual_breakdown_json."""
+    raw_vb = (lead or {}).get("visual_breakdown_json")
+    if not raw_vb:
+        return []
+    parsed: Any = raw_vb
+    if isinstance(raw_vb, str):
+        s = raw_vb.strip()
+        if not s:
+            return []
+        try:
+            parsed = json.loads(s)
+        except Exception:
+            return []
+    if not isinstance(parsed, dict):
+        return []
+
+    points: List[str] = []
+    seen = set()
+    for flaw in (parsed.get("concrete_visual_flaws") or []):
+        cleaned = _scrub_raw_jargon(str(flaw or ""))
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            points.append(cleaned)
+        if len(points) >= 2:
+            return points
+
+    clarity = _scrub_raw_jargon(str(parsed.get("above_the_fold_clarity") or ""))
+    if clarity and clarity.lower() not in seen and len(points) < 2:
+        points.append(clarity)
+    return points[:2]
 
 
 def build_gemini_pitch_prompt(
@@ -922,6 +1009,7 @@ def build_gemini_pitch_prompt(
     has_screenshot: bool = False,
     max_visual_observations: int = 1,
     review_highlights: Optional[Dict[str, Any]] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> str:
     """
     Builds a tight, grounded Gemini prompt with plain-English owner observations,
@@ -929,13 +1017,19 @@ def build_gemini_pitch_prompt(
     """
     biz_name = clean_contractor_name(lead.get("business_name"))
     raw_niche = str(lead.get("niche") or lead.get("category") or "local service business").strip()
-    city = clean_city_name(lead.get("city")) or str(lead.get("city") or "local area").strip()
+    city = _clean_city_name(lead.get("city")) or "local area"
     rating = lead.get("rating") or 0
     reviews = lead.get("review_count") or 0
     deal_tier = str(lead.get("deal_tier") or "tier_2_patch_only").strip()
     maturity = str(lead.get("maturity_segment") or "growth_stage").strip()
     visual_grade = str(lead.get("visual_grade") or "ungraded").strip()
     website = str(lead.get("clean_domain") or lead.get("website_url") or "none").strip()
+    has_website = bool(website and website.lower() != "none")
+    website_status_line = (
+        "Active website (DO NOT include the website link, URL, or domain name in any message)"
+        if has_website
+        else "No website linked on Google"
+    )
 
     owner_observations = _translate_evidence_for_owner(lead, audit_receipts)
     platforms_list = [str(p).strip() for p in (ad_platforms or []) if str(p).strip()]
@@ -995,6 +1089,15 @@ def build_gemini_pitch_prompt(
             "- If a cookie banner, chat widget, CAPTCHA, or blank screen blocks the page, ignore the screenshot and use only OBSERVED SITE ISSUES above.\n"
         )
 
+    industry_angle = _lookup_industry_angle(lead, config=config)
+    industry_angle_line = f"\n- INDUSTRY ANGLE: {industry_angle}" if industry_angle else ""
+
+    visual_points = _extract_visual_breakdown_points(lead)
+    visual_findings_block = ""
+    if visual_points:
+        visual_lines = "\n".join(f"- {pt}" for pt in visual_points)
+        visual_findings_block = f"\nVISUAL AUDIT FINDINGS:\n{visual_lines}\n"
+
     observations_block = (
         "\n".join(f"- {r}" for r in owner_observations)
         if owner_observations
@@ -1005,12 +1108,13 @@ def build_gemini_pitch_prompt(
     return f"""You are a peer-level web consultant writing cold outreach to a local business owner (never write prospect replies). Write like a normal person texting a fellow business owner—clear, calm, and direct.
 
 PLAIN ENGLISH & CORE RULES:
-- SIMPLE EVERYDAY ENGLISH: Write in short, clear sentences anyone can understand. NEVER use technical, engineering, or agency words (no viewport, DOM, TTFB, LCP, CLS, payload, render, responsive, CTA, UX/UI, HTML/CSS, latency, conversion rate, bounce rate, tap-to-call, cellular data, bottleneck, setup, or pixel/MB/ms numbers) and NEVER use fancy or stiff business English.
+- SIMPLE EVERYDAY ENGLISH: Write in short, clear sentences anyone can understand. NEVER use technical, engineering, or agency words (no viewport, DOM, TTFB, LCP, CLS, payload, render, responsive, CTA, UX/UI, HTML/CSS, latency, conversion rate, bounce rate, tap-to-call, tap to dial, cellular data, bottleneck, setup, or pixel/MB/ms numbers) and NEVER use fancy or stiff business English.
 - STRAIGHT ISSUE -> BUSINESS EFFECT: State what is wrong on the site and how it directly costs them customers in plain words (e.g., "the page is hard to read on mobile, so people hit back and call the next business").
 - NATURAL DEVICE WORDS: Use everyday words like "mobile", "phone", or "browser"—NEVER force specific device or browser brand names (no iPhone, Safari, iPad, Android, Chrome, or Firefox). Never use both "mobile"/"phone" and "browser" in the same sentence.
-- PREVIEW-FIRST SENTENCE 1: Sentence 1 of both initial_email.body and initial_dm_sms must open straight with one concrete site issue using real nouns ({website}, {city}, Google Maps, logo, menu, call button, mobile, or browser). Never start with a greeting ("Hi Name,\\n\\n") or review praise.
+- ZERO LINKS OR WEBSITE DOMAINS (SPAM FILTER WARNING): NEVER include any URL (https://, http://, www.), web link, or website domain name (like example.com or businessname.in) in ANY subject, initial email, initial DM/SMS, or follow-up. Email providers, WhatsApp, and SMS carriers automatically flag cold outreach messages containing a link or domain string as spam, hurting deliverability and risking getting our sender accounts blocked. Refer to their site strictly in plain words ("your website", "your site", "your Google listing", or "{biz_name}").
+- PREVIEW-FIRST SENTENCE 1: Sentence 1 of both initial_email.body and initial_dm_sms must open straight with one concrete site issue using plain real nouns ("your website", {biz_name}, {city}, Google Maps, logo, menu, call button, mobile, or browser)—never a link or domain name. Never start with a greeting ("Hi Name,\\n\\n") or review praise.
 - FACTS ONLY: Use ONLY facts from LEAD INTELLIGENCE below. Only mention paid ads if listed under Active Ad Trackers. NEVER invent names, stats, customer quotes, or claim a site is already built. NEVER quote fixed dollar prices. If mentioning {rating} in Sentence 2+, use the exact number (never call < 4.95 "5-star").
-- CLEAN VOICE: No em-dashes ("—"), no "just", no "However,", no snarky "Is X supposed to...", no "Would you be against", no "Reply yes", no links on Touch 1, and NO sign-offs ("Best,", "Thanks,", or invented names—end cleanly on the last sentence). Mention "Loom" at most once across all 3 emails.
+- CLEAN VOICE: No em-dashes ("—"), no "just", no "However,", no "is a shame", no snarky "Is X supposed to...", no "Would you be against", no "Reply yes", ZERO links or domain names across the entire sequence (even follow-ups—spam risk), and NO sign-offs ("Best,", "Thanks,", or invented names—end cleanly on the last sentence). Mention "Loom" at most once across all 3 emails.
 
 APPROACH (pick the single best fit for "approach_used"):
 1. "Naive Curiosity": Calm, simple observation about a real site problem on mobile.
@@ -1027,31 +1131,19 @@ APPROACH (pick the single best fit for "approach_used"):
 - internal_note: 2-4 plain lowercase words like a quick honest note (zero trickery).
 - direct_curiosity: 3-6 words pairing two real facts from below.
 
-STYLE EXAMPLE (fictional—do NOT copy its facts):
-{{
-  "approach_used": "Reputation Dissonance",
-  "initial_email": {{
-    "subject": "oakridgehvac.com menu blocks mobile",
-    "subject_options": [
-      {{"type": "visual_hook", "text": "oakridgehvac.com menu blocks mobile"}},
-      {{"type": "internal_note", "text": "oakridgehvac.com mobile check"}},
-      {{"type": "direct_curiosity", "text": "184 Google reviews vs mobile site?"}}
-    ],
-    "body": "Opened oakridgehvac.com on mobile and the top menu covers half the screen with no call button. You have 4.8 stars and 184 Google reviews in Austin, so losing local people who hit back and call the next listing is a shame. Want me to send a quick 60-second Loom showing how a cleaner site could look?"
-  }},
-  "initial_dm_sms": "Opened oakridgehvac.com on mobile and the menu blocks half the screen with no call button, so callers hit back. Already got someone fixing it, or want a quick screenshot?",
-  "followup_1": "Saw Oakridge HVAC is paying for Google Ads in Austin, which sends paid clicks to an old homepage where people have no easy way to contact you after hours. Worth me putting together a simple new homepage idea you can look at in 30 seconds?",
-  "followup_2": "Looks like updating the website is not on your plate right now, and that is totally fine. If you ever want to redo the Oakridge HVAC site later this year, reply here anytime."
-}}
+VARIETY & APPROACH SELECTION:
+- Pick the approach matching the lead's sharpest signal (do NOT default to "Reputation Dissonance"): active ads -> "Loss Aversion" or "Reciprocity"; generic inbox with no personal contact -> "Gatekeeper"; broken layout or missing call button -> rotate "Naive Curiosity", "Loss Aversion", "No-Oriented", "Accusation Audit", or "Reciprocity"; use "Reputation Dissonance" or "Local Contrast" only when a review gap is genuinely the sharpest angle.
+- Vary opening phrasing across leads (never clone "Opened your website on mobile..." on every email) and rotate plain CTAs (a homepage sketch, a short screen clip, a brief walkthrough, or a layout idea—never default every email to "60-second Loom" and never claim an outline or mockup is already built).
+- Focus on ONE primary site issue in initial_email.body, keep "mobile" OR "phone" consistent within a message, and keep sentences prospect-focused (more "you"/"your" than "I"/"we").
 
 LEAD INTELLIGENCE:
-- Business: {biz_name} | Niche: {raw_niche} | City: {city} | Website: {website}
+- Business: {biz_name} | Niche: {raw_niche} | City: {city} | Website Status: {website_status_line}
 - Google: {rating} stars across {reviews} reviews
 - Deal Tier: {deal_tier} -> {tier_directive}
 - Maturity: {maturity} -> {maturity_directive}
 - Active Ad Trackers: {ads_block}
-- Visual Grade: {visual_grade}
-
+- Visual Grade: {visual_grade}{industry_angle_line}
+{visual_findings_block}
 OBSERVED SITE ISSUES (PLAIN ENGLISH — KEEP IT SIMPLE):
 {observations_block}
 
@@ -1062,17 +1154,17 @@ REQUIRED OUTPUT (STRICT JSON ONLY, NO MARKDOWN FENCES):
 {{
   "approach_used": "<exact name from the 8 above>",
   "initial_email": {{
-    "subject": "<exact visual_hook text, <48 chars>",
+    "subject": "<exact visual_hook text, <48 chars, no URLs/domains>",
     "subject_options": [
-      {{"type": "visual_hook", "text": "<3-6 words, <48 chars>"}},
-      {{"type": "internal_note", "text": "<2-4 lowercase words, <48 chars>"}},
-      {{"type": "direct_curiosity", "text": "<3-6 words, <48 chars>"}}
+      {{"type": "visual_hook", "text": "<3-6 words, <48 chars, no URLs/domains>"}},
+      {{"type": "internal_note", "text": "<2-4 lowercase words, <48 chars, no URLs/domains>"}},
+      {{"type": "direct_curiosity", "text": "<3-6 words, <48 chars, no URLs/domains>"}}
     ],
-    "body": "<50-75 words, plain simple English, preview-first S1, no greeting/sign-off/links, ends with ?>"
+    "body": "<50-75 words, plain simple English, preview-first S1, zero links/domains (spam risk), no greeting/sign-off, ends with ?>"
   }},
-  "initial_dm_sms": "<25-40 words, plain simple English, preview-first, no greeting/links, don't start with business name, includes ?>",
-  "followup_1": "<30-55 words, NEW verified angle—not Touch 1's issue, never starts with 'Following up', includes ?>",
-  "followup_2": "<20-40 words, calm closeout, zero guilt/apologies/sign-off>"
+  "initial_dm_sms": "<25-40 words, plain simple English, preview-first, zero links/domains (spam risk), no greeting, don't start with business name, includes ?>",
+  "followup_1": "<30-55 words, NEW verified angle—not Touch 1's issue, zero links/domains, never starts with 'Following up', includes ?>",
+  "followup_2": "<20-40 words, calm closeout, zero links/domains/guilt/apologies/sign-off>"
 }}"""
 
 
@@ -1332,6 +1424,7 @@ def generate_ai_pitches_for_lead(
         ad_platforms=platforms,
         has_screenshot=bool(screenshot_bytes),
         max_visual_observations=max_visual_obs,
+        config=cfg,
     )
 
     key_fps = [hashlib.sha256(k.encode("utf-8")).hexdigest()[:12] for k in keys]
@@ -1470,6 +1563,39 @@ FLAW_LABEL_PATTERNS: List[Tuple[str, str]] = [
     (r"trust\s*anchors|no\s*license|no\s*insurance", "zero_trust_anchors"),
     (r"content\s*starved|thin\s*architecture", "thin_architecture"),
 ]
+
+
+_US_STATE_ABBRS = {
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
+    "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
+    "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
+    "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
+    "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
+}
+
+
+def _clean_city_name(city: Optional[str]) -> str:
+    """
+    Normalizes scraped city casing (e.g. 'delhi' -> 'Delhi', 'new delhi' -> 'New Delhi')
+    while preserving trailing US state abbreviations like 'Dallas, TX'.
+    """
+    if not city:
+        return ""
+    s = " ".join(str(city).split()).strip()
+    if not s or s.lower() in {"none", "null", "undefined", "n/a"}:
+        return ""
+    tokens = s.split(" ")
+    out_tokens: List[str] = []
+    for idx, tok in enumerate(tokens):
+        stripped = tok.rstrip(",.")
+        suffix = tok[len(stripped):]
+        if idx > 0 and idx == len(tokens) - 1 and stripped.upper() in _US_STATE_ABBRS:
+            out_tokens.append(f"{stripped.upper()}{suffix}")
+        else:
+            out_tokens.append(
+                re.sub(r"[A-Za-z]+", lambda m: m.group(0)[0].upper() + m.group(0)[1:].lower(), tok)
+            )
+    return " ".join(out_tokens)
 
 
 def clean_city_name(raw_city: Optional[str]) -> str:

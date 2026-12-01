@@ -4989,19 +4989,11 @@ html.dark .table-lead-row:hover td {
 }
 
 /* ==========================================================================
-   AI Pitch Lead-Switch Lock & Inline Status (No Blocking Popup)
+   AI Pitch Cross-Lead Generation Lock & Inline Status (Lead Switching Enabled)
    ========================================================================== */
-body.ai-pitch-locked .sidebar .nav-menu,
-body.ai-pitch-locked .sidebar .stats-list,
-body.ai-pitch-locked .queue-nav-panel,
-body.ai-pitch-locked .view-toggle-bar,
-body.ai-pitch-locked .status-tabs,
-body.ai-pitch-locked .queue-toolbar form,
-body.ai-pitch-locked .crm-table tbody {
-  opacity: 0.52;
-  pointer-events: none;
-  cursor: not-allowed;
-  transition: opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+.btn-wa-launcher.is-generating {
+  opacity: 0.78;
+  cursor: wait;
 }
 
 .ai-pitch-lock-inline {

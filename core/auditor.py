@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional, Set, Union
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -18,7 +20,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database, classifier
+from core import database, classifier, pitch_generator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -259,7 +261,8 @@ def extract_whatsapp_info(
     links: List[str],
     html_content: str,
     clean_phone: Optional[str] = None,
-    line_type: str = "Unknown"
+    line_type: str = "Unknown",
+    country_code: Optional[str] = None,
 ) -> Tuple[Optional[str], bool, str]:
     """
     Detects on-site WhatsApp widgets, floating buttons, and direct wa.me/ links.
@@ -308,7 +311,18 @@ def extract_whatsapp_info(
             if len(digits) >= 10:
                 return f"https://wa.me/{digits}", True, "website_widget"
 
-    # 3. Validated Mobile Line Fallback (NANPA mobile registry)
+    # 3. India direct WhatsApp rule: valid Indian phone/mobile always supports WhatsApp
+    is_indian = (country_code or "").strip().upper() == "IN" or (clean_phone or "").strip().startswith("+91")
+    if is_indian and clean_phone and str(line_type).strip().lower() != "toll-free":
+        digits = re.sub(r"\D", "", clean_phone)
+        if len(digits) == 10:
+            digits = f"91{digits}"
+        elif len(digits) == 11 and digits.startswith("0"):
+            digits = f"91{digits[1:]}"
+        if len(digits) >= 12 and digits.startswith("91") and not digits.startswith("911800"):
+            return f"https://wa.me/{digits}", True, "india_direct"
+
+    # 4. Validated Mobile Line Fallback (NANPA US mobile registry)
     # Allows 1-click launch from cockpit, but is_active remains False (unverified on-site)
     if clean_phone and str(line_type).strip().lower() == "mobile":
         digits = re.sub(r"\D", "", clean_phone)
@@ -432,6 +446,14 @@ def classify_phone_line(clean_phone: Optional[str], db_path: Optional[str] = Non
         return "None"
 
     digits = re.sub(r"\D", "", clean_phone)
+    if (digits.startswith("91") and len(digits) == 12) or (digits.startswith("911800") and len(digits) >= 12):
+        local_in = digits[2:]
+        if local_in.startswith("1800"):
+            return "Toll-Free"
+        if len(local_in) == 10 and local_in[0] in {"6", "7", "8", "9"}:
+            return "Mobile"
+        return "International / Other"
+
     if len(digits) == 11 and digits.startswith("1"):
         digits = digits[1:]
 
@@ -1884,7 +1906,8 @@ async def audit_single_site(
             # Classify line type and detect WhatsApp availability
             phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
             whatsapp_url, is_whatsapp_active, whatsapp_source = extract_whatsapp_info(
-                non_credit_links, html_content, lead.get("clean_phone"), phone_line_type
+                non_credit_links, html_content, lead.get("clean_phone"), phone_line_type,
+                country_code=lead.get("country_code"),
             )
 
             # Discover key subpages for targeted multi-page auditing
@@ -1940,7 +1963,8 @@ async def audit_single_site(
                         # Check for WhatsApp widgets/links on subpages
                         if not is_whatsapp_active:
                             sub_wa_url, sub_wa_active, sub_wa_source = extract_whatsapp_info(
-                                sub_links, sub_html, lead.get("clean_phone"), phone_line_type
+                                sub_links, sub_html, lead.get("clean_phone"), phone_line_type,
+                                country_code=lead.get("country_code"),
                             )
                             if sub_wa_active:
                                 whatsapp_url, is_whatsapp_active, whatsapp_source = sub_wa_url, sub_wa_active, sub_wa_source
@@ -2461,6 +2485,8 @@ async def _reaudit_lead_async(
     cfg: Optional[Union[Dict[str, Any], str]] = None,
     db_path: Optional[str] = None,
     screenshots_dir: Optional[str] = None,
+    include_visual_breakdown: bool = False,
+    bypass_visual_gate: bool = True,
 ) -> Dict[str, Any]:
     """Async core for single-lead Path A/Path B re-audit preserving post-outreach CRM state."""
     resolved_cfg, resolved_db = _resolve_auditor_config(cfg, db_path=db_path)
@@ -2519,6 +2545,31 @@ async def _reaudit_lead_async(
     refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
     if audit_ok is False:
         return {"ok": False, "lead": refreshed, "error": "Re-audit aborted due to an unexpected site audit error; existing lead data preserved."}
+
+    if include_visual_breakdown and classifier.sanitize_url(refreshed.get("website_url")):
+        try:
+            shots_base = resolved_shots or "data/screenshots"
+            desktop_out = os.path.join(shots_base, f"lead_{lead_id}_desktop.jpg")
+            desktop_path = await asyncio.to_thread(
+                capture_desktop_screenshot,
+                refreshed.get("website_url") or "",
+                desktop_out,
+                resolved_cfg,
+                True,
+            )
+            vb_res = await asyncio.to_thread(
+                run_visual_breakdown,
+                refreshed,
+                resolved_cfg,
+                desktop_path,
+                bypass_visual_gate,
+            )
+            if vb_res:
+                apply_visual_breakdown_to_lead(refreshed, vb_res, resolved_cfg, resolved_db)
+                refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
+        except Exception as vb_exc:
+            logging.warning("Re-audit visual breakdown skipped for lead #%s: %s", lead_id, vb_exc)
+
     return {"ok": True, "lead": refreshed, "error": None}
 
 
@@ -2527,14 +2578,18 @@ def reaudit_single_lead(
     cfg: Optional[Union[Dict[str, Any], str]] = None,
     db_path: Optional[str] = None,
     screenshots_dir: Optional[str] = None,
+    include_visual_breakdown: bool = False,
+    bypass_visual_gate: bool = True,
 ) -> Dict[str, Any]:
-    """Synchronously runs a full Path A/Path B v3 re-audit for one lead ID."""
+    """Synchronously runs a full Path A/Path B v3 re-audit (and optional Vision pass) for one lead ID."""
     return asyncio.run(
         _reaudit_lead_async(
             lead_id,
             cfg=cfg,
             db_path=db_path,
             screenshots_dir=screenshots_dir,
+            include_visual_breakdown=include_visual_breakdown,
+            bypass_visual_gate=bypass_visual_gate,
         )
     )
 
@@ -2771,6 +2826,533 @@ async def run_all_category_reaudit(
         "disqualified_skipped": counts["disqualified_skipped"],
         "contacted_protected": counts["contacted_protected"],
     }
+
+
+DEFAULT_V3_VISUAL_BREAKDOWN: Dict[str, Any] = {
+    "enabled": True,
+    "require_valid_non_bot_email": True,
+    "capture_desktop_for_gated": True,
+    "capture_full_page": True,
+    "full_page_max_height_px": 3200,
+    "desktop_viewport": {"width": 1280, "height": 800},
+    "models": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"],
+    "request_delay_sec": 4.0,
+    "timeout_sec": 25,
+}
+
+
+def _resolve_existing_screenshot_file(raw_path: Any) -> Optional[Path]:
+    """Resolves an existing screenshot file path locally or relative to PROJECT_ROOT."""
+    if not raw_path:
+        return None
+    s = str(raw_path).strip()
+    if not s:
+        return None
+    p = Path(s)
+    if p.is_file():
+        return p
+    if not p.is_absolute():
+        rel_p = Path(PROJECT_ROOT) / s
+        if rel_p.is_file():
+            return rel_p
+    return None
+
+
+def _guess_image_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".png":
+        return "image/png"
+    if ext == ".webp":
+        return "image/webp"
+    return "image/jpeg"
+
+
+def is_eligible_for_visual_breakdown(lead: Dict[str, Any], config: Dict[str, Any]) -> bool:
+    """Checks whether a lead passes gating for Gemini Vision breakdown."""
+    if not isinstance(lead, dict):
+        return False
+    vb_cfg = (config or {}).get("v3_visual_breakdown") or DEFAULT_V3_VISUAL_BREAKDOWN
+    if not vb_cfg.get("enabled", True):
+        return False
+
+    has_auditable_url = bool(classifier.sanitize_url(lead.get("website_url")))
+    if not has_auditable_url:
+        return False
+
+    has_mobile_shot = _resolve_existing_screenshot_file(lead.get("screenshot_path")) is not None
+    if not (has_mobile_shot or has_auditable_url):
+        return False
+
+    if vb_cfg.get("require_valid_non_bot_email", True):
+        candidates = (lead.get("dm_email"), lead.get("generic_email"), lead.get("email"))
+        has_valid_email = any(classifier.is_valid_non_bot_email(c, config) for c in candidates if c)
+        is_in_phone_ready = (
+            classifier._is_indian_lead(lead, config)
+            and classifier.has_actionable_indian_phone(lead, config)
+        )
+        if not has_valid_email and not is_in_phone_ready:
+            return False
+
+    return True
+
+
+async def _capture_desktop_screenshot_async(
+    clean_url: str,
+    abs_out: str,
+    width: int,
+    height: int,
+    launch_args: List[str],
+    timeout_ms: int,
+    quality: int,
+    capture_full_page: bool = True,
+    max_height_px: int = 3200,
+) -> Optional[str]:
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True, args=launch_args)
+        try:
+            context = await browser.new_context(
+                viewport={"width": width, "height": height},
+                is_mobile=False,
+                locale="en-US",
+            )
+            page = await context.new_page()
+            await page.goto(clean_url, wait_until="domcontentloaded", timeout=timeout_ms)
+            await page.wait_for_timeout(1500)
+            os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+            if capture_full_page:
+                try:
+                    scroll_h = await page.evaluate("() => Math.max(document.body.scrollHeight || 0, document.documentElement.scrollHeight || 0)")
+                    clip_h = max(height, min(int(scroll_h or height), int(max_height_px or 3200)))
+                except Exception:
+                    clip_h = height
+                await page.screenshot(
+                    path=abs_out,
+                    type="jpeg",
+                    quality=quality,
+                    full_page=True,
+                    clip={"x": 0, "y": 0, "width": width, "height": clip_h},
+                    timeout=8000,
+                )
+            else:
+                await page.screenshot(
+                    path=abs_out,
+                    type="jpeg",
+                    quality=quality,
+                    full_page=False,
+                    timeout=5000,
+                )
+            return abs_out
+        finally:
+            await browser.close()
+
+
+def capture_desktop_screenshot(
+    url: str,
+    out_path: str,
+    config: Dict[str, Any],
+    force_capture: bool = False,
+) -> Optional[str]:
+    """Captures a desktop (full-page capped or viewport) JPEG screenshot for gated or re-audited leads."""
+    clean_url = classifier.sanitize_url(url)
+    if not clean_url or not out_path or not str(out_path).strip():
+        return None
+
+    vb_cfg = (config or {}).get("v3_visual_breakdown") or DEFAULT_V3_VISUAL_BREAKDOWN
+    if not force_capture and (not vb_cfg.get("enabled", True) or not vb_cfg.get("capture_desktop_for_gated", True)):
+        return None
+
+    vp = vb_cfg.get("desktop_viewport") or {"width": 1280, "height": 800}
+    width = int(vp.get("width", 1280))
+    height = int(vp.get("height", 800))
+    capture_full = bool(vb_cfg.get("capture_full_page", True))
+    max_height_px = int(vb_cfg.get("full_page_max_height_px", 3200))
+    timeout_ms = int(vb_cfg.get("timeout_sec", 25)) * 1000
+    auditor_cfg = (config or {}).get("auditor") or {}
+    launch_args = auditor_cfg.get(
+        "headless_args",
+        ["--disable-blink-features=AutomationControlled", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    )
+    quality = int(((config or {}).get("v3_evidence") or {}).get("screenshots", {}).get("quality", 70))
+
+    raw_out = str(out_path).strip()
+    abs_out = os.path.abspath(raw_out) if os.path.isabs(raw_out) else os.path.abspath(os.path.join(PROJECT_ROOT, raw_out))
+
+    async def _runner() -> Optional[str]:
+        return await _capture_desktop_screenshot_async(
+            clean_url=clean_url,
+            abs_out=abs_out,
+            width=width,
+            height=height,
+            launch_args=launch_args,
+            timeout_ms=timeout_ms,
+            quality=quality,
+            capture_full_page=capture_full,
+            max_height_px=max_height_px,
+        )
+
+    try:
+        try:
+            asyncio.get_running_loop()
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                saved = pool.submit(lambda: asyncio.run(_runner())).result()
+        except RuntimeError:
+            saved = asyncio.run(_runner())
+        if saved and os.path.isfile(saved):
+            return raw_out if not os.path.isabs(raw_out) else saved
+        return None
+    except Exception as exc:
+        logging.warning("Desktop screenshot failed for %s: %s", clean_url, exc)
+        return None
+
+
+def _clean_plain_english_line(val: Any, max_chars: int = 180) -> str:
+    """Scrubs technical jargon and clamps a visual breakdown text item."""
+    if val is None:
+        return ""
+    scrubbed = pitch_generator._scrub_raw_jargon(str(val))
+    scrubbed = re.sub(r"\b(?:cta|ux|ui|html|css|viewport|render(?:ing)?)\b", "", scrubbed, flags=re.IGNORECASE)
+    cleaned = " ".join(scrubbed.split()).strip(" .;")
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[: max_chars - 3].rstrip() + "..."
+    return cleaned
+
+
+def _validate_visual_breakdown_payload(parsed: Any) -> Dict[str, Any]:
+    """Validates and clamps Gemini Vision JSON into the strict visual breakdown schema."""
+    if not isinstance(parsed, dict):
+        raise ValueError("Visual breakdown JSON must be an object")
+
+    raw_score = parsed.get("luxury_fit_score")
+    if isinstance(raw_score, bool) or raw_score is None:
+        raise ValueError("Missing luxury_fit_score")
+    score = max(1, min(10, int(round(float(raw_score)))))
+
+    clarity = _clean_plain_english_line(parsed.get("above_the_fold_clarity"), max_chars=240)
+    if not clarity:
+        raise ValueError("Missing above_the_fold_clarity")
+
+    def _clean_items(raw_list: Any, limit: int, item_chars: int) -> List[str]:
+        if not isinstance(raw_list, list):
+            return []
+        out: List[str] = []
+        seen: Set[str] = set()
+        for item in raw_list:
+            txt = _clean_plain_english_line(item, max_chars=item_chars)
+            low = txt.lower()
+            if txt and low not in seen:
+                seen.add(low)
+                out.append(txt)
+            if len(out) >= limit:
+                break
+        return out
+
+    flaws = _clean_items(parsed.get("concrete_visual_flaws"), limit=2, item_chars=180)
+    trust_signals = _clean_items(parsed.get("missing_trust_signals"), limit=5, item_chars=120)
+
+    return {
+        "luxury_fit_score": score,
+        "above_the_fold_clarity": clarity,
+        "concrete_visual_flaws": flaws,
+        "missing_trust_signals": trust_signals,
+    }
+
+
+def _build_visual_breakdown_prompt(lead: Dict[str, Any], config: Dict[str, Any], has_desktop: bool) -> str:
+    industry_key = str(lead.get("industry_key") or "other").strip()
+    industry_label = industry_key
+    niche_angle = ""
+    for entry in ((config or {}).get("test_30day") or {}).get("industries") or []:
+        if isinstance(entry, dict) and entry.get("industry_key") == industry_key:
+            industry_label = str(entry.get("label") or industry_key)
+            niche_angle = str(entry.get("niche_angle") or "")
+            break
+
+    view_note = "mobile first-screen and whole-page desktop screenshots" if has_desktop else "mobile screenshot"
+    angle_line = f"Industry redesign lens: {niche_angle}\n" if niche_angle else ""
+    business_name = str(lead.get("business_name") or "this business").strip()
+    city = str(lead.get("city") or "").strip()
+    return (
+        f"You are reviewing the attached {view_note} for '{business_name}' ({industry_label}"
+        f"{', ' + city if city else ''}).\n"
+        f"{angle_line}"
+        f"Score the WHOLE PAGE (not just the top banner — examine layout polish, typography, service/portfolio sections, booking flow, and trust proof across the full page) against modern standards for {industry_label}.\n"
+        f"Use plain, concrete English only — never mention HTML, CSS, DOM, TTFB, LCP, CLS, UX, UI, CTA, pixels, or code.\n"
+        f"Return STRICT JSON ONLY matching this exact schema (no markdown fences):\n"
+        f'{{"luxury_fit_score": 1, "above_the_fold_clarity": "<short plain-English assessment of top screen and whole-page flow>", '
+        f'"concrete_visual_flaws": ["<plain-English flaw 1>", "<plain-English flaw 2>"], '
+        f'"missing_trust_signals": ["<item>"]}}\n'
+        f"Rules: luxury_fit_score must be an integer 1-10 (1-4 = clearly dated/cluttered, 5-6 = average/dated sections, 7-10 = modern/high-trust); concrete_visual_flaws must have at most 2 concise items."
+    )
+
+
+def _call_gemini_visual_breakdown(
+    prompt_text: str,
+    image_parts: List[Tuple[str, bytes]],
+    model: str,
+    api_key: str,
+    timeout_sec: int = 25,
+) -> Dict[str, Any]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    parts: List[Dict[str, Any]] = [{"text": prompt_text}]
+    for mime_type, img_bytes in image_parts:
+        parts.append({
+            "inline_data": {
+                "mime_type": mime_type,
+                "data": base64.b64encode(img_bytes).decode("ascii"),
+            }
+        })
+
+    payload = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout_sec)) as resp:
+            raw_body = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as http_err:
+        raise pitch_generator._parse_gemini_http_error(http_err, model, api_key) from http_err
+    except Exception as exc:
+        safe_msg = pitch_generator._sanitize_secret_text(str(exc), [api_key])
+        raise pitch_generator.GeminiAPIError(f"Gemini request error on {model}: {safe_msg}", status_code=None) from exc
+
+    try:
+        envelope = json.loads(raw_body)
+        candidates = envelope.get("candidates") or []
+        content_parts = candidates[0]["content"]["parts"]
+        raw_text = "".join(str(p.get("text") or "") for p in content_parts if isinstance(p, dict))
+        cleaned_json = pitch_generator._strip_markdown_fences(raw_text)
+        parsed = json.loads(cleaned_json)
+        return _validate_visual_breakdown_payload(parsed)
+    except Exception as exc:
+        raise pitch_generator.GeminiAPIError(f"Invalid Gemini visual JSON response on {model}: {exc}", status_code=None) from exc
+
+
+def run_visual_breakdown(
+    lead: Dict[str, Any],
+    config: Dict[str, Any],
+    desktop_screenshot_path: Optional[str] = None,
+    bypass_gate: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    Runs Gemini Vision breakdown on mobile (+ optional desktop) screenshots.
+    When bypass_gate=True (e.g. manual Re-Audit), bypasses eligibility rules such as email gating.
+    Returns validated dict on success, or logs a warning and returns None on any error.
+    """
+    if not bypass_gate and not is_eligible_for_visual_breakdown(lead, config):
+        return None
+
+    image_parts: List[Tuple[str, bytes]] = []
+    mobile_file = _resolve_existing_screenshot_file(lead.get("screenshot_path"))
+    if mobile_file is not None:
+        try:
+            image_parts.append((_guess_image_mime(mobile_file), mobile_file.read_bytes()))
+        except Exception as exc:
+            logging.warning("Visual breakdown failed reading mobile screenshot %s: %s", mobile_file, exc)
+
+    desktop_file = _resolve_existing_screenshot_file(desktop_screenshot_path)
+    has_desktop = False
+    if desktop_file is not None:
+        try:
+            image_parts.append((_guess_image_mime(desktop_file), desktop_file.read_bytes()))
+            has_desktop = True
+        except Exception as exc:
+            logging.debug("Desktop screenshot ignored for %s: %s", desktop_file, exc)
+
+    if (not bypass_gate and mobile_file is None) or not image_parts:
+        logging.warning("Visual breakdown skipped for %s: missing screenshot", lead.get("business_name") or lead.get("id"))
+        return None
+
+    keys = pitch_generator.load_gemini_api_keys(config)
+    if not keys:
+        logging.warning("Visual breakdown skipped: no Gemini API keys configured.")
+        return None
+
+    vb_cfg = (config or {}).get("v3_visual_breakdown") or DEFAULT_V3_VISUAL_BREAKDOWN
+    models = [str(m).strip() for m in (vb_cfg.get("models") or DEFAULT_V3_VISUAL_BREAKDOWN["models"]) if str(m).strip()]
+    if not models:
+        models = list(DEFAULT_V3_VISUAL_BREAKDOWN["models"])
+    timeout_sec = int(vb_cfg.get("timeout_sec", 25))
+    request_delay_sec = float(vb_cfg.get("request_delay_sec", 4.0) or 0.0)
+    cooldown_seconds = int(((config or {}).get("v3_ai_pitches") or {}).get("cooldown_seconds", 60))
+
+    prompt_text = _build_visual_breakdown_prompt(lead, config, has_desktop=has_desktop)
+    key_fps = [hashlib.sha256(k.encode("utf-8")).hexdigest()[:12] for k in keys]
+
+    attempts = 0
+    last_error: Optional[str] = None
+    for model in models:
+        skip_model = False
+        for key_idx, api_key in enumerate(keys):
+            if skip_model:
+                break
+            key_fp = key_fps[key_idx]
+            now = time.monotonic()
+            with pitch_generator._ROTATOR_LOCK:
+                if pitch_generator._KEY_COOLDOWNS.get(key_fp, 0.0) > now:
+                    continue
+                if pitch_generator._PAIR_COOLDOWNS.get((key_fp, model), 0.0) > now:
+                    continue
+
+            if attempts > 0 and request_delay_sec > 0:
+                time.sleep(request_delay_sec)
+            attempts += 1
+
+            try:
+                result = _call_gemini_visual_breakdown(
+                    prompt_text=prompt_text,
+                    image_parts=image_parts,
+                    model=model,
+                    api_key=api_key,
+                    timeout_sec=timeout_sec,
+                )
+                with pitch_generator._ROTATOR_LOCK:
+                    pitch_generator._KEY_COOLDOWNS.pop(key_fp, None)
+                    pitch_generator._KEY_STATUS[key_fp] = {"status": "ready", "note": ""}
+                return result
+            except pitch_generator.GeminiAPIError as err:
+                last_error = pitch_generator._sanitize_secret_text(str(err), keys)
+                code = err.status_code
+                now_after = time.monotonic()
+                if err.is_key_error or code in (401, 403):
+                    with pitch_generator._ROTATOR_LOCK:
+                        pitch_generator._KEY_COOLDOWNS[key_fp] = now_after + 1800.0
+                        pitch_generator._KEY_STATUS[key_fp] = {"status": "invalid", "note": f"Auth error ({code})"}
+                elif code == 429:
+                    with pitch_generator._ROTATOR_LOCK:
+                        pitch_generator._PAIR_COOLDOWNS[(key_fp, model)] = now_after + cooldown_seconds
+                elif code in (500, 502, 503, 504):
+                    with pitch_generator._ROTATOR_LOCK:
+                        pitch_generator._PAIR_COOLDOWNS[(key_fp, model)] = now_after + min(cooldown_seconds, 30)
+                elif code in (400, 404):
+                    skip_model = True
+            except Exception as exc:
+                last_error = pitch_generator._sanitize_secret_text(str(exc), keys)
+
+    logging.warning("Visual breakdown returned None for %s: %s", lead.get("business_name") or lead.get("id"), last_error or "all key/model attempts exhausted")
+    return None
+
+
+def apply_visual_breakdown_to_lead(
+    lead: Dict[str, Any],
+    vb_result: Dict[str, Any],
+    config: Dict[str, Any],
+    db_path: str,
+) -> Dict[str, Any]:
+    """
+    Persists Gemini Vision breakdown on the lead and, when the site looks dated/unfit
+    (luxury_fit_score <= 5), boosts redesign_score/priority_score, marks visual_grade='dated'
+    (unless preserved on a contacted lead), and injects plain-English visual findings into
+    audit_receipts_json and audit_json.
+    """
+    vb_json = json.dumps(vb_result, ensure_ascii=False)
+    lead["visual_breakdown_json"] = vb_json
+
+    score = int(vb_result.get("luxury_fit_score") or 5)
+    redesign_score = int(lead.get("redesign_score") or 0)
+    budget_score = int(lead.get("budget_score") or 0)
+    priority_score = float(lead.get("priority_score") or 0.0)
+    visual_grade = lead.get("visual_grade")
+    deal_tier = lead.get("deal_tier")
+    preserve_crm = _should_preserve_status(lead)
+
+    receipts_obj: Dict[str, Any] = {}
+    if lead.get("audit_receipts_json"):
+        try:
+            parsed_r = json.loads(lead["audit_receipts_json"]) if isinstance(lead["audit_receipts_json"], str) else lead["audit_receipts_json"]
+            if isinstance(parsed_r, dict):
+                receipts_obj = dict(parsed_r)
+        except Exception:
+            receipts_obj = {}
+    receipts_list = list(receipts_obj.get("receipts") or []) if isinstance(receipts_obj.get("receipts"), list) else []
+
+    audit_obj: Dict[str, Any] = {}
+    if lead.get("audit_json"):
+        try:
+            parsed_a = json.loads(lead["audit_json"]) if isinstance(lead["audit_json"], str) else lead["audit_json"]
+            if isinstance(parsed_a, dict):
+                audit_obj = dict(parsed_a)
+        except Exception:
+            audit_obj = {}
+    flaw_codes = list(audit_obj.get("flaw_codes") or []) if isinstance(audit_obj.get("flaw_codes"), list) else []
+    flaw_labels = list(audit_obj.get("flaw_labels") or []) if isinstance(audit_obj.get("flaw_labels"), list) else []
+
+    if score <= 5:
+        already_boosted = "dated_visual_design" in flaw_codes
+        if not already_boosted:
+            boost = 20 if score <= 3 else 15
+            redesign_score = min(100, redesign_score + boost)
+            priority_score = round(priority_score + (4.0 if score <= 3 else 2.5), 2)
+        if not (preserve_crm and visual_grade):
+            visual_grade = "dated"
+        scoring_cfg = (config or {}).get("v3_scoring") or classifier.DEFAULT_V3_SCORING
+        deal_tier = classifier.determine_deal_tier(lead, budget_score, redesign_score, scoring_cfg)
+
+        flaws = [str(f).strip() for f in (vb_result.get("concrete_visual_flaws") or []) if str(f).strip()]
+        flaw_detail = flaws[0] if flaws else str(vb_result.get("above_the_fold_clarity") or "Page looks dated for this industry")
+        vision_receipt = f"Vision: Dated page design ({score}/10) — {flaw_detail}"
+        receipts_list = [r for r in receipts_list if not str(r).startswith("Vision: Dated page design")]
+        receipts_list.insert(0, vision_receipt)
+        if "dated_visual_design" not in flaw_codes:
+            flaw_codes.append("dated_visual_design")
+        if "Dated Page Design (Vision)" not in flaw_labels:
+            flaw_labels.append("Dated Page Design (Vision)")
+    elif score >= 8 and not visual_grade:
+        visual_grade = "modern"
+
+    receipts_obj["receipts"] = receipts_list
+    audit_obj["flaw_codes"] = flaw_codes
+    audit_obj["flaw_labels"] = flaw_labels
+
+    lead["redesign_score"] = redesign_score
+    lead["priority_score"] = priority_score
+    lead["visual_grade"] = visual_grade
+    lead["deal_tier"] = deal_tier
+    lead["audit_receipts_json"] = json.dumps(receipts_obj, ensure_ascii=False)
+    lead["audit_json"] = json.dumps(audit_obj, ensure_ascii=False)
+
+    conn = database.get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                UPDATE leads
+                SET visual_breakdown_json = ?,
+                    redesign_score = ?,
+                    priority_score = ?,
+                    visual_grade = ?,
+                    deal_tier = ?,
+                    audit_receipts_json = ?,
+                    audit_json = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    lead["visual_breakdown_json"],
+                    redesign_score,
+                    priority_score,
+                    visual_grade,
+                    deal_tier,
+                    lead["audit_receipts_json"],
+                    lead["audit_json"],
+                    lead["id"],
+                ),
+            )
+    finally:
+        conn.close()
+
+    return lead
 
 
 if __name__ == "__main__":

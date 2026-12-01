@@ -72,6 +72,8 @@ if /i "%CLI_CMD%"=="real-test" goto prep_shifted_args
 if /i "%CLI_CMD%"=="live-test" goto prep_shifted_args
 if /i "%CLI_CMD%"=="test-query" goto prep_shifted_args
 if /i "%CLI_CMD%"=="reaudit" goto prep_shifted_args
+if /i "%CLI_CMD%"=="30day" goto prep_shifted_args
+if /i "%CLI_CMD%"=="test-30day" goto prep_shifted_args
 
 "%VENV_PY%" main.py %*
 set "EXIT_CODE=!errorlevel!"
@@ -99,6 +101,14 @@ if /i "%CLI_CMD%"=="real-test" goto run_real_test_cli
 if /i "%CLI_CMD%"=="live-test" goto run_real_test_cli
 if /i "%CLI_CMD%"=="test-query" goto run_real_test_cli
 if /i "%CLI_CMD%"=="reaudit" goto run_reaudit_cli
+if /i "%CLI_CMD%"=="30day" goto run_30day_test_cli
+if /i "%CLI_CMD%"=="test-30day" goto run_30day_test_cli
+
+:run_30day_test_cli
+"%VENV_PY%" scripts\run_30day_test.py %REST_ARGS%
+set "EXIT_CODE=!errorlevel!"
+popd
+exit /b !EXIT_CODE!
 
 :run_real_test_cli
 "%VENV_PY%" scripts\real_world_test.py %REST_ARGS%
@@ -141,10 +151,11 @@ echo   [6] Setup / Modify Basic Settings ^(config.json ^& .env^)
 echo   [7] Test System, DB, API Keys, Gmail ^& Playwright Health
 echo   [8] Run Automated Test Suite ^(pytest^)
 echo   [9] Re-Audit / Upgrade Existing Leads to Latest Auditor
-echo  [10] Exit
+echo  [10] Run 30-Day Test ^(Daily US + IN 8-Industry Batch^)
+echo  [11] Exit
 echo.
 set "RUN_CHOICE="
-set /p "RUN_CHOICE=Enter your choice (1-10): "
+set /p "RUN_CHOICE=Enter your choice (1-11): "
 if defined RUN_CHOICE set "RUN_CHOICE=!RUN_CHOICE: =!"
 
 if "%RUN_CHOICE%"=="1" goto menu_setup
@@ -156,7 +167,8 @@ if "%RUN_CHOICE%"=="6" goto menu_config_wizard
 if "%RUN_CHOICE%"=="7" goto menu_health
 if "%RUN_CHOICE%"=="8" goto menu_tests
 if "%RUN_CHOICE%"=="9" goto menu_reaudit
-if "%RUN_CHOICE%"=="10" goto exit_clean
+if "%RUN_CHOICE%"=="10" goto menu_30day_test
+if "%RUN_CHOICE%"=="11" goto exit_clean
 goto menu
 
 :exit_clean
@@ -259,6 +271,16 @@ if defined REAUDIT_LIMIT (
 echo.
 echo [*] Running: python -m core.auditor !REAUDIT_ARGS!
 "%VENV_PY%" -m core.auditor !REAUDIT_ARGS!
+echo.
+pause
+goto menu
+
+:menu_30day_test
+call :ensure_venv_for_menu
+if errorlevel 1 goto menu
+call "venv\Scripts\activate.bat"
+cls
+"%VENV_PY%" scripts\run_30day_test.py
 echo.
 pause
 goto menu

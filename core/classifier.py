@@ -272,18 +272,64 @@ def sanitize_phone(val: Any, min_digits: int = 10) -> Optional[str]:
     return None
 
 
+def _is_indian_lead(lead: Optional[Dict[str, Any]], config: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns True when lead belongs to India (country_code='IN', 'in_*' industry, or +91 phone)."""
+    if not isinstance(lead, dict):
+        return False
+    cc = (sanitize_text(lead.get("country_code")) or "").upper()
+    if cc == "IN":
+        return True
+    ikey = (sanitize_text(lead.get("industry_key")) or "").lower()
+    if ikey.startswith("in_"):
+        return True
+    clean_phone = sanitize_text(lead.get("clean_phone")) or ""
+    if clean_phone.startswith("+91"):
+        return True
+    return False
+
+
+def extract_indian_whatsapp_url(lead: Optional[Dict[str, Any]], config: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Derives https://wa.me/91... for Indian leads with an actionable non-toll-free phone/mobile."""
+    if not isinstance(lead, dict) or not _is_indian_lead(lead, config):
+        return None
+    line_type = (sanitize_text(lead.get("line_type")) or "").lower()
+    if line_type == "toll-free":
+        return None
+    min_digits = int(((config or {}).get("queue") or {}).get("base_scores", {}).get("min_phone_digits", 10))
+    raw_phone = sanitize_phone(lead.get("clean_phone"), min_digits) or sanitize_phone(lead.get("phone"), min_digits)
+    if not raw_phone:
+        return None
+    digits = re.sub(r"\D", "", raw_phone)
+    if digits.startswith("1800") or digits.startswith("911800"):
+        return None
+    if len(digits) == 10:
+        digits = f"91{digits}"
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = f"91{digits[1:]}"
+    if len(digits) >= 12 and digits.startswith("91"):
+        return f"https://wa.me/{digits}"
+    return None
+
+
+def has_actionable_indian_phone(lead: Optional[Dict[str, Any]], config: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns True when an Indian lead has an actionable mobile/phone number for direct call & WhatsApp."""
+    return bool(extract_indian_whatsapp_url(lead, config))
+
+
 def _has_verified_whatsapp(lead: Dict[str, Any], audit_data: Dict[str, Any]) -> bool:
     """
-    Returns True ONLY if WhatsApp is verified on-site (widget or link) or verified via CRM/manual lead entry.
-    Strictly returns False if the WhatsApp source is NANPA mobile_registry fallback.
+    Returns True if WhatsApp is verified on-site/CRM, OR if the lead is Indian with an actionable phone/mobile.
+    Strictly returns False for US NANPA mobile_registry fallback or manually removed WhatsApp.
     """
     wa_src = (audit_data.get("whatsapp_source") or lead.get("whatsapp_source") or "").strip().lower()
-    if wa_src == "mobile_registry":
+    if wa_src in {"mobile_registry", "removed"}:
         return False
     if bool(audit_data.get("is_whatsapp_active")):
         return True
     lead_wa = sanitize_url(lead.get("whatsapp_url"))
     if lead_wa and audit_data.get("is_whatsapp_active") is not False:
+        return True
+    if _is_indian_lead(lead) and has_actionable_indian_phone(lead):
         return True
     return False
 
@@ -436,6 +482,14 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
     is_toll_free = (line_type == "Toll-Free")
     exclude_toll_free = base_scores.get("exclude_toll_free_from_outreach", True)
     phone_actionable = bool(clean_phone and not (is_toll_free and exclude_toll_free))
+    if not wa_url and phone_actionable and (audit_data or {}).get("whatsapp_source") != "removed":
+        indian_wa = extract_indian_whatsapp_url(merged_lead, config)
+        if indian_wa:
+            wa_url = indian_wa
+            if isinstance(audit_data, dict):
+                audit_data.setdefault("whatsapp_url", indian_wa)
+                audit_data.setdefault("is_whatsapp_active", True)
+                audit_data.setdefault("whatsapp_source", "india_direct")
 
     validated_contacts = {
         "dm_email": dm_email,
@@ -489,3 +543,92 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
 
     # Gate 7: Flawed Website with Missing Contact Info
     return "missing_info", "Opportunity Detected (Missing Actionable Contact)", 0.0
+
+
+DEFAULT_NON_BOT_EMAIL_PREFIXES: Tuple[str, ...] = (
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "do-not-reply",
+    "mailer-daemon",
+    "postmaster",
+    "bounce",
+    "notifications",
+    "automated",
+)
+
+
+def _normalize_match_text(val: Any) -> str:
+    """Lowercases text and collapses non-alphanumeric separators to single spaces."""
+    s = sanitize_text(val)
+    if not s:
+        return ""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s.lower()).split())
+
+
+def classify_target_industry(
+    raw_niche: str,
+    business_name: str,
+    country_code: str,
+    config: Dict[str, Any],
+) -> str:
+    """Classifies a lead into one of the configured test_30day industry keys or 'other'."""
+    industries = ((config or {}).get("test_30day") or {}).get("industries") or []
+    if not isinstance(industries, list) or not industries:
+        return "other"
+
+    cc = (sanitize_text(country_code) or "").upper()
+    niche_norm = _normalize_match_text(raw_niche)
+    name_norm = _normalize_match_text(business_name)
+    if not niche_norm and not name_norm:
+        return "other"
+
+    best_key = "other"
+    best_score = 0.0
+
+    for entry in industries:
+        if not isinstance(entry, dict):
+            continue
+        industry_key = sanitize_text(entry.get("industry_key"))
+        if not industry_key:
+            continue
+        entry_cc = (sanitize_text(entry.get("country_code")) or "").upper()
+        if cc and entry_cc and entry_cc != cc:
+            continue
+
+        keywords = entry.get("classifier_keywords") or []
+        score = 0.0
+        for kw in keywords:
+            kw_norm = _normalize_match_text(kw)
+            if not kw_norm:
+                continue
+            pattern = rf"(?<![a-z0-9]){re.escape(kw_norm)}(?![a-z0-9])"
+            specificity = 0.1 * len(kw_norm)
+            if niche_norm and re.search(pattern, niche_norm):
+                score += 2.0 + specificity
+            if name_norm and re.search(pattern, name_norm):
+                score += 1.0 + specificity
+
+        if score > best_score:
+            best_score = score
+            best_key = industry_key
+
+    return best_key if best_score > 0.0 else "other"
+
+
+def is_valid_non_bot_email(email: str, config: Dict[str, Any]) -> bool:
+    """Returns True if email is syntactically valid and its local part is not a bot/noreply prefix."""
+    clean = sanitize_email(email)
+    if not clean:
+        return False
+
+    local_part = clean.split("@", 1)[0]
+    cfg_prefixes = ((config or {}).get("test_30day") or {}).get("non_bot_email_blocklist_prefixes")
+    prefixes = cfg_prefixes if isinstance(cfg_prefixes, (list, tuple)) else DEFAULT_NON_BOT_EMAIL_PREFIXES
+
+    for prefix in prefixes:
+        p = str(prefix or "").strip().lower()
+        if p and local_part.startswith(p):
+            return False
+
+    return True

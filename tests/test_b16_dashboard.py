@@ -190,7 +190,7 @@ def test_p3_m04_daily_queue_size_zero_division_guard(tmp_path, monkeypatch):
     # 1. Base template progress widget render with daily_queue_size == 0
     resp_home = client.get("/")
     assert resp_home.status_code == 200
-    assert "Reviewed Today" in resp_home.text
+    assert "Contacted Today" in resp_home.text
 
     # 2. Action response progress widget render with daily_queue_size == 0
     resp_action = client.post(
@@ -198,4 +198,4 @@ def test_p3_m04_daily_queue_size_zero_division_guard(tmp_path, monkeypatch):
         data={"action": "contacted", "channel": "phone"}
     )
     assert resp_action.status_code == 200
-    assert "Reviewed Today" in resp_action.text
+    assert "Contacted Today" in resp_action.text

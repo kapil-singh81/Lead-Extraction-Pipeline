@@ -192,11 +192,16 @@
       <div class="action-buttons-row">
         {% set logged_channels = (lead.contacted_channels | default([]) | map(attribute='channel') | list) %}
         {% if lead.whatsapp_launch_url or (lead.pitches and lead.pitches.digits) %}
+        {% set has_ai_dm = (lead.ai_pitches and lead.ai_pitches.pitches and lead.ai_pitches.pitches.initial_dm_sms) %}
         <a href="{{ lead.whatsapp_launch_url or ('https://wa.me/' ~ lead.pitches.digits) }}" target="_blank"
           rel="noopener noreferrer" id="btn-wa-launcher-{{ lead.id }}" class="btn-action btn-wa-launcher"
-          onclick="syncActiveTextareaToWa(this, '{{ lead.id }}')"
-          title="Direct link hopping to open WhatsApp with recommended message">
-          💬 Open WhatsApp ↗
+          data-lead-id="{{ lead.id }}"
+          data-is-drawer="false"
+          data-wa-digits="{{ lead.pitches.digits | default('') }}"
+          data-has-ai-dm="{{ '1' if has_ai_dm else '0' }}"
+          onclick="return handleOpenWhatsAppClick(event, this, '{{ lead.id }}')"
+          title="Open WhatsApp with AI Initial DM / SMS (generates AI message first if needed)">
+          <span class="wa-btn-label">💬 Open WhatsApp ↗</span>
         </a>
         {% endif %}
 
@@ -211,7 +216,7 @@
 
         <button class="btn-action btn-channel btn-wb-sent {% if 'whatsapp' in logged_channels %}is-logged{% endif %}"
           hx-post="/api/leads/{{ lead.id }}/action"
-          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
+          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}, #use-backup-pitch-{{ lead.id }}"
           hx-vals='{"action": "contacted", "channel": "whatsapp", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
           hx-target="#lead-card-{{ lead.id }}"
           hx-swap="outerHTML"
@@ -221,7 +226,7 @@
 
         <button class="btn-action btn-channel btn-channel-fb {% if 'facebook' in logged_channels %}is-logged{% endif %}"
           hx-post="/api/leads/{{ lead.id }}/action"
-          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
+          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}, #use-backup-pitch-{{ lead.id }}"
           hx-vals='{"action": "contacted", "channel": "facebook", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
           hx-target="#lead-card-{{ lead.id }}"
           hx-swap="outerHTML"
@@ -231,7 +236,7 @@
 
         <button class="btn-action btn-channel {% if 'phone' in logged_channels %}is-logged{% endif %}"
           hx-post="/api/leads/{{ lead.id }}/action"
-          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
+          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}, #use-backup-pitch-{{ lead.id }}"
           hx-vals='{"action": "contacted", "channel": "phone", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
           hx-target="#lead-card-{{ lead.id }}"
           hx-swap="outerHTML"
@@ -241,7 +246,7 @@
 
         <button class="btn-action btn-channel {% if 'email' in logged_channels %}is-logged{% endif %}"
           hx-post="/api/leads/{{ lead.id }}/action"
-          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
+          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}, #use-backup-pitch-{{ lead.id }}"
           hx-vals='{"action": "contacted", "channel": "email", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
           hx-target="#lead-card-{{ lead.id }}"
           hx-swap="outerHTML"
@@ -251,7 +256,7 @@
 
         <button class="btn-action btn-channel {% if 'form' in logged_channels %}is-logged{% endif %}"
           hx-post="/api/leads/{{ lead.id }}/action"
-          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}"
+          hx-include="#tracked-pitch-{{ lead.id }}, #pitch-textarea-{{ lead.id }}, #use-backup-pitch-{{ lead.id }}"
           hx-vals='{"action": "contacted", "channel": "form", "stay": "true"{% if in_grid %}, "in_grid": "true"{% endif %}}'
           hx-target="#lead-card-{{ lead.id }}"
           hx-swap="outerHTML"
@@ -318,7 +323,7 @@
   <div class="empty-icon">🎉</div>
   <h2>Daily Queue Completed!</h2>
   <p>
-    You have reviewed {{ done_today | default(0) }} leads today.
+    You have contacted {{ done_today | default(0) }} leads today.
     There are currently no more pending outreach-ready leads for today's quota.
   </p>
   <div style="display: flex; gap: 12px; margin-top: 12px;">

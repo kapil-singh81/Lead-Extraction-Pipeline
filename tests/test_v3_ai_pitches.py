@@ -623,8 +623,9 @@ def test_preview_first_picture_it_prompt_and_anti_deception_rules():
     assert 'Never use both "mobile"/"phone" and "browser" in the same sentence.' in prompt
     assert "SIMPLE EVERYDAY ENGLISH:" in prompt
     assert 'Use everyday words like "mobile", "phone", or "browser"' in prompt
-    assert "STYLE EXAMPLE (fictional" in prompt
-    assert "oakridgehvac.com menu blocks mobile" in prompt
+    assert "STYLE EXAMPLE" not in prompt
+    assert "oakridgehvac.com" not in prompt
+    assert "VARIETY & APPROACH SELECTION:" in prompt
     for s_type in ("visual_hook", "internal_note", "direct_curiosity"):
         assert s_type in prompt
     assert "NEVER use Re:/Fwd:" in prompt
@@ -829,13 +830,15 @@ def test_ai_pitch_spinner_page_lock_ui_and_inflight_guard(tmp_path, monkeypatch)
 
     client = TestClient(dashboard.app)
 
-    # 1. Queue page renders non-blocking lead-switch lock controller & cooldown (no full-screen popup overlay)
+    # 1. Queue page allows lead switching while disabling concurrent AI generation across leads
     queue_resp = client.get("/")
     assert queue_resp.status_code == 200
     assert 'id="ai-pitch-lock-overlay"' not in queue_resp.text
-    assert "setLeadSwitchRegionsInert" in queue_resp.text
+    assert "setLeadSwitchRegionsInert" not in queue_resp.text
     assert "initAiPitchLockController" in queue_resp.text
+    assert "applyAiButtonCooldown" in queue_resp.text
     assert "AI_PITCH_COOLDOWN_MS" in queue_resp.text
+    assert "handleOpenWhatsAppClick" in queue_resp.text
 
     # 2. Cockpit button renders revolving circle spinner markup, inline notice, and hx-disabled-elt="this"
     card_resp = client.get(f"/api/leads/{lead_id}/card")
@@ -917,8 +920,8 @@ def test_pre_validation_cleanup_prevents_wasted_retry_on_dashes_markdown_and_sig
             ],
             "body": (
                 "Opened apexroofing.com on mobile — the top bar hides half the screen with no call button. "
-                "With 4.8 stars across 120 reviews in Dallas – losing local callers who hit back is a shame. "
-                "Want a **60-second** Loom showing a cleaner homepage?\n\nBest,\nAlex"
+                "With 4.8 stars across 120 reviews in Dallas – your mobile callers hit back instead of reaching your crew. "
+                "Want a **60-second** Loom showing how your homepage could look?\n\nBest,\nAlex"
             ),
         },
         "initial_dm_sms": "Opened apexroofing.com on mobile — the top bar covers half the screen. Want a **60-second** Loom?\nThanks,\nSam",
@@ -968,9 +971,9 @@ def test_word_boundary_bans_and_strict_copy_validator_checks():
                 {"type": "direct_curiosity", "text": "90 Google reviews vs browser site?"},
             ],
             "body": (
-                "Opened summitplumbing.com on mobile and the domain homepage takes several seconds to show anything useful so we should rebuild it. "
+                "Opened summitplumbing.com on mobile and the domain homepage takes several seconds to show anything useful for your callers. "
                 "Your team can adjust scheduling anytime while a cleaner browser view helps 90 local customers call for a quick quote. "
-                "Want a short Loom video showing how a fresh site looks?"
+                "Want a short Loom video showing how your fresh site looks?"
             ),
         },
         "initial_dm_sms": "Opened summitplumbing.com on mobile and the page takes several seconds before a button shows. Want a short video?",
@@ -1022,4 +1025,265 @@ def test_word_boundary_bans_and_strict_copy_validator_checks():
     ad_payload = json.loads(json.dumps(safe_payload))
     ad_payload["followup_1"] = "Saw you are paying for Google Ads in Austin while clicks land on an old homepage. Worth seeing a cleaner homepage draft?"
     assert pitch_generator.validate_ai_pitch_payload(ad_payload, lead=lead_with_ads, copy_rules=rules) == []
+
+
+def test_clean_city_name_prompt_variety_and_industry_visual_injection():
+    cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
+
+    # 1. _clean_city_name normalizes lowercase Indian/US cities and preserves state abbreviations
+    assert pitch_generator._clean_city_name("delhi") == "Delhi"
+    assert pitch_generator._clean_city_name("new delhi") == "New Delhi"
+    assert pitch_generator._clean_city_name("Dallas, TX") == "Dallas, TX"
+    assert pitch_generator._clean_city_name("dallas, tx") == "Dallas, TX"
+    assert pitch_generator._clean_city_name("") == ""
+    assert pitch_generator._clean_city_name(None) == ""
+
+    # 2. Prompt removes oakridgehvac.com 1-shot template and injects Industry Angle + Visual Breakdown when present
+    rich_lead = {
+        "business_name": "Aura Skin & Hair",
+        "niche": "Dermatologist",
+        "city": "new delhi",
+        "clean_domain": "auraskin.in",
+        "rating": 4.7,
+        "review_count": 88,
+        "industry_key": "in_aesthetic_clinics",
+        "visual_breakdown_json": json.dumps({
+            "luxury_fit_score": 4,
+            "above_the_fold_clarity": "Hero banner pushes treatment booking below the opening view.",
+            "concrete_visual_flaws": [
+                "Oversized banner hides clinic specialties on opening screen",
+                "Blurry doctor headshot next to booking button",
+                "Third flaw clamped away",
+            ],
+            "missing_trust_signals": ["Doctor credentials"],
+        }),
+    }
+    prompt_rich = pitch_generator.build_gemini_pitch_prompt(rich_lead, config=cfg)
+    assert "oakridgehvac.com" not in prompt_rich
+    assert "STYLE EXAMPLE" not in prompt_rich
+    assert "VARIETY & APPROACH SELECTION:" in prompt_rich
+    assert "City: New Delhi" in prompt_rich
+    assert "INDUSTRY ANGLE:" in prompt_rich
+    assert "VISUAL AUDIT FINDINGS:" in prompt_rich
+    assert "Oversized banner hides clinic specialties" in prompt_rich
+    assert "Blurry doctor headshot next to booking button" in prompt_rich
+    assert "Third flaw clamped away" not in prompt_rich
+    assert prompt_rich.index("VISUAL AUDIT FINDINGS:") < prompt_rich.index("OBSERVED SITE ISSUES")
+
+    # 3. Legacy lead without industry_key or visual_breakdown_json omits both blocks cleanly
+    plain_lead = {
+        "business_name": "Plain Roofing",
+        "niche": "Roofing",
+        "city": "Dallas, TX",
+        "clean_domain": "plainroofing.com",
+    }
+    prompt_plain = pitch_generator.build_gemini_pitch_prompt(plain_lead, config=cfg)
+    assert "City: Dallas, TX" in prompt_plain
+    assert "INDUSTRY ANGLE:" not in prompt_plain
+    assert "VISUAL AUDIT FINDINGS:" not in prompt_plain
+
+
+def test_task3_copy_leak_bans_and_you_over_i_ratio_validator():
+    cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
+    rules = cfg["v3_ai_pitches"]["copy_rules"]
+    lead = {"business_name": "Glow Med Spa", "city": "Austin", "rating": 4.8, "review_count": 64}
+
+    leaky_payload = {
+        "approach_used": "Loss Aversion",
+        "initial_email": {
+            "subject": "glowmedspa.com mobile check",
+            "subject_options": [
+                {"type": "visual_hook", "text": "glowmedspa.com mobile check"},
+                {"type": "internal_note", "text": "glowmedspa phone note"},
+                {"type": "direct_curiosity", "text": "64 reviews vs mobile site?"},
+            ],
+            "body": (
+                "I checked glowmedspa.com on mobile and visitors cannot tap to call on our side, which is a shame. "
+                "I built a quick outline so we can show my team's ideas and I created a draft for our call. "
+                "Want to see our layout?"
+            ),
+        },
+        "initial_dm_sms": "Checked glowmedspa.com on mobile and callers cannot tap to dial near the top. Open to seeing a quick idea?",
+        "followup_1": "When people compare med spas on Google Maps, a clear booking path helps turn clicks into calls. Open to a brief walkthrough?",
+        "followup_2": "Looks like updating the site is not a priority right now, which is completely fine. Reach out anytime if plans change.",
+    }
+
+    violations = "\n".join(
+        pitch_generator.validate_ai_pitch_payload(leaky_payload, lead=lead, copy_rules=rules)
+    ).lower()
+
+    for expected in (
+        "banned phrase 'is a shame'",
+        "banned phrase 'tap to call'",
+        "banned phrase 'tap to dial'",
+        "banned phrase 'i built a'",
+        "banned phrase 'i created a'",
+        "banned phrase 'not a priority right now, which is'",
+        "self-focused",
+    ):
+        assert expected in violations, f"Expected '{expected}' in violations:\n{violations}"
+
+    # Verify "I made a" and "not a priority right now, and that is" are also caught
+    extra_leaky = json.loads(json.dumps(leaky_payload))
+    extra_leaky["initial_email"]["body"] = (
+        "On glowmedspa.com your mobile menu hides your phone number so your callers leave. "
+        "I made a homepage sketch for your team to review whenever you have a minute?"
+    )
+    extra_leaky["followup_2"] = (
+        "Looks like updating the site is not a priority right now, and that is fine. Reply anytime if you revisit it."
+    )
+    extra_violations = "\n".join(
+        pitch_generator.validate_ai_pitch_payload(extra_leaky, lead=lead, copy_rules=rules)
+    ).lower()
+    assert "banned phrase 'i made a'" in extra_violations
+    assert "banned phrase 'not a priority right now, and that is'" in extra_violations
+
+
+def test_open_whatsapp_prefers_ai_dm_and_base_daily_queue_is_80(tmp_path, monkeypatch):
+    from urllib.parse import quote
+
+    cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
+    assert cfg["queue"]["daily_queue_size"] == 80
+    assert cfg["test_30day"]["daily_queue_size"] == 80
+    assert dashboard.get_daily_queue_size({}) == 80
+    assert dashboard.get_daily_queue_size(cfg) == 80
+
+    db_file = str(tmp_path / "wa_ai_dm.db")
+    database.init_db(db_file)
+    monkeypatch.setattr(dashboard, "load_config", lambda *a, **kw: {**cfg, "app": {**cfg["app"], "db_path": db_file}})
+
+    q_default = database.get_daily_queue(db_path=db_file)
+    assert q_default["daily_queue_size"] == 80
+
+    lead_id = database.insert_lead(
+        {
+            "place_id": "ChIJ_wa_ai_1",
+            "business_name": "Desert Care Medspa",
+            "city": "Austin",
+            "phone": "(512) 555-0199",
+            "clean_phone": "+15125550199",
+            "status": "outreach_ready",
+            "priority_score": 82.0,
+            "audit_json": json.dumps({"audit_completed": True, "flaw_codes": ["slow_load"], "flaw_labels": ["Slow Load"]}),
+        },
+        db_path=db_file,
+    )
+
+    client = TestClient(dashboard.app)
+
+    # 1. Before AI generation: card shows data-has-ai-dm="0" and handleOpenWhatsAppClick handler + 80 quota
+    q_resp = client.get("/")
+    assert q_resp.status_code == 200
+    assert "0 / 80 Contacted Today" in q_resp.text
+    assert 'data-has-ai-dm="0"' in q_resp.text
+    assert f"handleOpenWhatsAppClick(event, this, '{lead_id}')" in q_resp.text
+
+    # 2. After generating AI pitch: whatsapp_launch_url and button reflect AI Initial DM / SMS
+    with patch(
+        "urllib.request.urlopen",
+        side_effect=lambda req, timeout=25: _FakeHTTPResponse(_gemini_envelope("Naive Curiosity")),
+    ):
+        gen_resp = client.post(f"/leads/{lead_id}/generate-ai-pitch", data={"is_drawer": "false"})
+    assert gen_resp.status_code == 200
+    assert f'id="ai-dm-sms-text-{lead_id}"' in gen_resp.text
+
+    refreshed = dashboard.unpack_audit(database.get_lead_by_id(lead_id, db_path=db_file), include_pitches=True, db_path=db_file)
+    ai_dm = refreshed["ai_pitches"]["pitches"]["initial_dm_sms"]
+    assert quote(ai_dm) in refreshed["whatsapp_launch_url"]
+
+    card_after = client.get(f"/api/leads/{lead_id}/card")
+    assert card_after.status_code == 200
+    assert 'data-has-ai-dm="1"' in card_after.text
+    assert quote(ai_dm) in card_after.text
+
+    drawer_after = client.get(f"/api/leads/{lead_id}/modal")
+    assert drawer_after.status_code == 200
+    assert 'data-has-ai-dm="1"' in drawer_after.text
+    assert f'id="ai-dm-sms-text-drawer-{lead_id}"' in drawer_after.text
+
+    # 3. Clicking WB Sent logs the AI Initial DM / SMS + AI strategy when use_backup_pitch=0 (not backup curiosity script)
+    wa_action_resp = client.post(
+        f"/api/leads/{lead_id}/action",
+        data={
+            "action": "contacted",
+            "channel": "whatsapp",
+            "stay": "true",
+            "pitch_type": "naive_curiosity",
+            "message_text": "Backup template text that should be ignored when AI DM exists",
+            "use_backup_pitch": "0",
+        },
+    )
+    assert wa_action_resp.status_code == 200
+    assert ai_dm in wa_action_resp.text
+    history = database.get_lead_outreach_history(lead_id, db_path=db_file)
+    assert len(history) == 1
+    assert history[0]["channel"] == "whatsapp"
+    assert history[0]["strategy"] in ("ai_text", "ai_vision")
+    assert ai_dm in history[0]["message_sent"]
+    assert "Backup template text" not in history[0]["message_sent"]
+
+    # 4. When user explicitly selects/edits a backup pitch (use_backup_pitch=1), backup message is logged
+    backup_resp = client.post(
+        f"/api/leads/{lead_id}/action",
+        data={
+            "action": "contacted",
+            "channel": "whatsapp",
+            "stay": "true",
+            "pitch_type": "loss_aversion",
+            "message_text": "Custom edited backup script",
+            "use_backup_pitch": "1",
+        },
+    )
+    assert backup_resp.status_code == 200
+    history_after = database.get_lead_outreach_history(lead_id, db_path=db_file)
+    assert history_after[0]["strategy"] == "v2_template"
+    assert "Custom edited backup script" in history_after[0]["message_sent"]
+
+
+def test_prompt_explains_spam_risk_omits_raw_url_and_blocks_links_everywhere():
+    cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
+    rules = cfg["v3_ai_pitches"]["copy_rules"]
+    lead = {
+        "business_name": "Dr Naiya Bansal Skin Clinic",
+        "niche": "Dermatologist",
+        "city": "Chandigarh",
+        "clean_domain": "drnaiyabansalskinclinic.com",
+        "website_url": "https://drnaiyabansalskinclinic.com",
+        "rating": 4.5,
+        "review_count": 452,
+    }
+
+    prompt = pitch_generator.build_gemini_pitch_prompt(lead, config=cfg)
+    assert "drnaiyabansalskinclinic.com" not in prompt
+    assert "SPAM FILTER WARNING" in prompt
+    assert "spam" in prompt.lower()
+    assert "NEVER include any URL" in prompt
+
+    link_leaky_payload = {
+        "approach_used": "Loss Aversion",
+        "initial_email": {
+            "subject": "drnaiyabansalskinclinic.com issue",
+            "subject_options": [
+                {"type": "visual_hook", "text": "drnaiyabansalskinclinic.com issue"},
+                {"type": "internal_note", "text": "quick clinic note"},
+                {"type": "direct_curiosity", "text": "452 reviews vs mobile site?"},
+            ],
+            "body": (
+                "Opened https://drnaiyabansalskinclinic.com on mobile and your appointment details sit buried below a domain banner. "
+                "When local patients cannot call right away, they leave and book another clinic nearby. "
+                "Open to a quick homepage sketch for your team?"
+            ),
+        },
+        "initial_dm_sms": "Checked www.drnaiyabansalskinclinic.com on mobile and patients cannot easily reach your clinic. Open to a quick layout idea?",
+        "followup_1": "When visitors look up drnaiyabansalskinclinic.com after seeing 452 reviews, a clear top header helps turn clicks into bookings. Want a brief walkthrough?",
+        "followup_2": "Looks like updating your site is off the list for now, which makes sense. Reach out anytime if you want a fresh look.",
+    }
+    violations = "\n".join(pitch_generator.validate_ai_pitch_payload(link_leaky_payload, lead=lead, copy_rules=rules))
+    assert "initial_email.subject includes the website domain 'drnaiyabansalskinclinic.com'" in violations
+    assert "initial_email.body contains a URL link" in violations
+    assert "initial_dm_sms contains a URL link" in violations
+    assert "followup_1 includes the website domain 'drnaiyabansalskinclinic.com'" in violations
+
+
+
 

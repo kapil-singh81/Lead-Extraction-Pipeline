@@ -161,6 +161,11 @@ def init_db(db_path: Optional[str] = None) -> None:
                     claimed_at TEXT,
                     send_lock_at TEXT,
                     send_lock_by TEXT,
+                    audit_confidence TEXT,
+                    desktop_screenshot_path TEXT,
+                    tech_stack TEXT,
+                    conversion_probe_json TEXT,
+                    business_faults_json TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -254,6 +259,11 @@ def init_db(db_path: Optional[str] = None) -> None:
                     ("claimed_at", "TEXT"),
                     ("send_lock_at", "TEXT"),
                     ("send_lock_by", "TEXT"),
+                    ("audit_confidence", "TEXT"),
+                    ("desktop_screenshot_path", "TEXT"),
+                    ("tech_stack", "TEXT"),
+                    ("conversion_probe_json", "TEXT"),
+                    ("business_faults_json", "TEXT"),
                 )
                 for col, col_def in migration_columns:
                     if col not in cols:
@@ -739,6 +749,20 @@ def update_lead_audit(
                 if field in audit_data and audit_data[field] is not None:
                     updates.append(f"{field} = ?")
                     values.append(audit_data[field])
+
+            for v4_field in (
+                "audit_confidence",
+                "desktop_screenshot_path",
+                "tech_stack",
+                "conversion_probe_json",
+                "business_faults_json",
+            ):
+                if v4_field in audit_data:
+                    val = audit_data[v4_field]
+                    if v4_field in ("conversion_probe_json", "business_faults_json") and isinstance(val, (dict, list)):
+                        val = json.dumps(val, separators=(",", ":"))
+                    updates.append(f"{v4_field} = ?")
+                    values.append(val)
 
             values.append(lead_id)
             cursor.execute(

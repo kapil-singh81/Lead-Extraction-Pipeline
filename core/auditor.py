@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import hashlib
+import inspect
+import io
 import json
 import logging
 import os
@@ -1448,6 +1450,9 @@ async def capture_mobile_screenshot(
     lead_id: int,
     screenshots_cfg: Optional[Dict[str, Any]] = None,
     screenshots_dir: Optional[str] = None,
+    quality: Optional[int] = None,
+    animations: Optional[str] = None,
+    capture_meta: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Captures an above-the-fold mobile JPEG screenshot and returns its relative POSIX DB path."""
     cfg = screenshots_cfg or {}
@@ -1461,13 +1466,29 @@ async def capture_mobile_screenshot(
     )
     try:
         os.makedirs(os.path.dirname(abs_file_path), exist_ok=True)
-        await page.screenshot(
-            path=abs_file_path,
-            type="jpeg",
-            quality=int(cfg.get("quality", 70)),
-            full_page=bool(cfg.get("full_page", False)),
-            timeout=5000,
-        )
+        shot_kwargs: Dict[str, Any] = {
+            "path": abs_file_path,
+            "type": "jpeg",
+            "quality": int(quality if quality is not None else cfg.get("quality", 70)),
+            "full_page": bool(cfg.get("full_page", False)),
+            "timeout": 5000,
+        }
+        if animations:
+            shot_kwargs["animations"] = animations
+        raw_bytes = await page.screenshot(**shot_kwargs)
+        if capture_meta is not None:
+            captured_bytes = b""
+            if isinstance(raw_bytes, (bytes, bytearray)):
+                captured_bytes = bytes(raw_bytes)
+                if not os.path.exists(abs_file_path):
+                    with open(abs_file_path, "wb") as f:
+                        f.write(captured_bytes)
+            elif os.path.exists(abs_file_path):
+                with open(abs_file_path, "rb") as f:
+                    captured_bytes = f.read()
+            capture_meta["bytes"] = captured_bytes
+            capture_meta["abs_path"] = abs_file_path
+            capture_meta["rel_path"] = rel_db_path
         return rel_db_path
     except Exception as exc:
         logging.debug(f"Mobile screenshot skipped for [{lead_id}]: {exc}")
@@ -1603,6 +1624,925 @@ def _should_preserve_status(lead: Dict[str, Any]) -> bool:
     return False
 
 
+DEFAULT_V4_AUDITOR: Dict[str, Any] = {
+    "proxy_url": None,
+    "stealth_launch": True,
+    "stealth_user_agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "directory_social_domains": [
+        "linktr.ee", "facebook.com", "fb.com", "instagram.com", "practo.com",
+        "justdial.com", "yelp.com", "vagaro.com", "book.squareup.com",
+        "calendly.com", "sulekha.com", "indiamart.com", "houzz.com",
+        "zocdoc.com", "healthgrades.com", "avvo.com",
+    ],
+    "branch_subpage_patterns": [
+        "/locations/", "/location/", "/branches/", "/branch/",
+        "/clinics/", "/stores/", "/find-a-location",
+    ],
+    "waf_block_http_statuses": [403, 406, 429, 503],
+    "waf_block_signatures": [
+        "attention required! | cloudflare",
+        "sorry, you have been blocked",
+        "access denied",
+        "your access to this site has been limited",
+        "not available in your country",
+        "not available in your region",
+        "request blocked",
+        "incapsula incident",
+        "sucuri website firewall",
+        "error 1020",
+        "error 1009",
+    ],
+    "bot_challenge_signatures": [
+        "just a moment...",
+        "checking your browser",
+        "verify you are human",
+        "challenges.cloudflare.com",
+        "cf-turnstile",
+        "hcaptcha.com",
+        "g-recaptcha",
+        "please enable cookies",
+    ],
+    "waf_max_clean_text_chars": 2500,
+    "parked_suspended_signatures": [
+        "buy this domain",
+        "this domain is for sale",
+        "domain is parked",
+        "hugedomains",
+        "sedoparking",
+        "godaddy.com/domainsearch",
+        "account suspended",
+        "index of /",
+    ],
+    "ssl_error_tokens": [
+        "ERR_CERT_DATE_INVALID",
+        "ERR_CERT_AUTHORITY_INVALID",
+        "ERR_CERT_COMMON_NAME_INVALID",
+        "ERR_CERT_REVOKED",
+        "ERR_SSL_PROTOCOL_ERROR",
+        "ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
+    ],
+    "contact_gate": {
+        "US": {"require_valid_non_bot_email": True, "allow_mobile_whatsapp": False},
+        "IN": {"require_valid_non_bot_email": False, "allow_mobile_whatsapp": True},
+    },
+    "capture": {
+        "enable_desktop_capture": True,
+        "settle_wait_ms": 3500,
+        "heavy_media_load_ms": 4500,
+        "dismiss_overlays": True,
+        "overlay_max_clicks": 2,
+        "overlay_click_timeout_ms": 500,
+        "blank_screen_check": True,
+        "blank_retry_wait_ms": 2000,
+        "blank_stddev_threshold": 4.5,
+        "blank_dominant_ratio_threshold": 0.94,
+        "blank_min_jpeg_bytes": 4500,
+        "mobile_jpeg_quality": 80,
+        "desktop_viewport": {"width": 1280, "height": 800},
+        "desktop_max_height_px": 3600,
+        "desktop_clamp_above_px": 10000,
+        "desktop_scroll_step_px": 700,
+        "desktop_scroll_pause_ms": 150,
+        "desktop_jpeg_quality": 80,
+        "desktop_timeout_ms": 15000,
+        "context_recycle_interval": 25,
+    },
+}
+
+_BOT_CHALLENGE_TITLE_INDICATORS: Tuple[str, ...] = (
+    "robot challenge screen",
+    "just a moment",
+    "security check",
+    "verify you are human",
+    "sgcaptcha",
+    "one moment, please",
+    "one moment",
+    "ddos-guard",
+    "checking your browser",
+    "ray id:",
+)
+
+_BOT_CHALLENGE_URL_FRAGMENTS: Tuple[str, ...] = (
+    ".well-known/sgcaptcha",
+    ".well-known/captcha",
+    "captcha.mysitearea",
+    "/challenge-platform/",
+)
+
+
+def _get_v4_auditor_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Merges config['v4_auditor'] over DEFAULT_V4_AUDITOR so partial configs never KeyError."""
+    raw = (config or {}).get("v4_auditor")
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_V4_AUDITOR)
+    merged = dict(DEFAULT_V4_AUDITOR)
+    for k, v in raw.items():
+        if v is not None or k == "proxy_url":
+            merged[k] = v
+    return merged
+
+
+def _get_v4_capture_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Merges v4_auditor.capture over DEFAULT_V4_AUDITOR['capture'] for safe partial overrides."""
+    v4_cfg = _get_v4_auditor_cfg(config)
+    defaults = dict(DEFAULT_V4_AUDITOR["capture"])
+    raw_cap = v4_cfg.get("capture")
+    if isinstance(raw_cap, dict):
+        for k, v in raw_cap.items():
+            if v is not None:
+                defaults[k] = v
+    return defaults
+
+
+def _is_blank_image_bytes(image_bytes: bytes, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Checks whether captured screenshot bytes represent a blank/solid screen using Pillow or header-aware fallback."""
+    cap_cfg = _get_v4_capture_cfg(config)
+    stddev_thresh = float(cap_cfg.get("blank_stddev_threshold", 4.5))
+    dom_ratio_thresh = float(cap_cfg.get("blank_dominant_ratio_threshold", 0.94))
+    min_jpeg_bytes = int(cap_cfg.get("blank_min_jpeg_bytes", 4500))
+
+    if not isinstance(image_bytes, (bytes, bytearray)) or len(image_bytes) == 0:
+        return {
+            "is_blank": True,
+            "reason": "empty_bytes",
+            "stddev": None,
+            "dominant_ratio": None,
+            "byte_size": 0,
+        }
+
+    raw = bytes(image_bytes)
+    byte_size = len(raw)
+
+    try:
+        from PIL import Image, ImageStat
+
+        with Image.open(io.BytesIO(raw)) as img:
+            thumb = img.convert("RGB").resize((64, 64))
+            max_stddev = float(max(ImageStat.Stat(thumb).stddev))
+            pixels = list(thumb.getdata())
+            counts: Dict[Tuple[int, int, int], int] = {}
+            for r, g, b in pixels:
+                bucket = (r // 16, g // 16, b // 16)
+                counts[bucket] = counts.get(bucket, 0) + 1
+            dominant_ratio = float(max(counts.values()) / len(pixels)) if pixels else 1.0
+
+        is_blank = (max_stddev < stddev_thresh) or (dominant_ratio >= dom_ratio_thresh)
+        if max_stddev < stddev_thresh:
+            reason = "low_stddev"
+        elif dominant_ratio >= dom_ratio_thresh:
+            reason = "dominant_color"
+        else:
+            reason = "ok"
+        return {
+            "is_blank": is_blank,
+            "reason": reason,
+            "stddev": round(max_stddev, 3),
+            "dominant_ratio": round(dominant_ratio, 4),
+            "byte_size": byte_size,
+        }
+    except Exception:
+        is_image_header = raw.startswith(b"\xff\xd8") or raw.startswith(b"\x89PNG")
+        if is_image_header and byte_size < min_jpeg_bytes:
+            return {
+                "is_blank": True,
+                "reason": "small_image_bytes",
+                "stddev": None,
+                "dominant_ratio": None,
+                "byte_size": byte_size,
+            }
+        return {
+            "is_blank": False,
+            "reason": "ok_fallback",
+            "stddev": None,
+            "dominant_ratio": None,
+            "byte_size": byte_size,
+        }
+
+
+def _crop_image_bytes_to_max_height(image_bytes: bytes, max_height_px: int, quality: int = 80) -> bytes:
+    """Crops decoded image bytes to max_height_px (top-anchored) when Pillow is available; else returns unchanged."""
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes or max_height_px <= 0:
+        return image_bytes
+    raw = bytes(image_bytes)
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.height > max_height_px:
+                cropped = img.crop((0, 0, img.width, max_height_px))
+                if cropped.mode != "RGB":
+                    cropped = cropped.convert("RGB")
+                buf = io.BytesIO()
+                cropped.save(buf, format="JPEG", quality=int(quality))
+                return buf.getvalue()
+    except Exception:
+        pass
+    return raw
+
+
+async def _settle_page_after_navigation(
+    page: Any,
+    config: Optional[Dict[str, Any]],
+    nav_elapsed_ms: float,
+) -> Dict[str, Any]:
+    """Bounded settle wait for fonts, preloaders, and hero media without throwing on streaming sites or mocks."""
+    cfg = config or {}
+    cap_cfg = _get_v4_capture_cfg(cfg)
+    settle_wait_ms = int(cap_cfg.get("settle_wait_ms", 3500))
+    heavy_media_load_ms = int(cap_cfg.get("heavy_media_load_ms", 4500))
+    page_timeout_ms = int((cfg.get("auditor") or {}).get("page_timeout_ms", 25000))
+
+    t0 = time.perf_counter()
+    heavy_media_detected = False
+
+    try:
+        try:
+            await asyncio.wait_for(
+                page.evaluate("() => (document.fonts && document.fonts.ready) ? document.fonts.ready.then(() => true) : true"),
+                timeout=1.5,
+            )
+        except Exception:
+            pass
+
+        fonts_elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        remaining_budget_ms = max(0, page_timeout_ms - int(nav_elapsed_ms) - int(fonts_elapsed_ms))
+        wait_cap_ms = min(settle_wait_ms, remaining_budget_ms)
+
+        if wait_cap_ms > 0:
+            step_ms = 400
+            elapsed_settle_ms = 0
+            last_text_len = -1
+            last_node_count = -1
+            while elapsed_settle_ms < wait_cap_ms:
+                chunk_ms = min(step_ms, wait_cap_ms - elapsed_settle_ms)
+                try:
+                    dom_stats = await page.evaluate("""() => {
+                        const textLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
+                        const nodeCount = document.querySelectorAll('*').length;
+                        return { textLen, nodeCount };
+                    }""")
+                except Exception:
+                    dom_stats = None
+
+                if not isinstance(dom_stats, dict):
+                    await page.wait_for_timeout(chunk_ms)
+                    break
+
+                curr_text_len = dom_stats.get("textLen", 0)
+                curr_node_count = dom_stats.get("nodeCount", 0)
+                if (
+                    isinstance(curr_text_len, int)
+                    and curr_text_len >= 200
+                    and curr_node_count == last_node_count
+                    and curr_text_len == last_text_len
+                ):
+                    break
+
+                last_node_count = curr_node_count
+                last_text_len = curr_text_len
+                await page.wait_for_timeout(chunk_ms)
+                elapsed_settle_ms += chunk_ms
+
+        pending_media = False
+        try:
+            media_probe = await page.evaluate("""() => {
+                const imgs = Array.from(document.querySelectorAll('img')).slice(0, 20);
+                const pendingImg = imgs.some(img => !img.complete && ((img.getAttribute('src') || '').length > 0));
+                const videos = Array.from(document.querySelectorAll('video')).slice(0, 5);
+                const pendingVid = videos.some(v => v.readyState < 2);
+                return Boolean(pendingImg || pendingVid);
+            }""")
+            if isinstance(media_probe, bool):
+                pending_media = media_probe
+        except Exception:
+            pending_media = False
+
+        total_elapsed_ms = float(nav_elapsed_ms) + ((time.perf_counter() - t0) * 1000.0)
+        heavy_media_detected = (total_elapsed_ms > heavy_media_load_ms) or pending_media
+    except Exception:
+        pass
+
+    return {
+        "settle_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "heavy_media_detected": bool(heavy_media_detected),
+    }
+
+
+_SAFE_OVERLAY_TEXTS: Set[str] = {
+    "accept",
+    "accept all",
+    "i agree",
+    "agree",
+    "got it",
+    "allow all",
+    "dismiss",
+    "close",
+    "×",
+}
+
+_SPECIFIC_OVERLAY_SELECTORS: Tuple[str, ...] = (
+    "#onetrust-accept-btn-handler",
+    ".cc-dismiss",
+    "[id*='cookie' i] button",
+    "[class*='cookie' i] button",
+    "[role='dialog'] button[aria-label*='close' i]",
+    "[role='dialog'] .close",
+)
+
+_GENERIC_OVERLAY_SELECTORS: Tuple[str, ...] = (
+    "[role='dialog'] button",
+    "[class*='modal' i] button",
+    "[id*='modal' i] button",
+    "[class*='popup' i] button",
+    "[style*='position: fixed' i] button",
+)
+
+
+async def _dismiss_common_overlays(page: Any, config: Optional[Dict[str, Any]] = None) -> int:
+    """Safely dismisses up to overlay_max_clicks cookie/modal close controls without clicking nav links or CTAs."""
+    cap_cfg = _get_v4_capture_cfg(config)
+    if not cap_cfg.get("dismiss_overlays", True):
+        return 0
+    max_clicks = int(cap_cfg.get("overlay_max_clicks", 2))
+    click_timeout_ms = int(cap_cfg.get("overlay_click_timeout_ms", 500))
+    if max_clicks <= 0 or page is None or not hasattr(page, "locator"):
+        return 0
+
+    clicks = 0
+    try:
+        for selector, require_exact_text in (
+            [(s, False) for s in _SPECIFIC_OVERLAY_SELECTORS]
+            + [(s, True) for s in _GENERIC_OVERLAY_SELECTORS]
+        ):
+            if clicks >= max_clicks:
+                break
+            try:
+                loc = page.locator(selector)
+                if inspect.iscoroutine(loc):
+                    loc.close()
+                    return 0
+                cnt = await loc.count()
+                if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt <= 0:
+                    continue
+                for idx in range(min(cnt, 5)):
+                    if clicks >= max_clicks:
+                        break
+                    item = loc.nth(idx)
+                    try:
+                        visible = await item.is_visible(timeout=click_timeout_ms)
+                        if visible is not True:
+                            continue
+                        tag_name = None
+                        try:
+                            tag_name = await item.evaluate("el => (el.tagName || '').toLowerCase()")
+                        except Exception:
+                            tag_name = None
+                        if isinstance(tag_name, str) and tag_name == "a":
+                            continue
+
+                        btn_type = None
+                        try:
+                            btn_type = await item.get_attribute("type")
+                        except Exception:
+                            btn_type = None
+                        if isinstance(btn_type, str) and btn_type.strip().lower() == "submit":
+                            continue
+
+                        raw_txt = ""
+                        try:
+                            t = await item.inner_text(timeout=click_timeout_ms)
+                            if isinstance(t, str):
+                                raw_txt = t.strip().lower()
+                        except Exception:
+                            raw_txt = ""
+
+                        if require_exact_text and raw_txt not in _SAFE_OVERLAY_TEXTS:
+                            continue
+
+                        await item.click(timeout=click_timeout_ms)
+                        clicks += 1
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+    except Exception:
+        return clicks
+    return clicks
+
+
+def _build_desktop_context_kwargs(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Builds Playwright context kwargs for 1280x800 desktop capture."""
+    cfg = config or {}
+    v4_cfg = _get_v4_auditor_cfg(cfg)
+    cap_cfg = _get_v4_capture_cfg(cfg)
+    desktop_viewport = cap_cfg.get("desktop_viewport", {"width": 1280, "height": 800})
+    desktop_ua = v4_cfg.get("stealth_user_agent") or DEFAULT_V4_AUDITOR["stealth_user_agent"]
+    ctx_kwargs: Dict[str, Any] = {
+        "user_agent": desktop_ua,
+        "viewport": desktop_viewport,
+        "ignore_https_errors": False,
+        "locale": "en-US",
+    }
+    if v4_cfg.get("stealth_launch", True):
+        ctx_kwargs["extra_http_headers"] = {"Accept-Language": "en-US,en;q=0.9"}
+    return ctx_kwargs
+
+
+async def _capture_desktop_capped_screenshot(
+    browser: Any,
+    url: str,
+    output_path: str,
+    config: Optional[Dict[str, Any]],
+    desktop_context: Optional[Any] = None,
+) -> Optional[str]:
+    """Captures scroll-warmed, fixed-element-neutralized, height-capped desktop JPEG screenshot."""
+    cap_cfg = _get_v4_capture_cfg(config)
+    if not cap_cfg.get("enable_desktop_capture", True):
+        return None
+    if desktop_context is None and (browser is None or not hasattr(browser, "new_context")):
+        return None
+
+    max_height_px = int(cap_cfg.get("desktop_max_height_px", 3600))
+    clamp_above_px = int(cap_cfg.get("desktop_clamp_above_px", 10000))
+    scroll_step_px = max(1, int(cap_cfg.get("desktop_scroll_step_px", 700)))
+    scroll_pause_ms = int(cap_cfg.get("desktop_scroll_pause_ms", 150))
+    desktop_quality = int(cap_cfg.get("desktop_jpeg_quality", 80))
+    desktop_timeout_ms = int(cap_cfg.get("desktop_timeout_ms", 15000))
+
+    created_context = None
+    desktop_page = None
+    try:
+        if desktop_context is None:
+            created_context = await browser.new_context(**_build_desktop_context_kwargs(config))
+            ctx = created_context
+        else:
+            ctx = desktop_context
+
+        desktop_page = await ctx.new_page()
+        t_nav = time.perf_counter()
+        await desktop_page.goto(url, timeout=desktop_timeout_ms, wait_until="domcontentloaded")
+        nav_elapsed_ms = (time.perf_counter() - t_nav) * 1000.0
+
+        await _settle_page_after_navigation(desktop_page, config, nav_elapsed_ms)
+        await _dismiss_common_overlays(desktop_page, config)
+
+        raw_sh = await desktop_page.evaluate(
+            "() => Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0)"
+        )
+        scroll_height = (
+            int(raw_sh)
+            if (isinstance(raw_sh, (int, float)) and not isinstance(raw_sh, bool))
+            else 0
+        )
+
+        target_scroll = min(max(0, scroll_height), max_height_px)
+        for y in range(scroll_step_px, target_scroll + 1, scroll_step_px):
+            await desktop_page.evaluate(f"window.scrollTo(0, {y})")
+            await desktop_page.wait_for_timeout(scroll_pause_ms)
+        if target_scroll > 0:
+            await desktop_page.evaluate(f"window.scrollTo(0, {target_scroll})")
+            await desktop_page.wait_for_timeout(scroll_pause_ms)
+
+        await desktop_page.evaluate("window.scrollTo(0, 0)")
+        await desktop_page.wait_for_timeout(250)
+
+        await desktop_page.evaluate("""() => {
+            for (const el of Array.from(document.querySelectorAll('*'))) {
+                const st = window.getComputedStyle(el);
+                if (!st) continue;
+                if (st.position === 'sticky') {
+                    el.style.setProperty('position', 'static', 'important');
+                } else if (st.position === 'fixed') {
+                    const rect = el.getBoundingClientRect();
+                    if (rect.top <= 40 && rect.height <= 160) {
+                        el.style.setProperty('position', 'absolute', 'important');
+                    } else {
+                        el.style.setProperty('display', 'none', 'important');
+                    }
+                }
+            }
+        }""")
+
+        if scroll_height > clamp_above_px:
+            await desktop_page.evaluate(
+                f"""() => {{
+                    const s = document.createElement('style');
+                    s.id = 'v4-desktop-height-clamp';
+                    s.textContent = 'html, body {{ max-height: {max_height_px}px !important; overflow: hidden !important; }}';
+                    (document.head || document.documentElement).appendChild(s);
+                }}"""
+            )
+
+        raw_bytes = await desktop_page.screenshot(
+            type="jpeg",
+            quality=desktop_quality,
+            full_page=True,
+            animations="disabled",
+        )
+        if not isinstance(raw_bytes, (bytes, bytearray)):
+            return None
+
+        final_bytes = _crop_image_bytes_to_max_height(
+            bytes(raw_bytes),
+            max_height_px=max_height_px,
+            quality=desktop_quality,
+        )
+        blank_info = _is_blank_image_bytes(final_bytes, config)
+        if blank_info.get("is_blank"):
+            logging.info(f"Desktop capture skipped (blank: {blank_info.get('reason')}) for {url}")
+            return None
+
+        abs_out = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+        with open(abs_out, "wb") as f:
+            f.write(final_bytes)
+        return output_path
+    except Exception as exc:
+        logging.warning(f"Desktop capped screenshot failed for {url}: {exc}")
+        return None
+    finally:
+        if desktop_page is not None:
+            try:
+                is_closed_fn = getattr(desktop_page, "is_closed", None)
+                if not (callable(is_closed_fn) and is_closed_fn() is True):
+                    await desktop_page.close()
+            except Exception:
+                pass
+        if created_context is not None:
+            try:
+                await created_context.close()
+            except Exception:
+                pass
+
+
+def _build_chromium_launch_kwargs(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Builds Playwright chromium.launch kwargs with v4 stealth args and optional proxy."""
+    cfg = config or {}
+    auditor_cfg = cfg.get("auditor") or {}
+    v4_cfg = _get_v4_auditor_cfg(cfg)
+
+    raw_args = auditor_cfg.get(
+        "headless_args",
+        [
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+        ],
+    )
+    launch_args = [str(a) for a in raw_args if str(a).strip()]
+    if v4_cfg.get("stealth_launch", True):
+        stealth_flag = "--disable-blink-features=AutomationControlled"
+        if stealth_flag not in launch_args:
+            launch_args.append(stealth_flag)
+
+    launch_kwargs: Dict[str, Any] = {
+        "headless": True,
+        "args": launch_args,
+    }
+    proxy_url = v4_cfg.get("proxy_url")
+    if isinstance(proxy_url, str) and proxy_url.strip():
+        launch_kwargs["proxy"] = {"server": proxy_url.strip()}
+    return launch_kwargs
+
+
+def _build_mobile_context_kwargs(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Builds Playwright browser.new_context kwargs with mobile settings and optional stealth headers."""
+    cfg = config or {}
+    auditor_cfg = cfg.get("auditor") or {}
+    v4_cfg = _get_v4_auditor_cfg(cfg)
+
+    mobile_user_agent = auditor_cfg.get(
+        "mobile_user_agent",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1",
+    )
+    mobile_viewport = auditor_cfg.get("mobile_viewport", {"width": 390, "height": 844})
+    ctx_kwargs: Dict[str, Any] = {
+        "user_agent": mobile_user_agent,
+        "viewport": mobile_viewport,
+        "is_mobile": True,
+        "has_touch": True,
+        "locale": "en-US",
+    }
+    if v4_cfg.get("stealth_launch", True):
+        ctx_kwargs["extra_http_headers"] = {"Accept-Language": "en-US,en;q=0.9"}
+    return ctx_kwargs
+
+
+def classify_url_pre_fetch(url: str, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Classifies directory/social URLs and branch subpage patterns before launching navigation."""
+    if not isinstance(url, str) or not url.strip():
+        return {"audit_confidence": None, "matched_domain": None, "is_branch_subpage": False}
+
+    target = url.strip()
+    if not target.startswith(("http://", "https://")):
+        target = f"https://{target}"
+
+    parsed = urllib.parse.urlparse(target)
+    hostname = (parsed.hostname or "").lower().strip(".")
+    parsed_path = (parsed.path or "").lower()
+
+    cfg = config or {}
+    v4_cfg = _get_v4_auditor_cfg(cfg)
+    raw_domains: List[Any] = []
+    raw_domains.extend(v4_cfg.get("directory_social_domains") or [])
+    raw_domains.extend((cfg.get("app") or {}).get("excluded_domains") or [])
+    raw_domains.extend((cfg.get("auditor") or {}).get("directory_blacklist") or [])
+    raw_domains.extend(cfg.get("directory_blacklist") or [])
+
+    domain_set: List[str] = []
+    seen_domains: Set[str] = set()
+    for d in raw_domains:
+        clean_d = str(d or "").strip().lower().lstrip(".")
+        if clean_d.startswith("www."):
+            clean_d = clean_d[4:]
+        if clean_d and clean_d not in seen_domains:
+            seen_domains.add(clean_d)
+            domain_set.append(clean_d)
+
+    matched_domain: Optional[str] = None
+    if hostname:
+        for dom in domain_set:
+            if hostname == dom or hostname.endswith(f".{dom}"):
+                matched_domain = dom
+                break
+
+    branch_patterns = v4_cfg.get("branch_subpage_patterns") or []
+    is_branch_subpage = any(
+        str(pat).strip().lower() in parsed_path
+        for pat in branch_patterns
+        if str(pat).strip()
+    )
+
+    return {
+        "audit_confidence": "directory_or_social_only" if matched_domain else None,
+        "matched_domain": matched_domain,
+        "is_branch_subpage": is_branch_subpage,
+    }
+
+
+def classify_access_outcome(
+    http_status: Any,
+    title: Any,
+    body_text: Any,
+    html: Any,
+    page_url: Any,
+    nav_error: Optional[str],
+    config: Optional[Dict[str, Any]],
+) -> str:
+    """
+    Deterministic Gate 0 access outcome classifier with strict mock/type safety.
+    Precedence: ssl_warning -> timeout_or_dead -> bot_blocked -> geo_or_waf_blocked -> parked_or_suspended -> clean.
+    """
+    v4_cfg = _get_v4_auditor_cfg(config)
+
+    status_int = (
+        http_status
+        if (isinstance(http_status, int) and not isinstance(http_status, bool))
+        else None
+    )
+    title_str = title if isinstance(title, str) else ""
+    body_str = body_text if isinstance(body_text, str) else ""
+    html_str = html if isinstance(html, str) else ""
+    url_str = page_url if isinstance(page_url, str) else ""
+    err_str = nav_error if isinstance(nav_error, str) else ""
+
+    err_lower = err_str.strip().lower()
+    if err_lower:
+        ssl_tokens = [str(t).strip().lower() for t in (v4_cfg.get("ssl_error_tokens") or []) if str(t).strip()]
+        if any(tok in err_lower for tok in ssl_tokens):
+            return "ssl_warning"
+        return "timeout_or_dead"
+
+    title_lower = title_str.lower()
+    body_lower = body_str.lower()
+    html_lower = html_str.lower()
+    url_lower = url_str.lower()
+    body_len = len(body_str.strip())
+    max_clean_chars = int(v4_cfg.get("waf_max_clean_text_chars", 2500))
+
+    # 3. bot_blocked
+    if "chrome-error:" in url_lower or any(frag in url_lower for frag in _BOT_CHALLENGE_URL_FRAGMENTS):
+        return "bot_blocked"
+    if any(ind in title_lower for ind in _BOT_CHALLENGE_TITLE_INDICATORS):
+        return "bot_blocked"
+
+    bot_sigs = [str(s).strip().lower() for s in (v4_cfg.get("bot_challenge_signatures") or []) if str(s).strip()]
+    has_active_challenge_marker = (
+        "challenges.cloudflare.com" in html_lower
+        or "cf-turnstile" in html_lower
+    )
+    if bot_sigs and (
+        any(sig in title_lower or sig in body_lower or sig in html_lower for sig in bot_sigs)
+        and (body_len <= max_clean_chars or has_active_challenge_marker)
+    ):
+        return "bot_blocked"
+
+    # 4. geo_or_waf_blocked
+    waf_statuses = {
+        int(s) for s in (v4_cfg.get("waf_block_http_statuses") or [])
+        if isinstance(s, int) and not isinstance(s, bool)
+    }
+    if status_int is not None and status_int in waf_statuses:
+        return "geo_or_waf_blocked"
+
+    waf_sigs = [str(s).strip().lower() for s in (v4_cfg.get("waf_block_signatures") or []) if str(s).strip()]
+    if waf_sigs and body_len <= max_clean_chars:
+        if any(sig in title_lower or sig in body_lower for sig in waf_sigs):
+            return "geo_or_waf_blocked"
+
+    # 5. parked_or_suspended
+    parked_sigs = [str(s).strip().lower() for s in (v4_cfg.get("parked_suspended_signatures") or []) if str(s).strip()]
+    if parked_sigs and body_len <= max_clean_chars:
+        if any(sig in title_lower or sig in body_lower for sig in parked_sigs):
+            return "parked_or_suspended"
+
+    return "clean"
+
+
+def _extract_indian_10_digit_mobile(raw_val: Any) -> Optional[str]:
+    """Normalizes and validates a 10-digit Indian mobile number starting with [6-9], rejecting toll-free/STD."""
+    if not raw_val:
+        return None
+    digits = re.sub(r"\D", "", str(raw_val))
+    if not digits or digits.startswith(("1800", "911800", "01800")):
+        return None
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10 and digits[0] in "6789":
+        return digits
+    return None
+
+
+def _collect_whatsapp_candidates(lead: Dict[str, Any]) -> List[str]:
+    """Collects WhatsApp URL/string values from top-level lead keys and JSON blobs."""
+    candidates: List[str] = []
+    for key in ("whatsapp_url", "whatsapp_link", "whatsapp"):
+        val = lead.get(key)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val.strip())
+
+    for blob_key in ("socials_json", "audit_json"):
+        raw_blob = lead.get(blob_key)
+        parsed: Any = None
+        if isinstance(raw_blob, dict):
+            parsed = raw_blob
+        elif isinstance(raw_blob, str) and raw_blob.strip():
+            try:
+                parsed = json.loads(raw_blob)
+            except Exception:
+                parsed = None
+        if isinstance(parsed, dict):
+            for key in ("whatsapp_url", "whatsapp_link", "whatsapp"):
+                val = parsed.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val.strip())
+    return candidates
+
+
+def is_valid_indian_mobile_or_whatsapp(lead: Dict[str, Any], config: Optional[Dict[str, Any]]) -> bool:
+    """Returns True when lead has a valid 10-digit [6-9] Indian mobile number or active Indian WhatsApp link."""
+    if not isinstance(lead, dict):
+        return False
+
+    line_type = (classifier.sanitize_text(lead.get("line_type")) or "").lower()
+    is_toll_free = (line_type == "toll-free")
+
+    for wa_raw in _collect_whatsapp_candidates(lead):
+        m = re.search(r"(?:wa\.me/|phone=)(\d+)", wa_raw, re.IGNORECASE)
+        wa_digits = m.group(1) if m else wa_raw
+        if _extract_indian_10_digit_mobile(wa_digits):
+            return True
+
+    if is_toll_free:
+        return False
+
+    has_phone_field = False
+    for key in ("clean_phone", "phone"):
+        raw_phone = lead.get(key)
+        if isinstance(raw_phone, str) and raw_phone.strip():
+            has_phone_field = True
+            if _extract_indian_10_digit_mobile(raw_phone):
+                return True
+
+    if not has_phone_field and classifier.has_actionable_indian_phone(lead, config):
+        return True
+    return False
+
+
+def is_contact_eligible(lead: Dict[str, Any], config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Country-aware contact eligibility check: US requires non-bot email; IN allows email or valid Indian mobile/WA."""
+    lead_dict = lead if isinstance(lead, dict) else {}
+    cfg = config or {}
+    v4_cfg = _get_v4_auditor_cfg(cfg)
+
+    raw_cc = str(lead_dict.get("country_code") or lead_dict.get("country") or "").strip().upper()
+    raw_phone = str(lead_dict.get("clean_phone") or lead_dict.get("phone") or "").strip()
+    is_in = (
+        raw_cc == "IN"
+        or classifier._is_indian_lead(lead_dict, cfg)
+        or raw_phone.startswith("+91")
+    )
+    country = "IN" if is_in else "US"
+
+    has_valid_email = False
+    for key in ("dm_email", "generic_email", "email"):
+        raw_val = lead_dict.get(key)
+        if not isinstance(raw_val, str) or not raw_val.strip():
+            continue
+        for part in raw_val.split(","):
+            cand = part.strip()
+            if cand and classifier.is_valid_non_bot_email(cand, cfg):
+                has_valid_email = True
+                break
+        if has_valid_email:
+            break
+
+    contact_gate_cfg = v4_cfg.get("contact_gate") or DEFAULT_V4_AUDITOR["contact_gate"]
+    rule = contact_gate_cfg.get(country) or {}
+
+    if has_valid_email:
+        return {
+            "eligible": True,
+            "country": country,
+            "channel": "email",
+            "reason": "valid_non_bot_email",
+        }
+
+    if bool(rule.get("allow_mobile_whatsapp", False)) and is_valid_indian_mobile_or_whatsapp(lead_dict, cfg):
+        return {
+            "eligible": True,
+            "country": country,
+            "channel": "mobile_whatsapp",
+            "reason": "valid_indian_mobile_or_whatsapp",
+        }
+
+    return {
+        "eligible": False,
+        "country": country,
+        "channel": "none",
+        "reason": f"missing_required_contact_for_{country.lower()}",
+    }
+
+
+def _save_quarantined_audit(
+    lead: Dict[str, Any],
+    lead_id: int,
+    audit_payload: Dict[str, Any],
+    config: Dict[str, Any],
+    db_path: str,
+) -> None:
+    """Classifies and persists a Gate 0 quarantined/short-circuited audit payload."""
+    phone_line_type = audit_payload.get("line_type") or classify_phone_line(lead.get("clean_phone"), db_path=db_path)
+    audit_payload["line_type"] = phone_line_type
+    lead_enriched = {**lead, "line_type": phone_line_type}
+    status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
+    if _should_preserve_status(lead):
+        status = lead["status"]
+        status_reason = lead.get("status_reason") or status_reason
+    database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
+
+
+async def _read_gate0_page_state(page: Any, response: Any = None) -> Tuple[Optional[int], str, str, str, str]:
+    """Safely extracts status, title, body_text, html, and current URL without crashing on mock objects."""
+    raw_status = getattr(response, "status", None) if response is not None else None
+    http_status = raw_status if (isinstance(raw_status, int) and not isinstance(raw_status, bool)) else None
+
+    title = ""
+    try:
+        raw_title = await page.title()
+        if isinstance(raw_title, str):
+            title = raw_title
+    except Exception:
+        pass
+
+    raw_url = getattr(page, "url", "")
+    page_url = raw_url if isinstance(raw_url, str) else ""
+
+    body_text = ""
+    try:
+        raw_body = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
+        if isinstance(raw_body, str):
+            body_text = raw_body
+    except Exception:
+        pass
+
+    html = ""
+    try:
+        raw_html = await page.content()
+        if isinstance(raw_html, str):
+            html = raw_html
+    except Exception:
+        pass
+
+    return http_status, title, body_text, html, page_url
+
+
 async def audit_single_site(
     context: BrowserContext,
     lead: Dict[str, Any],
@@ -1659,6 +2599,9 @@ async def audit_single_site(
     if not url.startswith(("http://", "https://")):
         url = f"https://{url}"
 
+    pre_check = classify_url_pre_fetch(url, config)
+    is_branch_subpage = bool(pre_check.get("is_branch_subpage", False))
+
     total_bytes = 0
     capturing_homepage_bytes = True
     matched_ad_signals: Dict[str, Set[str]] = {}
@@ -1666,6 +2609,34 @@ async def audit_single_site(
 
     async with semaphore:
         logging.info(f"Auditing [{lead_id}]: {url}")
+        if pre_check.get("audit_confidence") == "directory_or_social_only":
+            logging.info(f"Target [{lead_id}] short-circuited pre-fetch as directory/social URL ({url}).")
+            audit_payload = {
+                "audit_completed": True,
+                "has_website": True,
+                "is_unreachable": False,
+                "is_bot_gated": False,
+                "audit_confidence": "directory_or_social_only",
+                "is_branch_subpage": False,
+                "load_time_sec": 0.0,
+                "ttfb_ms": 0,
+                "page_weight_mb": 0.0,
+                "dom_nodes": 0,
+                "mobile_broken": 0,
+                "cms_detected": "Directory / Social Profile",
+                "failed_major_test": 0,
+                "flaw_codes": [],
+                "flaw_labels": [],
+                "primary_flaw_label": "Directory or social profile only (no custom website)",
+                "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                "is_chain": 0,
+                "audit_receipts_json": "[]",
+                "screenshot_path": None,
+                "desktop_screenshot_path": None,
+            }
+            _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
+            return True
+
         page = await context.new_page()
         await page.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
 
@@ -1704,26 +2675,34 @@ async def audit_single_site(
         page_timeout_ms = auditor_cfg.get("page_timeout_ms", 25000)
         hydration_wait_ms = auditor_cfg.get("hydration_wait_ms", 4000)
 
+        v4_cfg = _get_v4_auditor_cfg(config)
+        cap_cfg = _get_v4_capture_cfg(config)
+        waf_statuses = {
+            int(s) for s in (v4_cfg.get("waf_block_http_statuses") or [])
+            if isinstance(s, int) and not isinstance(s, bool)
+        }
+        heavy_media_detected = False
+        desktop_screenshot_path: Optional[str] = None
+
         try:
             try:
                 t_start = time.perf_counter()
                 timed_out_load = False
+                nav_response = None
                 try:
-                    await page.goto(url, timeout=page_timeout_ms, wait_until="load")
+                    nav_response = await page.goto(url, timeout=page_timeout_ms, wait_until="domcontentloaded")
                 except Exception as nav_err:
-                    err_str = str(nav_err).lower()
-                    if "timeout" in err_str:
-                        timed_out_load = True
-                        logging.info(f"Page load timed out after {page_timeout_ms}ms for [{lead_id}]: {url}. Proceeding to evaluate rendered DOM...")
-                    else:
-                        logging.info(f"Target [{lead_id}] unreachable / dead domain ({url}): {nav_err}")
-                        phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
-                        lead_enriched = {**lead, "line_type": phone_line_type}
-                        unreach_label = f"Dead Domain / Site Unreachable: {str(nav_err)[:50]}"
+                    nav_err_str = str(nav_err)
+                    nav_outcome = classify_access_outcome(None, "", "", "", "", nav_err_str, config)
+                    if nav_outcome == "ssl_warning":
+                        logging.info(f"Target [{lead_id}] SSL certificate warning ({url}): {nav_err}")
                         audit_payload = {
                             "audit_completed": True,
                             "has_website": True,
                             "is_unreachable": True,
+                            "is_bot_gated": False,
+                            "audit_confidence": "ssl_warning",
+                            "is_branch_subpage": is_branch_subpage,
                             "load_time_sec": -1.0,
                             "ttfb_ms": -1,
                             "page_weight_mb": 0.0,
@@ -1731,82 +2710,85 @@ async def audit_single_site(
                             "mobile_broken": 0,
                             "cms_detected": "Unknown",
                             "failed_major_test": 1,
-                            "flaw_codes": ["dead_domain"],
-                            "flaw_labels": [unreach_label],
-                            "primary_flaw_label": unreach_label,
-                            "line_type": phone_line_type,
+                            "flaw_codes": ["ssl_warning"],
+                            "flaw_labels": ["SSL certificate security warning"],
+                            "primary_flaw_label": "SSL certificate security warning",
                             "ad_signals_json": format_ad_signals_json(matched_ad_signals),
                             "is_chain": 0,
+                            "audit_receipts_json": json.dumps(
+                                ["Site shows a browser SSL security warning instead of loading cleanly."],
+                                separators=(",", ":"),
+                            ),
+                            "screenshot_path": None,
+                            "desktop_screenshot_path": None,
                         }
-                        status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
-                        if _should_preserve_status(lead):
-                            status = lead["status"]
-                            status_reason = lead.get("status_reason") or status_reason
-                        database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
+                        _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                         return True
 
+                    logging.info(f"Target [{lead_id}] unreachable / dead domain ({url}): {nav_err}")
+                    unreach_label = f"Dead Domain / Site Unreachable: {nav_err_str[:50]}"
+                    audit_payload = {
+                        "audit_completed": True,
+                        "has_website": True,
+                        "is_unreachable": True,
+                        "audit_confidence": "timeout_or_dead",
+                        "is_branch_subpage": is_branch_subpage,
+                        "load_time_sec": -1.0,
+                        "ttfb_ms": -1,
+                        "page_weight_mb": 0.0,
+                        "dom_nodes": 0,
+                        "mobile_broken": 0,
+                        "cms_detected": "Unknown",
+                        "failed_major_test": 1,
+                        "flaw_codes": ["dead_domain"],
+                        "flaw_labels": [unreach_label],
+                        "primary_flaw_label": unreach_label,
+                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                        "is_chain": 0,
+                        "desktop_screenshot_path": None,
+                    }
+                    _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
+                    return True
+
                 wall_clock_elapsed = time.perf_counter() - t_start
+                nav_elapsed_ms = wall_clock_elapsed * 1000.0
 
-                # Bounded hydration wait: wait for networkidle or poll until content stabilizes
-                hydration_deadline = asyncio.get_event_loop().time() + (hydration_wait_ms / 1000.0)
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=min(3000, hydration_wait_ms))
-                except Exception:
-                    pass
+                raw_nav_status = getattr(nav_response, "status", None) if nav_response is not None else None
+                nav_status_int = (
+                    raw_nav_status
+                    if (isinstance(raw_nav_status, int) and not isinstance(raw_nav_status, bool))
+                    else None
+                )
 
-                last_dom_count = -1
-                last_text_len = -1
-                while asyncio.get_event_loop().time() < hydration_deadline:
-                    try:
-                        dom_stats = await page.evaluate("""() => {
-                            const textLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
-                            const nodeCount = document.querySelectorAll('*').length;
-                            return { textLen, nodeCount };
-                        }""")
-                        curr_text_len = dom_stats.get("textLen", 0)
-                        curr_node_count = dom_stats.get("nodeCount", 0)
+                if nav_status_int is None or nav_status_int not in waf_statuses:
+                    settle_info = await _settle_page_after_navigation(page, config, nav_elapsed_ms)
+                    heavy_media_detected = bool(settle_info.get("heavy_media_detected", False))
 
-                        if curr_text_len >= 200 and curr_node_count == last_dom_count and curr_text_len == last_text_len:
-                            break
-
-                        last_dom_count = curr_node_count
-                        last_text_len = curr_text_len
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.5)
-
-                # Freeze total_bytes after homepage load & hydration before scrolling or subpage visits
+                # Freeze total_bytes after homepage load & settle before scrolling or subpage visits
                 capturing_homepage_bytes = False
 
-                # Check if challenge / security interstitial screen
-                challenge_indicators = [
-                    "robot challenge screen", "just a moment", "attention required",
-                    "security check", "verify you are human", "sgcaptcha",
-                    "one moment, please", "one moment", "ddos-guard",
-                    "checking your browser", "ray id:", "cloudflare"
-                ]
-                title = (await page.title()).lower()
-                cur_url = page.url.lower()
+                # Gate 0 post-navigation quarantine check (before 6-pillar DOM eval and screenshots)
+                http_status, title, body_text, html_probe, cur_url = await _read_gate0_page_state(page, nav_response)
+                gate0_outcome = classify_access_outcome(http_status, title, body_text, html_probe, cur_url, None, config)
 
-                if any(ind in title for ind in challenge_indicators) or any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea", "/challenge-platform/"]):
+                if gate0_outcome == "bot_blocked":
                     logging.info(f"Security challenge screen detected for [{lead_id}]: {url}. Waiting for resolution...")
                     for _ in range(5):
                         await page.wait_for_timeout(1000)
-                        title = (await page.title()).lower()
-                        cur_url = page.url.lower()
-                        if not any(ind in title for ind in challenge_indicators) and not any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea"]):
+                        http_status, title, body_text, html_probe, cur_url = await _read_gate0_page_state(page, nav_response)
+                        gate0_outcome = classify_access_outcome(http_status, title, body_text, html_probe, cur_url, None, config)
+                        if gate0_outcome != "bot_blocked":
                             break
 
-                # If still gated by host firewall or net error
-                if any(ind in title for ind in challenge_indicators) or any(ind in cur_url for ind in [".well-known/sgcaptcha", ".well-known/captcha", "captcha.mysitearea"]) or "chrome-error:" in cur_url:
-                    logging.info(f"Target [{lead_id}] is gated by host security challenge / firewall ({page.url}).")
-                    phone_line_type = classify_phone_line(lead.get("clean_phone"), db_path=db_path)
-                    lead_enriched = {**lead, "line_type": phone_line_type}
+                if gate0_outcome == "bot_blocked":
+                    logging.info(f"Target [{lead_id}] is gated by host security challenge / firewall ({cur_url or page.url}).")
                     audit_payload = {
                         "audit_completed": True,
                         "has_website": True,
                         "is_unreachable": False,
                         "is_bot_gated": True,
+                        "audit_confidence": "bot_blocked",
+                        "is_branch_subpage": is_branch_subpage,
                         "load_time_sec": 1.0,
                         "ttfb_ms": 200,
                         "page_weight_mb": 0.05,
@@ -1815,18 +2797,75 @@ async def audit_single_site(
                         "cms_detected": "Protected (Host Security / Cloudflare / SiteGround)",
                         "failed_major_test": 0,
                         "flaw_codes": ["bot_challenge_gated"],
-                        "flaw_labels": ["Protected by Host Security / Bot Gate (Manual Verification Required)"],
+                        "flaw_labels": [],
                         "primary_flaw_label": "Protected by Host Security / Bot Gate (Manual Verification Required)",
-                        "line_type": phone_line_type,
                         "ad_signals_json": format_ad_signals_json(matched_ad_signals),
                         "is_chain": 0,
+                        "audit_receipts_json": "[]",
+                        "screenshot_path": None,
+                        "desktop_screenshot_path": None,
                     }
-                    status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
-                    if _should_preserve_status(lead):
-                        status = lead["status"]
-                        status_reason = lead.get("status_reason") or status_reason
-                    database.update_lead_audit(lead_id, audit_payload, status, status_reason, priority_score, db_path=db_path)
+                    _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                     return True
+
+                if gate0_outcome == "geo_or_waf_blocked":
+                    logging.info(f"Target [{lead_id}] quarantined as geo_or_waf_blocked (status={http_status}, url={cur_url or url}).")
+                    audit_payload = {
+                        "audit_completed": True,
+                        "has_website": True,
+                        "is_unreachable": False,
+                        "is_bot_gated": False,
+                        "audit_confidence": "geo_or_waf_blocked",
+                        "is_branch_subpage": is_branch_subpage,
+                        "load_time_sec": -1.0,
+                        "ttfb_ms": -1,
+                        "page_weight_mb": 0.0,
+                        "dom_nodes": 0,
+                        "mobile_broken": 0,
+                        "cms_detected": "Blocked (WAF / Geo)",
+                        "failed_major_test": 0,
+                        "flaw_codes": [],
+                        "flaw_labels": [],
+                        "primary_flaw_label": "",
+                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                        "is_chain": 0,
+                        "audit_receipts_json": "[]",
+                        "screenshot_path": None,
+                        "desktop_screenshot_path": None,
+                    }
+                    _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
+                    return True
+
+                if gate0_outcome == "parked_or_suspended":
+                    logging.info(f"Target [{lead_id}] quarantined as parked_or_suspended ({cur_url or url}).")
+                    audit_payload = {
+                        "audit_completed": True,
+                        "has_website": True,
+                        "is_unreachable": False,
+                        "is_bot_gated": False,
+                        "audit_confidence": "parked_or_suspended",
+                        "is_branch_subpage": is_branch_subpage,
+                        "load_time_sec": -1.0,
+                        "ttfb_ms": -1,
+                        "page_weight_mb": 0.0,
+                        "dom_nodes": 0,
+                        "mobile_broken": 0,
+                        "cms_detected": "Parked / Suspended",
+                        "failed_major_test": 1,
+                        "flaw_codes": ["parked_or_suspended"],
+                        "flaw_labels": ["Parked or suspended domain"],
+                        "primary_flaw_label": "Parked or suspended domain",
+                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                        "is_chain": 0,
+                        "audit_receipts_json": "[]",
+                        "screenshot_path": None,
+                        "desktop_screenshot_path": None,
+                    }
+                    _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
+                    return True
+
+                # Dismiss cookie/modal overlays on clean pages before scroll/capture/DOM checks
+                await _dismiss_common_overlays(page, config)
 
                 # Scroll down to trigger lazy loading of images, footer content, social links, and forms
                 try:
@@ -1838,12 +2877,89 @@ async def audit_single_site(
                 except Exception:
                     pass
 
+                mobile_quality = int(cap_cfg.get("mobile_jpeg_quality", screenshots_cfg.get("quality", 80)))
+                mobile_meta: Dict[str, Any] = {}
                 screenshot_path = await capture_mobile_screenshot(
                     page,
                     lead_id=lead_id,
                     screenshots_cfg=screenshots_cfg,
                     screenshots_dir=screenshots_dir,
+                    quality=mobile_quality,
+                    animations="disabled",
+                    capture_meta=mobile_meta,
                 )
+
+                if cap_cfg.get("blank_screen_check", True) and mobile_meta.get("bytes"):
+                    blank_check = _is_blank_image_bytes(mobile_meta["bytes"], config)
+                    if blank_check.get("is_blank"):
+                        await page.wait_for_timeout(int(cap_cfg.get("blank_retry_wait_ms", 2000)))
+                        await _dismiss_common_overlays(page, config)
+                        retry_meta: Dict[str, Any] = {}
+                        screenshot_path = await capture_mobile_screenshot(
+                            page,
+                            lead_id=lead_id,
+                            screenshots_cfg=screenshots_cfg,
+                            screenshots_dir=screenshots_dir,
+                            quality=mobile_quality,
+                            animations="disabled",
+                            capture_meta=retry_meta,
+                        )
+                        retry_bytes = retry_meta.get("bytes", b"")
+                        retry_blank = (
+                            _is_blank_image_bytes(retry_bytes, config)
+                            if retry_bytes
+                            else {"is_blank": True, "reason": "empty_retry"}
+                        )
+                        if retry_blank.get("is_blank"):
+                            for p_key in (retry_meta.get("abs_path"), mobile_meta.get("abs_path")):
+                                if p_key and os.path.exists(p_key):
+                                    try:
+                                        os.remove(p_key)
+                                    except Exception:
+                                        pass
+                            logging.info(f"Target [{lead_id}] quarantined as blank_capture ({retry_blank.get('reason')}).")
+                            audit_payload = {
+                                "audit_completed": True,
+                                "has_website": True,
+                                "is_unreachable": False,
+                                "is_bot_gated": False,
+                                "audit_confidence": "blank_capture",
+                                "is_branch_subpage": is_branch_subpage,
+                                "load_time_sec": -1.0,
+                                "ttfb_ms": -1,
+                                "page_weight_mb": 0.0,
+                                "dom_nodes": 0,
+                                "mobile_broken": 0,
+                                "cms_detected": "Unknown",
+                                "failed_major_test": 0,
+                                "flaw_codes": [],
+                                "flaw_labels": [],
+                                "primary_flaw_label": "",
+                                "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+                                "is_chain": 0,
+                                "audit_receipts_json": "[]",
+                                "screenshot_path": None,
+                                "desktop_screenshot_path": None,
+                            }
+                            _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
+                            return True
+
+                if screenshots_cfg.get("enabled", True) and cap_cfg.get("enable_desktop_capture", True):
+                    mobile_abs_p, mobile_rel_p = resolve_screenshot_paths(
+                        lead_id=lead_id,
+                        configured_dir=screenshots_cfg.get("dir", "data/screenshots"),
+                        screenshots_dir=screenshots_dir,
+                    )
+                    desktop_abs_p = str(Path(mobile_abs_p).with_name(f"{Path(mobile_abs_p).stem}_desktop.jpg"))
+                    desktop_rel_p = f"{Path(mobile_rel_p).parent.as_posix()}/{Path(mobile_rel_p).stem}_desktop.jpg"
+                    saved_desktop = await _capture_desktop_capped_screenshot(
+                        getattr(context, "browser", None),
+                        url,
+                        desktop_abs_p,
+                        config,
+                    )
+                    if saved_desktop:
+                        desktop_screenshot_path = desktop_rel_p
             finally:
                 try:
                     page.remove_listener("request", on_request)
@@ -2149,10 +3265,15 @@ async def audit_single_site(
                 "form_url": metrics.get("form_url") or lead.get("form_url"),
                 "line_type": phone_line_type or lead.get("line_type"),
                 "screenshot_path": screenshot_path,
+                "desktop_screenshot_path": desktop_screenshot_path,
+                "audit_confidence": "clean",
+                "is_branch_subpage": is_branch_subpage,
                 "ad_signals_json": ad_signals_json,
                 "is_chain": is_chain,
                 "audit_receipts_json": audit_receipts_json,
             }
+            if heavy_media_detected:
+                audit_payload["heavy_media_slow_load"] = True
 
             lead_enriched = {
                 **lead,
@@ -2283,6 +3404,7 @@ def _audit_no_website_single_lead(
         "primary_flaw_label": "No Website Present",
         "line_type": phone_line_type or lead.get("line_type") or "Unknown",
         "is_chain": 0,
+        "desktop_screenshot_path": None,
         "audit_receipts_json": json.dumps(build_audit_receipts(pillar_results), separators=(",", ":")),
     }
     status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
@@ -2381,41 +3503,27 @@ async def run_site_auditor(
     logging.info(f"Found {len(leads_to_audit)} websites to audit (re_audit={re_audit}). Concurrency limit: {concurrency}")
     semaphore = asyncio.Semaphore(concurrency)
 
-    auditor_cfg = config.get("auditor", {})
-    launch_args = auditor_cfg.get(
-        "headless_args",
-        [
-            "--disable-blink-features=AutomationControlled",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu"
-        ]
-    )
-    mobile_user_agent = auditor_cfg.get(
-        "mobile_user_agent",
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1"
-    )
-    mobile_viewport = auditor_cfg.get(
-        "mobile_viewport",
-        {"width": 390, "height": 844}
-    )
+    cap_cfg = _get_v4_capture_cfg(config)
+    recycle_interval = max(1, int(cap_cfg.get("context_recycle_interval", 25)))
+    launch_kwargs = _build_chromium_launch_kwargs(config)
+    context_kwargs = _build_mobile_context_kwargs(config)
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True,
-            args=launch_args
-        )
-        context = await browser.new_context(
-            user_agent=mobile_user_agent,
-            viewport=mobile_viewport,
-            is_mobile=True,
-            has_touch=True,
-            locale="en-US"
-        )
-        tasks = [audit_single_site(context, lead, config, semaphore, screenshots_dir=screenshots_dir) for lead in leads_to_audit]
-        await asyncio.gather(*tasks)
-        await context.close()
-        await browser.close()
+        browser = await p.chromium.launch(**launch_kwargs)
+        try:
+            for start in range(0, len(leads_to_audit), recycle_interval):
+                chunk = leads_to_audit[start : start + recycle_interval]
+                context = await browser.new_context(**context_kwargs)
+                try:
+                    tasks = [
+                        audit_single_site(context, lead, config, semaphore, screenshots_dir=screenshots_dir)
+                        for lead in chunk
+                    ]
+                    await asyncio.gather(*tasks)
+                finally:
+                    await context.close()
+        finally:
+            await browser.close()
 
     logging.info("--- Site Audits & Routing Pass Complete ---")
 
@@ -2450,30 +3558,11 @@ def _resolve_auditor_config(
 
 async def _launch_mobile_browser(playwright_obj: Any, config: Dict[str, Any]) -> Tuple[Any, Any]:
     """Launches a mobile Chromium browser and context for Path A auditing."""
-    auditor_cfg = config.get("auditor", {})
-    launch_args = auditor_cfg.get(
-        "headless_args",
-        [
-            "--disable-blink-features=AutomationControlled",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-        ],
-    )
-    mobile_user_agent = auditor_cfg.get(
-        "mobile_user_agent",
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1",
-    )
-    mobile_viewport = auditor_cfg.get("mobile_viewport", {"width": 390, "height": 844})
-    browser = await playwright_obj.chromium.launch(headless=True, args=launch_args)
+    launch_kwargs = _build_chromium_launch_kwargs(config)
+    context_kwargs = _build_mobile_context_kwargs(config)
+    browser = await playwright_obj.chromium.launch(**launch_kwargs)
     try:
-        context = await browser.new_context(
-            user_agent=mobile_user_agent,
-            viewport=mobile_viewport,
-            is_mobile=True,
-            has_touch=True,
-            locale="en-US",
-        )
+        context = await browser.new_context(**context_kwargs)
     except Exception:
         await browser.close()
         raise

@@ -1097,5 +1097,112 @@
         "Restaurant"
       ]
     }
+  },
+  "v4_auditor": {
+    "proxy_url": null,
+    "stealth_launch": true,
+    "stealth_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "directory_social_domains": [
+      "linktr.ee",
+      "facebook.com",
+      "fb.com",
+      "instagram.com",
+      "practo.com",
+      "justdial.com",
+      "yelp.com",
+      "vagaro.com",
+      "book.squareup.com",
+      "calendly.com",
+      "sulekha.com",
+      "indiamart.com",
+      "houzz.com",
+      "zocdoc.com",
+      "healthgrades.com",
+      "avvo.com"
+    ],
+    "branch_subpage_patterns": [
+      "/locations/",
+      "/location/",
+      "/branches/",
+      "/branch/",
+      "/clinics/",
+      "/stores/",
+      "/find-a-location"
+    ],
+    "waf_block_http_statuses": [403, 406, 429, 503],
+    "waf_block_signatures": [
+      "attention required! | cloudflare",
+      "sorry, you have been blocked",
+      "access denied",
+      "your access to this site has been limited",
+      "not available in your country",
+      "not available in your region",
+      "request blocked",
+      "incapsula incident",
+      "sucuri website firewall",
+      "error 1020",
+      "error 1009"
+    ],
+    "bot_challenge_signatures": [
+      "just a moment...",
+      "checking your browser",
+      "verify you are human",
+      "challenges.cloudflare.com",
+      "cf-turnstile",
+      "hcaptcha.com",
+      "g-recaptcha",
+      "please enable cookies"
+    ],
+    "waf_max_clean_text_chars": 2500,
+    "parked_suspended_signatures": [
+      "buy this domain",
+      "this domain is for sale",
+      "domain is parked",
+      "hugedomains",
+      "sedoparking",
+      "godaddy.com/domainsearch",
+      "account suspended",
+      "index of /"
+    ],
+    "ssl_error_tokens": [
+      "ERR_CERT_DATE_INVALID",
+      "ERR_CERT_AUTHORITY_INVALID",
+      "ERR_CERT_COMMON_NAME_INVALID",
+      "ERR_CERT_REVOKED",
+      "ERR_SSL_PROTOCOL_ERROR",
+      "ERR_SSL_VERSION_OR_CIPHER_MISMATCH"
+    ],
+    "contact_gate": {
+      "US": {
+        "require_valid_non_bot_email": true,
+        "allow_mobile_whatsapp": false
+      },
+      "IN": {
+        "require_valid_non_bot_email": false,
+        "allow_mobile_whatsapp": true
+      }
+    },
+    "capture": {
+      "enable_desktop_capture": true,
+      "settle_wait_ms": 3500,
+      "heavy_media_load_ms": 4500,
+      "dismiss_overlays": true,
+      "overlay_max_clicks": 2,
+      "overlay_click_timeout_ms": 500,
+      "blank_screen_check": true,
+      "blank_retry_wait_ms": 2000,
+      "blank_stddev_threshold": 4.5,
+      "blank_dominant_ratio_threshold": 0.94,
+      "blank_min_jpeg_bytes": 4500,
+      "mobile_jpeg_quality": 80,
+      "desktop_viewport": {"width": 1280, "height": 800},
+      "desktop_max_height_px": 3600,
+      "desktop_clamp_above_px": 10000,
+      "desktop_scroll_step_px": 700,
+      "desktop_scroll_pause_ms": 150,
+      "desktop_jpeg_quality": 80,
+      "desktop_timeout_ms": 15000,
+      "context_recycle_interval": 25
+    }
   }
 }

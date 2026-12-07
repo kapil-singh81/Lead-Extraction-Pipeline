@@ -3759,7 +3759,6 @@ async def get_master_leads_view(
 
 
 _ALLOWED_V4_FOLLOWUP_EVENTS = {"followup_1_sent", "followup_2_sent", "replied", "bounced", "opted_out"}
-_STD_FOLLOWUP_CHANNELS = {"email", "whatsapp", "wa", "wb", "fb", "facebook", "linkedin"}
 
 
 def _build_followups_page_context(

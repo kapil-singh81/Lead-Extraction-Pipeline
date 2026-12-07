@@ -445,7 +445,7 @@ goto menu
 
 :do_health_check
 echo.
-echo [*] Running system, database, API key, Gmail/SMTP, and Playwright health checks...
+echo [*] Running system, database, v4 schema, API key, SMTP, and Playwright health checks...
 "%VENV_PY%" scripts\config_and_health.py --health
 set "HEALTH_ERR=!errorlevel!"
 echo.
@@ -457,7 +457,7 @@ exit /b !HEALTH_ERR!
 :check_venv
 if not exist "%VENV_PY%" exit /b 1
 if not exist "venv\Scripts\activate.bat" exit /b 1
-"%VENV_PY%" -c "import os, pathlib, sys; v=pathlib.Path('venv'); act=pathlib.Path('venv/Scripts/activate.bat').read_text(encoding='utf-8', errors='ignore'); ok=os.path.samefile(sys.prefix, v) and (os.path.normcase(os.path.abspath(v)) in os.path.normcase(act)); import fastapi, uvicorn, jinja2, playwright; raise SystemExit(0 if ok else 1)" >nul 2>&1
+"%VENV_PY%" -c "import os, pathlib, sys; v=pathlib.Path('venv'); act=pathlib.Path('venv/Scripts/activate.bat').read_text(encoding='utf-8', errors='ignore'); ok=os.path.samefile(sys.prefix, v) and (os.path.normcase(os.path.abspath(v)) in os.path.normcase(act)); import fastapi, uvicorn, jinja2, playwright, PIL, dns; raise SystemExit(0 if ok else 1)" >nul 2>&1
 exit /b %errorlevel%
 
 :ensure_venv_for_menu

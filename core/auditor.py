@@ -1,22 +1,19 @@
 import asyncio
 import base64
 import hashlib
-import inspect
-import io
 import json
 import logging
 import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional, Set, Union
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from playwright.async_api import async_playwright, Browser, BrowserContext
+from playwright.async_api import async_playwright, BrowserContext
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:

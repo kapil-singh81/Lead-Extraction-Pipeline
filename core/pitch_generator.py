@@ -691,11 +691,6 @@ def _clean_ai_pitch_payload(pitches: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _sanitize_em_dashes_in_payload(pitches: Dict[str, Any]) -> Dict[str, Any]:
-    """Backward-compatible wrapper delegating to _clean_ai_pitch_payload."""
-    return _clean_ai_pitch_payload(pitches)
-
-
 def validate_ai_pitch_payload(
     payload: Dict[str, Any],
     lead: Optional[Dict[str, Any]] = None,
@@ -1977,17 +1972,6 @@ def get_highest_priority_flaw(lead: Dict[str, Any]) -> Tuple[Optional[str], Opti
 
     variants = get_flaw_variants(chosen_key, audit)
     return chosen_key, variants
-
-
-def translate_flaw(lead: Dict[str, Any]) -> str:
-    """
-    Translates the single highest-priority technical flaw into plain-English contractor terminology.
-    Returns the 'direct' variant or '' if no verified flaw exists.
-    """
-    _, variants = get_highest_priority_flaw(lead)
-    if variants:
-        return variants.get("direct", "")
-    return ""
 
 
 def extract_phone_digits(lead: Dict[str, Any]) -> Optional[str]:

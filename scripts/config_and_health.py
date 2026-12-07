@@ -5,7 +5,6 @@ comprehensive system, SQLite WAL, Playwright, Gemini API key, and Gmail/SMTP hea
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import smtplib
@@ -19,7 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import database, email_sender, pitch_generator
+from core import database, email_sender, pitch_generator, v4_preflight
 
 _PLACEHOLDER_MARKERS = (
     "your-gemini",
@@ -256,8 +255,8 @@ def run_health_checks(
     # 1. Python Packages & Playwright Chromium check
     pkg_ok = True
     try:
-        import fastapi, uvicorn, jinja2, httpx, playwright  # noqa: F401
-        print("[PKG]  FastAPI, Uvicorn, Jinja2, HTTPX, Playwright : OK")
+        import fastapi, uvicorn, jinja2, httpx, playwright, PIL, dns  # noqa: F401
+        print("[PKG]  FastAPI, Uvicorn, Jinja2, HTTPX, Playwright, Pillow, dnspython : OK")
     except Exception as exc:
         pkg_ok = False
         critical_failures += 1
@@ -291,10 +290,15 @@ def run_health_checks(
             cols = {r[1] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
             req_cols = ("screenshot_path", "audit_receipts_json", "deal_tier", "deal_stage", "ai_pitches_json", "maps_sponsored")
             v3_ok = all(c in cols for c in req_cols)
-            db_ok = v3_ok
+            missing_v4 = [c for c in v4_preflight.REQUIRED_V4_COLUMNS if c not in cols]
+            v4_ok = len(missing_v4) == 0
+            db_ok = v3_ok and v4_ok
             print(f"[DB]   SQLite WAL ({db_raw})    : {'OK' if wal_ok else 'WARN (not WAL)'} | Leads: {leads_n} | NANPA: {nanpa_n}")
             print(f"[DB]   v3 Schema Columns                           : {'OK' if v3_ok else 'Missing'}")
-            if not v3_ok:
+            print(f"[DB]   v4 Schema Columns                           : {'OK' if v4_ok else 'Missing (' + ', '.join(missing_v4[:4]) + ')'}")
+            if any(m in str(db_file.resolve()).lower() for m in ("onedrive", "dropbox", "google drive", "icloud")):
+                print("[DB]   Cloud-Sync Path Notice                      : WARN (DB is inside a cloud-synced folder)")
+            if not v3_ok or not v4_ok:
                 critical_failures += 1
         except Exception as exc:
             critical_failures += 1

@@ -46,6 +46,11 @@
         <a href="/" class="nav-item {% if active_nav == 'queue' %}active{% endif %}">
           <span>🎯</span> Daily Queue
         </a>
+        <a href="/followups" class="nav-item {% if active_nav == 'followups' %}active{% endif %}">
+          <span>🔔</span> Follow-Ups Today
+          {% set _fu_cnt = followups_due_today_count if followups_due_today_count is defined else get_followups_due_today_count() %}
+          <span class="nav-count-badge">{{ _fu_cnt }}</span>
+        </a>
         <a href="/contacted" class="nav-item {% if active_nav == 'contacted' %}active{% endif %}">
           <span>📞</span> Contacted Leads
         </a>

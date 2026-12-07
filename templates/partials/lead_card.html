@@ -318,6 +318,7 @@
     {% set ai_ctrl = get_ai_pitch_controls() %}
     {% set cur_ai_model = selected_ai_model | default('auto') %}
     {% set cur_ai_key = selected_ai_key_slot | default('auto') %}
+    {% set active_outreach_tab = default_outreach_tab | default('day1') %}
     {% set is_v4_quarantined = (lead.lead_lane == 'lane_quarantine_blocked') or (lead.audit_confidence in ['geo_or_waf_blocked', 'bot_blocked', 'blank_capture']) %}
     {% set is_v4_modern_skipped = (not is_v4_quarantined) and (lead.lead_lane == 'lane_skip_modern_or_locked') %}
     <div class="pitch-cockpit-container">
@@ -330,9 +331,9 @@
             {% endif %}
             {% if lead.ai_pitches and lead.ai_pitches.pitches %}
             <div class="v4-outreach-tabs" role="tablist" aria-label="Outreach cadence tabs">
-              <button type="button" class="v4-outreach-tab active" data-outreach-tab="day1">Day 1 (Email &amp; DM)</button>
-              <button type="button" class="v4-outreach-tab" data-outreach-tab="followup1">Follow-Up 1</button>
-              <button type="button" class="v4-outreach-tab" data-outreach-tab="followup2">Follow-Up 2</button>
+              <button type="button" class="v4-outreach-tab {% if active_outreach_tab == 'day1' %}active{% endif %}" data-outreach-tab="day1">Day 1 (Email &amp; DM)</button>
+              <button type="button" class="v4-outreach-tab {% if active_outreach_tab == 'followup1' %}active{% endif %}" data-outreach-tab="followup1">Follow-Up 1</button>
+              <button type="button" class="v4-outreach-tab {% if active_outreach_tab == 'followup2' %}active{% endif %}" data-outreach-tab="followup2">Follow-Up 2</button>
             </div>
             {% endif %}
             {% if lead.ai_pitches %}
@@ -453,9 +454,63 @@
         </div>
         {% endif %}
 
+        {% if is_followups_page %}
+        <div class="v4-followup-action-strip">
+          <span class="v4-fu-strip-label">
+            {{ "Follow-Up 2 Due" if lead.due_followup_number == 2 else "Follow-Up 1 Due" }}
+            {% if lead.followup_channel %} • {{ lead.followup_channel | replace('_', ' ') | title }}{% endif %}
+          </span>
+          <div class="v4-fu-strip-buttons">
+            {% if lead.due_followup_number == 2 %}
+            <button type="button" class="btn-action btn-channel"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "followup_2_sent", "from_followups": "1", "ref_date": "{{ ref_date | default('') }}", "filter_channel": "{{ active_channel | default('all') }}"}'
+                    hx-target="#followups-workspace"
+                    hx-select="#followups-workspace"
+                    hx-swap="outerHTML">
+              ✓ Log FU2 Sent
+            </button>
+            {% else %}
+            <button type="button" class="btn-action btn-channel"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "followup_1_sent", "from_followups": "1", "ref_date": "{{ ref_date | default('') }}", "filter_channel": "{{ active_channel | default('all') }}"}'
+                    hx-target="#followups-workspace"
+                    hx-select="#followups-workspace"
+                    hx-swap="outerHTML">
+              ✓ Log FU1 Sent
+            </button>
+            {% endif %}
+            <button type="button" class="btn-action btn-wa-launcher"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "replied", "from_followups": "1", "ref_date": "{{ ref_date | default('') }}", "filter_channel": "{{ active_channel | default('all') }}"}'
+                    hx-target="#followups-workspace"
+                    hx-select="#followups-workspace"
+                    hx-swap="outerHTML">
+              💬 Replied
+            </button>
+            <button type="button" class="btn-action btn-defer"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "bounced", "from_followups": "1", "ref_date": "{{ ref_date | default('') }}", "filter_channel": "{{ active_channel | default('all') }}"}'
+                    hx-target="#followups-workspace"
+                    hx-select="#followups-workspace"
+                    hx-swap="outerHTML">
+              ⚠️ Bounced
+            </button>
+            <button type="button" class="btn-action btn-disqualify"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "opted_out", "from_followups": "1", "ref_date": "{{ ref_date | default('') }}", "filter_channel": "{{ active_channel | default('all') }}"}'
+                    hx-target="#followups-workspace"
+                    hx-select="#followups-workspace"
+                    hx-swap="outerHTML">
+              🚫 Opt-Out
+            </button>
+          </div>
+        </div>
+        {% endif %}
+
         {% if lead.ai_pitches and lead.ai_pitches.pitches %}
         {% set ap = lead.ai_pitches.pitches %}
-        <div class="v4-outreach-panel" data-outreach-panel="day1">
+        <div class="v4-outreach-panel{% if active_outreach_tab != 'day1' %} v4-hidden{% endif %}" data-outreach-panel="day1">
           <div class="ai-pitch-grid">
             <div class="ai-pitch-block">
               <div class="ai-block-top">
@@ -493,7 +548,7 @@
           </div>
         </div>
 
-        <div class="v4-outreach-panel v4-hidden" data-outreach-panel="followup1">
+        <div class="v4-outreach-panel{% if active_outreach_tab != 'followup1' %} v4-hidden{% endif %}" data-outreach-panel="followup1">
           <div class="ai-pitch-block">
             <div class="ai-block-top">
               <span class="ai-block-label">Follow-up 1 (2–3 Days)</span>
@@ -515,7 +570,7 @@
           </div>
         </div>
 
-        <div class="v4-outreach-panel v4-hidden" data-outreach-panel="followup2">
+        <div class="v4-outreach-panel{% if active_outreach_tab != 'followup2' %} v4-hidden{% endif %}" data-outreach-panel="followup2">
           <div class="ai-pitch-block">
             <div class="ai-block-top">
               <span class="ai-block-label">Follow-up 2 (Closing Loop)</span>
@@ -886,6 +941,30 @@
           hx-swap="innerHTML">
           ❌ Disqualify<kbd class="v4-kbd">⇧X</kbd>
         </button>
+
+        <div class="v4-more-actions-wrap">
+          <button type="button" class="btn-action v4-more-actions-btn"
+                  onclick="var m = this.nextElementSibling; if (m) { m.classList.toggle('v4-hidden'); }"
+                  title="More outreach compliance actions">
+            More ▾
+          </button>
+          <div class="v4-more-actions-menu v4-hidden">
+            <button type="button" class="btn-action btn-defer"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "bounced"}'
+                    hx-target="#lead-card-{{ lead.id }}"
+                    hx-swap="outerHTML">
+              ⚠️ Bounced
+            </button>
+            <button type="button" class="btn-action btn-disqualify"
+                    hx-post="/leads/{{ lead.id }}/followup-event"
+                    hx-vals='{"event": "opted_out"}'
+                    hx-target="#lead-card-{{ lead.id }}"
+                    hx-swap="outerHTML">
+              🚫 Opt-Out
+            </button>
+          </div>
+        </div>
 
         <button type="button" class="v4-shortcuts-help-btn v4-sticky-help-btn" data-toggle-shortcuts-help title="Keyboard shortcuts (?)" aria-label="Show keyboard shortcuts">
           <span>⌨</span>

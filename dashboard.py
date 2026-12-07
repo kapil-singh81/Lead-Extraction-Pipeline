@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach
+from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach, v4_operations
 from core.email_sender import (
     DEFAULT_V3_EMAIL_SENDER,
     EmailSendError,
@@ -537,6 +537,42 @@ def get_ai_pitch_controls(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any
 
 templates.env.globals["get_ai_pitch_controls"] = get_ai_pitch_controls
 templates.env.globals["append_email_signature"] = append_email_signature
+
+
+def get_followups_due_today_count() -> int:
+    """Returns today's v4 follow-up due count for shared base.html sidebar rendering."""
+    try:
+        cfg = load_config()
+        if not v4_operations.should_use_v4_operations(cfg):
+            return 0
+        return v4_operations.count_followups_due_today(db_path=get_db_path(cfg), config=cfg)
+    except Exception:
+        return 0
+
+
+templates.env.globals["get_followups_due_today_count"] = get_followups_due_today_count
+
+
+def _record_v4_outreach_hook(
+    lead_id: int,
+    event: str,
+    channel: Optional[str] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Exception-safe wrapper invoking v4_operations follow-up state transitions on Cockpit actions."""
+    if not v4_operations.should_use_v4_operations(cfg):
+        return
+    try:
+        v4_operations.record_lead_outreach_event(
+            lead_id=lead_id,
+            event=event,
+            channel=channel,
+            config=cfg,
+            db_path=db_path,
+        )
+    except Exception as exc:
+        logging.warning("v4 follow-up hook skipped for lead #%s (%s): %s", lead_id, event, exc)
 
 
 def is_sqlite_wal_active() -> bool:
@@ -2339,6 +2375,8 @@ async def post_send_lead_email(
             send_lock_ttl_sec=send_lock_ttl_sec,
             cooldown_hours=cooldown_hours,
             allow_duplicate=allow_dup_flag,
+            config=cfg,
+            lead=lead,
         )
     except EmailSendError as exc:
         return _render_send_response(lead, error_msg=str(exc), preserve_to=clean_to)
@@ -2485,6 +2523,8 @@ async def post_lead_deal_stage(
             cfg=cfg,
             db_path=db_path,
         )
+        if norm_req_stage == "replied":
+            _record_v4_outreach_hook(lead_id, "replied", channel=channel_arg or None, cfg=cfg, db_path=db_path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -2554,6 +2594,12 @@ async def post_lead_channel_status(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    norm_out = str(outcome or "sent").strip().lower()
+    if norm_out == "replied":
+        _record_v4_outreach_hook(lead_id, "replied", channel=channel, cfg=cfg, db_path=db_path)
+    elif norm_out == "sent":
+        _record_v4_outreach_hook(lead_id, "initial_outreach", channel=channel, cfg=cfg, db_path=db_path)
 
     updated = database.get_lead_by_id(lead_id, db_path=db_path)
     unpacked = unpack_audit(updated or lead, include_pitches=False, include_history=True, db_path=db_path)
@@ -2779,6 +2825,11 @@ async def post_lead_action(
             strategy=resolved_strategy,
             cfg=cfg,
         )
+        if is_reply:
+            _record_v4_outreach_hook(lead_id, "replied", channel=outreach_ch, cfg=cfg, db_path=db_path)
+        else:
+            sched_channel = "contact_form" if str(outreach_ch).strip().lower() in {"form", "form_filled", "contact_form", "contact_page"} else outreach_ch
+            _record_v4_outreach_hook(lead_id, "initial_outreach", channel=sched_channel, cfg=cfg, db_path=db_path)
     elif action in ("disqualified", "missing_info"):
         pre_lead = database.get_lead_by_id(lead_id, db_path=db_path)
         was_top10 = bool(pre_lead and int(pre_lead.get("is_top10_selected") or 0) == 1)
@@ -2792,6 +2843,7 @@ async def post_lead_action(
                 notes=review_note,
                 db_path=db_path,
             )
+            _record_v4_outreach_hook(lead_id, "disqualified", cfg=cfg, db_path=db_path)
         else:
             review_note = f"[reviewed] {notes or reason or 'Moved to Missing Info'}".strip()
             database.update_lead_status(
@@ -3530,6 +3582,214 @@ async def get_master_leads_view(
             "remaining_quota": queue_data.get("remaining_quota", 0),
             "active_nav": "leads"
         }
+    )
+
+
+_ALLOWED_V4_FOLLOWUP_EVENTS = {"followup_1_sent", "followup_2_sent", "replied", "bounced", "opted_out"}
+_STD_FOLLOWUP_CHANNELS = {"email", "whatsapp", "wa", "wb", "fb", "facebook", "linkedin"}
+
+
+def _build_followups_page_context(
+    cfg: Dict[str, Any],
+    db_path: str,
+    *,
+    channel: Optional[str] = "all",
+    lead_id: Optional[int] = None,
+    ref_date: Optional[str] = None,
+    notice_msg: Optional[str] = None,
+) -> Dict[str, Any]:
+    daily_size = get_daily_queue_size(cfg)
+    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+    stats = database.get_pipeline_stats(db_path=db_path)
+    today_str = v4_operations._resolve_iso_date(ref_date).isoformat()
+
+    all_due_raw = v4_operations.get_followups_due_today(
+        db_path=db_path,
+        reference_date=ref_date,
+        config=cfg,
+    )
+
+    ch_norm = str(channel or "all").strip().lower() or "all"
+    channel_counts: Dict[str, int] = {"all": len(all_due_raw), "email": 0, "whatsapp": 0, "fb": 0, "linkedin": 0, "other": 0}
+    filtered_raw: List[Dict[str, Any]] = []
+
+    for row in all_due_raw:
+        rch = v4_operations._normalize_token(row.get("followup_channel"))
+        if rch == "email":
+            bucket = "email"
+        elif rch in {"whatsapp", "wa", "wb"}:
+            bucket = "whatsapp"
+        elif rch in {"fb", "facebook"}:
+            bucket = "fb"
+        elif rch in {"linkedin", "li"}:
+            bucket = "linkedin"
+        else:
+            bucket = "other"
+        channel_counts[bucket] += 1
+
+        if ch_norm == "all":
+            filtered_raw.append(row)
+        elif ch_norm == bucket:
+            filtered_raw.append(row)
+        elif ch_norm == rch:
+            filtered_raw.append(row)
+
+    due_leads = [
+        unpack_audit(row, include_pitches=True, include_history=True, db_path=db_path)
+        for row in filtered_raw
+    ]
+
+    active_lead = None
+    if due_leads:
+        if lead_id is not None:
+            active_lead = next((item for item in due_leads if item.get("id") == lead_id), None)
+        if active_lead is None:
+            active_lead = due_leads[0]
+
+    default_tab = (
+        active_lead.get("recommended_outreach_tab", "followup1")
+        if active_lead is not None
+        else "followup1"
+    )
+
+    return {
+        "due_leads": due_leads,
+        "selected_lead": active_lead,
+        "lead": active_lead,
+        "active_lead": active_lead,
+        "default_outreach_tab": default_tab,
+        "is_followups_page": True,
+        "active_nav": "followups",
+        "active_channel": ch_norm,
+        "ref_date": ref_date or "",
+        "today_date": today_str,
+        "followups_due_today_count": len(all_due_raw),
+        "channel_counts": channel_counts,
+        "stats": stats,
+        "done_today": queue_data.get("done_today", 0),
+        "daily_queue_size": daily_size,
+        "remaining_quota": queue_data.get("remaining_quota", 0),
+        "followup_notice": notice_msg,
+    }
+
+
+@app.get("/followups", response_class=HTMLResponse)
+async def get_followups_today_page(
+    request: Request,
+    channel: Optional[str] = "all",
+    lead_id: Optional[int] = None,
+    ref_date: Optional[str] = None,
+):
+    """Renders the dedicated strictly today-only Follow-Ups Cockpit workspace."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    ctx = _build_followups_page_context(
+        cfg,
+        db_path,
+        channel=channel,
+        lead_id=lead_id,
+        ref_date=ref_date,
+    )
+    return templates.TemplateResponse(request=request, name="followups.html", context=ctx)
+
+
+@app.get("/api/v4/followups/today")
+async def get_api_v4_followups_today(
+    channel: Optional[str] = None,
+    ref_date: Optional[str] = None,
+):
+    """Returns strictly today-only follow-up leads in JSON."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    today_str = v4_operations._resolve_iso_date(ref_date).isoformat()
+    ch_arg = channel if (channel and str(channel).strip().lower() != "all") else None
+    rows = v4_operations.get_followups_due_today(
+        db_path=db_path,
+        reference_date=ref_date,
+        channel=ch_arg,
+        config=cfg,
+    )
+    return JSONResponse({"date": today_str, "count": len(rows), "leads": rows})
+
+
+@app.post("/leads/{lead_id}/followup-event", response_class=HTMLResponse)
+async def post_lead_followup_event(
+    request: Request,
+    lead_id: int,
+    event: Optional[str] = Form(None),
+    channel: Optional[str] = Form(None),
+    from_followups: Optional[str] = Form(None),
+    ref_date: Optional[str] = Form(None),
+    filter_channel: Optional[str] = Form(None),
+):
+    """Logs follow-up 1/2 completion or terminal suppression (replied, bounced, opted_out)."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    lead = database.get_lead_by_id(lead_id, db_path=db_path)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    raw_event = event if event is not None else request.query_params.get("event")
+    raw_channel = channel if channel is not None else request.query_params.get("channel")
+    raw_from_fu = from_followups if from_followups is not None else request.query_params.get("from_followups")
+    raw_ref_date = ref_date if ref_date is not None else request.query_params.get("ref_date")
+    raw_filter_ch = filter_channel if filter_channel is not None else (request.query_params.get("filter_channel") or "all")
+
+    event_norm = v4_operations._normalize_token(raw_event)
+    if event_norm not in _ALLOWED_V4_FOLLOWUP_EVENTS:
+        raise HTTPException(status_code=400, detail=f"Invalid follow-up event: {raw_event}")
+
+    transition = v4_operations.record_lead_outreach_event(
+        lead_id=lead_id,
+        event=event_norm,
+        channel=raw_channel,
+        reference_date=raw_ref_date or None,
+        config=cfg,
+        db_path=db_path,
+    )
+
+    if event_norm == "replied":
+        database.update_lead_status(
+            lead_id=lead_id,
+            new_status="replied",
+            reason="Marked Replied via Follow-Ups",
+            db_path=db_path,
+        )
+
+    accept_hdr = (request.headers.get("accept") or "").lower()
+    if "application/json" in accept_hdr and "text/html" not in accept_hdr:
+        return JSONResponse({"ok": True, "lead_id": lead_id, "transition": transition})
+
+    from_fu_flag = _parse_truthy_flag(raw_from_fu)
+    msg = f"✓ Logged '{event_norm.replace('_', ' ').title()}'"
+    if from_fu_flag:
+        ctx = _build_followups_page_context(
+            cfg,
+            db_path,
+            channel=raw_filter_ch,
+            ref_date=(raw_ref_date or None),
+            notice_msg=msg,
+        )
+        return templates.TemplateResponse(request=request, name="followups.html", context=ctx)
+
+    updated = database.get_lead_by_id(lead_id, db_path=db_path) or lead
+    unpacked = unpack_audit(updated, include_pitches=True, include_history=True, db_path=db_path)
+    daily_size = get_daily_queue_size(cfg)
+    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+    stats = database.get_pipeline_stats(db_path=db_path)
+    return templates.TemplateResponse(
+        request=request,
+        name="partials/lead_card.html",
+        context={
+            "lead": unpacked,
+            "selected_lead": unpacked,
+            "status_saved": True,
+            "status_message": msg,
+            "done_today": queue_data.get("done_today", 0),
+            "daily_queue_size": daily_size,
+            "remaining_quota": queue_data.get("remaining_quota", 0),
+            "stats": stats,
+        },
     )
 
 

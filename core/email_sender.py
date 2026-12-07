@@ -5,9 +5,11 @@ Credentials are loaded strictly from environment variables (single or multi-inbo
 and are never stored in config.json, SQLite, logs, or UI error banners.
 """
 
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 import json
+import logging
 import mimetypes
 import os
 from pathlib import Path
@@ -17,7 +19,7 @@ import ssl
 import threading
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from core import database
+from core import database, v4_operations
 
 DEFAULT_V3_EMAIL_SENDER: Dict[str, Any] = {
     "enabled": True,
@@ -481,6 +483,9 @@ def send_plain_text_email(
     send_lock_ttl_sec: int = 90,
     cooldown_hours: Optional[int] = None,
     allow_duplicate: bool = False,
+    config: Optional[Dict[str, Any]] = None,
+    lead: Optional[Dict[str, Any]] = None,
+    followup_event: str = "initial_outreach",
 ) -> Dict[str, Any]:
     """
     Builds and transmits a plain-text EmailMessage (with optional MIME attachments) via SMTP_SSL
@@ -527,6 +532,50 @@ def send_plain_text_email(
     msg.set_content(signed_body, subtype="plain", charset="utf-8")
     for safe_name, payload, maintype, subtype in prepared_attachments:
         msg.add_attachment(payload, maintype=maintype, subtype=subtype, filename=safe_name)
+
+    v4_ops_active = v4_operations.should_use_v4_operations(config)
+    if v4_ops_active:
+        lead_dict: Dict[str, Any] = dict(lead) if isinstance(lead, dict) else {}
+        if not lead_dict and lead_id is not None:
+            try:
+                fetched = database.get_lead_by_id(int(lead_id), db_path=db_path)
+                if isinstance(fetched, dict):
+                    lead_dict = fetched
+            except Exception:
+                lead_dict = {"id": lead_id}
+        if msg["To"]:
+            lead_dict["email"] = msg["To"]
+
+        stats = v4_operations.get_sender_daily_stats(sender_email, db_path=db_path)
+        secs_since_last: Optional[float] = None
+        if not allow_duplicate and not dry_run and stats.get("last_sent_at"):
+            try:
+                parsed_ts = datetime.fromisoformat(str(stats["last_sent_at"]).strip().replace("Z", "+00:00"))
+                if parsed_ts.tzinfo is None:
+                    parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+                secs_since_last = max(0.0, (datetime.now(timezone.utc) - parsed_ts).total_seconds())
+            except Exception:
+                secs_since_last = None
+
+        safety = v4_operations.check_send_safety(
+            lead_dict,
+            sender_email=sender_email,
+            config=config,
+            sent_today_count=stats["sent_today"],
+            seconds_since_last_send=secs_since_last,
+            db_path=db_path,
+        )
+        if not safety.get("allowed"):
+            reason = str(safety.get("reason") or "send_blocked")
+            return {
+                "ok": False,
+                "success": False,
+                "sent": False,
+                "blocked": True,
+                "block_reason": reason,
+                "safety": safety,
+                "error": f"Send blocked ({reason}).",
+            }
 
     lock_conn = None
     if lead_id is not None:
@@ -576,6 +625,17 @@ def send_plain_text_email(
                 }
 
         if dry_run:
+            if lead_id is not None and v4_ops_active:
+                try:
+                    v4_operations.record_lead_outreach_event(
+                        int(lead_id),
+                        followup_event or "initial_outreach",
+                        channel="email",
+                        config=config,
+                        db_path=db_path,
+                    )
+                except Exception as sched_exc:
+                    logging.warning("Post-send follow-up scheduling skipped for lead #%s: %s", lead_id, sched_exc)
             return {
                 "ok": True,
                 "sent": True,
@@ -612,6 +672,18 @@ def send_plain_text_email(
         except Exception as exc:
             safe_msg = _sanitize_secret(str(exc), password)
             raise EmailSendError(f"SMTP send failed via {sender_email}: {safe_msg}") from exc
+
+        if lead_id is not None and v4_ops_active:
+            try:
+                v4_operations.record_lead_outreach_event(
+                    int(lead_id),
+                    followup_event or "initial_outreach",
+                    channel="email",
+                    config=config,
+                    db_path=db_path,
+                )
+            except Exception as sched_exc:
+                logging.warning("Post-send follow-up scheduling skipped for lead #%s: %s", lead_id, sched_exc)
 
         return {
             "ok": True,

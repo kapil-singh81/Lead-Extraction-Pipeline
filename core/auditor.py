@@ -22,7 +22,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database, classifier, pitch_generator
+from core import database, classifier, contact_enrichment, pitch_generator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -4382,6 +4382,28 @@ async def audit_single_site(
                 "form_url": metrics.get("form_url") or lead.get("form_url"),
                 "line_type": phone_line_type or lead.get("line_type")
             }
+
+            if (
+                contact_enrichment.should_use_v4_contact_enrichment(config)
+                and str(audit_payload.get("audit_confidence") or "").strip().lower() == "clean"
+            ):
+                try:
+                    raw_agency = str(stack_info.get("agency_credit") or "").strip().lower()
+                    detected_agency_domains = {raw_agency} if "." in raw_agency and " " not in raw_agency else None
+                    enrichment_res = contact_enrichment.enrich_lead_contacts(
+                        {**lead_enriched, **audit_payload},
+                        html_content,
+                        website_url=page.url or url,
+                        agency_domains=detected_agency_domains,
+                        config=config,
+                    )
+                    lead_enriched = contact_enrichment.apply_enrichment_to_audit(
+                        lead_enriched,
+                        audit_payload,
+                        enrichment_res,
+                    )
+                except Exception as enrich_exc:
+                    logging.warning("v4 contact enrichment skipped for lead #%s: %s", lead_id, enrich_exc)
 
             status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
             if _should_preserve_status(lead):

@@ -5,11 +5,16 @@ Applies uniformly across US, India, and all international leads.
 """
 
 import copy
+from html.parser import HTMLParser
 import html as html_lib
+import inspect
 import json
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
-from urllib.parse import parse_qs, unquote, urlparse
+import threading
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from urllib.parse import parse_qs, unquote, urljoin, urlparse, urlsplit, urlunsplit
+
+import requests
 
 
 DEFAULT_V4_CONTACT_ENRICHMENT: Dict[str, Any] = {
@@ -710,3 +715,616 @@ def rank_email_candidates(
         "candidates": annotated[:max_stored],
         "rejected_count": rejected_count,
     }
+
+
+_NON_HTML_SUBPAGE_EXTS = (
+    ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".svg", ".gif",
+    ".zip", ".mp4", ".doc", ".docx", ".css", ".js",
+)
+_TEAM_INTENT_KEYWORDS = {
+    "team", "our-team", "attorneys", "lawyers", "doctors",
+    "providers", "leadership", "founders", "staff",
+}
+_CONTACT_INTENT_KEYWORDS = {"contact", "contact-us", "contactus", "connect"}
+
+_MX_CACHE_LOCK = threading.Lock()
+_MX_CACHE: Dict[str, str] = {}
+
+
+def clear_mx_cache() -> None:
+    """Clears the module-level DNS MX verification cache (primarily for tests)."""
+    with _MX_CACHE_LOCK:
+        _MX_CACHE.clear()
+
+
+class _AnchorLinkParser(HTMLParser):
+    """Lightweight stdlib HTML anchor extractor capturing (href, anchor_text) pairs."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: List[Tuple[str, str]] = []
+        self._active_href: Optional[str] = None
+        self._text_parts: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        if tag.lower() == "a":
+            attr_map = {k.lower(): (v or "") for k, v in attrs if k}
+            href = attr_map.get("href", "").strip()
+            if href:
+                self._active_href = href
+                self._text_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._active_href is not None and data:
+            self._text_parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._active_href is not None:
+            text = re.sub(r"\s+", " ", "".join(self._text_parts)).strip()
+            self.links.append((self._active_href, text))
+            self._active_href = None
+            self._text_parts = []
+
+
+def select_enrichment_subpages(
+    homepage_html: str,
+    website_url: str,
+    config: Optional[Dict[str, Any]] = None,
+    prefer_team_first: bool = False,
+) -> List[str]:
+    """
+    Selects up to max_subpages clean same-registrable-domain URLs matching contact/team keywords,
+    ordering team vs contact pages according to prefer_team_first and preferring shallow paths.
+    """
+    if not homepage_html or not isinstance(homepage_html, str) or not website_url:
+        return []
+    site_root = extract_registrable_domain(website_url)
+    if not site_root:
+        return []
+
+    cfg = get_v4_contact_enrichment_cfg(config)
+    max_subpages = max(0, int(cfg.get("max_subpages", 2)))
+    if max_subpages == 0:
+        return []
+
+    raw_keywords = [str(k).strip().lower() for k in (cfg.get("subpage_path_keywords") or []) if str(k).strip()]
+    if not raw_keywords:
+        return []
+
+    parser = _AnchorLinkParser()
+    try:
+        parser.feed(homepage_html)
+        parser.close()
+    except Exception:
+        return []
+
+    candidates_by_url: Dict[str, Tuple[int, int, int, int, str]] = {}
+    kw_order_map = {kw: idx for idx, kw in enumerate(raw_keywords)}
+
+    for raw_href, anchor_text in parser.links:
+        href_clean = raw_href.strip()
+        if not href_clean or href_clean.startswith("#"):
+            continue
+        href_low = href_clean.lower()
+        if href_low.startswith(("mailto:", "tel:", "javascript:", "data:")):
+            continue
+
+        joined = urljoin(website_url, href_clean)
+        try:
+            parts = urlsplit(joined)
+        except Exception:
+            continue
+
+        if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+            continue
+        if extract_registrable_domain(parts.netloc) != site_root:
+            continue
+
+        path_clean = parts.path.rstrip("/") or "/"
+        if path_clean == "/" and not parts.query:
+            continue
+        if path_clean.lower().endswith(_NON_HTML_SUBPAGE_EXTS):
+            continue
+
+        norm_path = "" if path_clean == "/" else path_clean
+        norm_url = urlunsplit((parts.scheme.lower(), parts.netloc.lower(), norm_path, parts.query, ""))
+
+        segments = [seg.lower() for seg in path_clean.split("/") if seg]
+        seg_tokens: Set[str] = set()
+        for seg in segments:
+            seg_no_ext = re.sub(r"\.[a-z0-9]{1,5}$", "", seg)
+            seg_tokens.add(seg_no_ext)
+            for sub_tok in re.split(r"[-_]+", seg_no_ext):
+                if sub_tok:
+                    seg_tokens.add(sub_tok)
+
+        matched_kw: Optional[str] = None
+        matched_via_path = False
+        best_kw_pos = len(raw_keywords) + 1
+
+        for kw in raw_keywords:
+            if kw in seg_tokens or any(kw in seg for seg in segments):
+                pos = kw_order_map[kw]
+                if not matched_via_path or pos < best_kw_pos:
+                    matched_kw = kw
+                    matched_via_path = True
+                    best_kw_pos = pos
+
+        if matched_kw is None and anchor_text and len(anchor_text) <= 40:
+            text_low = anchor_text.lower()
+            text_tokens = set(re.findall(r"[a-z0-9-]+", text_low))
+            for kw in raw_keywords:
+                if kw in text_tokens or (len(kw) >= 4 and re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text_low)):
+                    pos = kw_order_map[kw]
+                    if pos < best_kw_pos:
+                        matched_kw = kw
+                        best_kw_pos = pos
+
+        if matched_kw is None:
+            continue
+
+        if prefer_team_first:
+            if matched_kw in _TEAM_INTENT_KEYWORDS:
+                intent_rank = 0
+            elif matched_kw in _CONTACT_INTENT_KEYWORDS:
+                intent_rank = 1
+            else:
+                intent_rank = 2
+        else:
+            if matched_kw in _CONTACT_INTENT_KEYWORDS:
+                intent_rank = 0
+            elif matched_kw in _TEAM_INTENT_KEYWORDS:
+                intent_rank = 1
+            else:
+                intent_rank = 2
+
+        sort_key = (
+            intent_rank,
+            0 if matched_via_path else 1,
+            len(segments),
+            len(norm_url),
+            norm_url,
+        )
+        prev = candidates_by_url.get(norm_url)
+        if prev is None or sort_key < prev:
+            candidates_by_url[norm_url] = sort_key
+
+    ranked = sorted(candidates_by_url.items(), key=lambda kv: kv[1])
+    return [url for url, _ in ranked[:max_subpages]]
+
+
+def _call_http_get(
+    http_get: Optional[Callable[..., Any]],
+    url: str,
+    timeout_sec: float,
+) -> Any:
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    }
+    if http_get is None:
+        return requests.get(url, headers=headers, timeout=timeout_sec, allow_redirects=True)
+
+    full_kwargs = {"headers": headers, "timeout": timeout_sec, "allow_redirects": True}
+    try:
+        sig = inspect.signature(http_get)
+        params = sig.parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return http_get(url, **full_kwargs)
+        filtered_kwargs = {k: v for k, v in full_kwargs.items() if k in params}
+        return http_get(url, **filtered_kwargs)
+    except (TypeError, ValueError):
+        return http_get(url, timeout=timeout_sec)
+
+
+def fetch_subpage_html(
+    url: str,
+    website_url: str = "",
+    timeout_sec: float = 5.0,
+    http_get: Optional[Callable[..., Any]] = None,
+) -> Optional[str]:
+    """
+    Safely fetches a single subpage URL verifying 2xx status, same registrable domain
+    after redirects, HTML content-type, and a 1,000,000-character body cap.
+    """
+    if not url or not isinstance(url, str):
+        return None
+    try:
+        resp = _call_http_get(http_get, url, float(timeout_sec or 5.0))
+        if resp is None:
+            return None
+
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if not (200 <= status < 300):
+            return None
+
+        site_root = extract_registrable_domain(website_url) if website_url else ""
+        final_url = str(getattr(resp, "url", "") or "").strip()
+        if site_root and final_url:
+            if extract_registrable_domain(final_url) != site_root:
+                return None
+
+        raw_headers = getattr(resp, "headers", None) or {}
+        content_type = ""
+        if hasattr(raw_headers, "items"):
+            for hk, hv in raw_headers.items():
+                if str(hk).strip().lower() == "content-type":
+                    content_type = str(hv or "").strip()
+                    break
+        if content_type:
+            ct_low = content_type.lower()
+            if "text/html" not in ct_low and "application/xhtml" not in ct_low:
+                return None
+
+        text = getattr(resp, "text", None)
+        if text is None:
+            content = getattr(resp, "content", None)
+            if isinstance(content, (bytes, bytearray)):
+                text = content.decode("utf-8", errors="replace")
+            else:
+                return None
+        if not isinstance(text, str):
+            text = str(text)
+        return text[:1_000_000]
+    except Exception:
+        return None
+
+
+def check_domain_mx(
+    domain: str,
+    config: Optional[Dict[str, Any]] = None,
+    resolver_fn: Optional[Callable[[str, float], List[str]]] = None,
+    cache: Optional[Dict[str, str]] = None,
+) -> str:
+    """
+    Validates domain DNS MX records with fail-open handling on transient timeouts
+    and caching for definitive valid/dead answers.
+    """
+    dom = str(domain or "").strip().lower().rstrip(".")
+    if not dom:
+        return "no_mx_dead"
+
+    cfg = get_v4_contact_enrichment_cfg(config)
+    if not cfg.get("mx_check_enabled", True):
+        return "check_skipped"
+
+    use_global_cache = cache is None
+    target_cache = _MX_CACHE if use_global_cache else cache
+    if use_global_cache:
+        with _MX_CACHE_LOCK:
+            if dom in target_cache:
+                return target_cache[dom]
+    elif dom in target_cache:
+        return target_cache[dom]
+
+    def _store_cache(status_val: str) -> str:
+        if use_global_cache:
+            with _MX_CACHE_LOCK:
+                target_cache[dom] = status_val
+        else:
+            target_cache[dom] = status_val
+        return status_val
+
+    timeout_sec = float(cfg.get("mx_timeout_sec", 3.0) or 3.0)
+
+    try:
+        import dns.exception  # type: ignore
+        import dns.resolver  # type: ignore
+        dns_available = True
+        dead_exc_types: Tuple[type, ...] = (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, LookupError)
+        transient_exc_types: Tuple[type, ...] = (
+            dns.resolver.LifetimeTimeout,
+            dns.exception.Timeout,
+            dns.resolver.NoNameservers,
+            TimeoutError,
+        )
+    except ImportError:
+        dns_available = False
+        dns = None  # type: ignore
+        dead_exc_types = (LookupError,)
+        transient_exc_types = (TimeoutError,)
+
+    try:
+        if resolver_fn is not None:
+            exchanges = resolver_fn(dom, timeout_sec)
+        else:
+            if not dns_available:
+                return "check_skipped"
+            resolver = dns.resolver.Resolver()
+            resolver.timeout = timeout_sec
+            resolver.lifetime = timeout_sec
+            answers = resolver.resolve(dom, "MX")
+            exchanges = [str(r.exchange).strip() for r in answers]
+    except transient_exc_types:
+        return "check_skipped"
+    except dead_exc_types:
+        return _store_cache("no_mx_dead")
+    except ValueError as val_err:
+        if "no_mx" in str(val_err).lower():
+            return _store_cache("no_mx_dead")
+        return "check_skipped"
+    except Exception:
+        return "check_skipped"
+
+    usable_exchanges = [
+        str(ex).strip()
+        for ex in (exchanges or [])
+        if str(ex or "").strip() not in {"", "."}
+    ]
+    if usable_exchanges:
+        return _store_cache("valid_mx")
+    return _store_cache("no_mx_dead")
+
+
+def _is_indian_mobile_digits(raw_phone: Any) -> bool:
+    digits = re.sub(r"\D", "", str(raw_phone or ""))
+    if len(digits) == 10 and digits[0] in "6789":
+        return True
+    if len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return True
+    if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
+        return True
+    return False
+
+
+def enrich_lead_contacts(
+    lead: Dict[str, Any],
+    homepage_html: str,
+    website_url: str = "",
+    agency_domains: Optional[Set[str]] = None,
+    config: Optional[Dict[str, Any]] = None,
+    http_get: Optional[Callable[..., Any]] = None,
+    mx_resolver: Optional[Callable[[str, float], List[str]]] = None,
+    mx_cache: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """
+    Runs all-country deep homepage extraction, bounded subpage upgrade/phone recovery,
+    and cached DNS MX verification cleanly returning a JSON-serializable enrichment summary.
+    """
+    cfg = get_v4_contact_enrichment_cfg(config)
+    lead_dict = lead if isinstance(lead, dict) else {}
+    target_url = str(website_url or lead_dict.get("website_url") or "").strip()
+    country_code = str(lead_dict.get("country_code") or lead_dict.get("country") or "").strip().upper()
+    if country_code == "INDIA":
+        country_code = "IN"
+
+    hp_extract = extract_emails_from_html(
+        homepage_html or "",
+        source_page="homepage",
+        website_url=target_url,
+        agency_domains=agency_domains,
+        config=cfg,
+    )
+    all_candidates: List[Dict[str, Any]] = list(hp_extract["candidates"])
+    html_rejected_count = len(hp_extract["rejected"])
+
+    for field in ("dm_email", "generic_email", "email"):
+        existing_val = str(lead_dict.get(field) or "").strip().lower()
+        if existing_val and is_valid_email_syntax(existing_val):
+            all_candidates.append(
+                {
+                    "email": existing_val,
+                    "source_page": "existing_lead",
+                    "source_method": "existing_lead",
+                }
+            )
+
+    whatsapp_numbers: List[str] = []
+    in_mobile_numbers: List[str] = []
+    tel_numbers: List[str] = []
+
+    def _merge_phones(phone_res: Dict[str, Any]) -> None:
+        for num in phone_res.get("whatsapp_numbers") or []:
+            if num not in whatsapp_numbers:
+                whatsapp_numbers.append(num)
+        for num in phone_res.get("in_mobile_numbers") or []:
+            if num not in in_mobile_numbers:
+                in_mobile_numbers.append(num)
+        for num in phone_res.get("tel_numbers") or []:
+            if num not in tel_numbers:
+                tel_numbers.append(num)
+
+    _merge_phones(extract_direct_phones_from_html(homepage_html or "", country_code=country_code, source_page="homepage"))
+
+    homepage_rank = rank_email_candidates(all_candidates, website_url=target_url, config=cfg)
+    initial_best_email = homepage_rank["best_email"]
+    initial_best_tier = homepage_rank["best_tier"]
+
+    subpages_fetched: List[str] = []
+    has_existing_in_mobile_or_wa = bool(lead_dict.get("whatsapp_url")) or (
+        country_code == "IN" and _is_indian_mobile_digits(lead_dict.get("clean_phone"))
+    )
+    has_usable_in_mobile_or_wa = bool(whatsapp_numbers or in_mobile_numbers or has_existing_in_mobile_or_wa)
+
+    needs_email_crawl = bool(homepage_rank["needs_subpage_upgrade"])
+    needs_phone_crawl = (
+        (country_code == "IN" and not has_usable_in_mobile_or_wa)
+        or (not whatsapp_numbers and not tel_numbers and not str(lead_dict.get("clean_phone") or "").strip())
+    )
+
+    if bool(cfg.get("enabled", True)) and target_url and (needs_email_crawl or needs_phone_crawl):
+        subpages = select_enrichment_subpages(
+            homepage_html or "",
+            target_url,
+            config=cfg,
+            prefer_team_first=(initial_best_email is not None),
+        )
+        sub_timeout = float(cfg.get("subpage_timeout_sec", 5.0) or 5.0)
+        for sub_url in subpages:
+            sub_html = fetch_subpage_html(
+                sub_url,
+                website_url=target_url,
+                timeout_sec=sub_timeout,
+                http_get=http_get,
+            )
+            if not sub_html:
+                continue
+            subpages_fetched.append(sub_url)
+            sub_extract = extract_emails_from_html(
+                sub_html,
+                source_page=sub_url,
+                website_url=target_url,
+                agency_domains=agency_domains,
+                config=cfg,
+            )
+            all_candidates.extend(sub_extract["candidates"])
+            html_rejected_count += len(sub_extract["rejected"])
+            _merge_phones(
+                extract_direct_phones_from_html(sub_html, country_code=country_code, source_page=sub_url)
+            )
+
+            cur_rank = rank_email_candidates(all_candidates, website_url=target_url, config=cfg)
+            recovered_mobile_or_wa = bool(whatsapp_numbers or in_mobile_numbers or has_existing_in_mobile_or_wa)
+            if cur_rank["best_tier"] in (1, 2) and (not needs_phone_crawl or recovered_mobile_or_wa):
+                break
+
+    pre_mx_rank = rank_email_candidates(all_candidates, website_url=target_url, config=cfg)
+    pre_mx_rejected = int(pre_mx_rank["rejected_count"])
+    mx_candidates = [dict(c) for c in pre_mx_rank["candidates"]]
+    dead_mx_emails: List[str] = []
+
+    for cand in mx_candidates[:4]:
+        email_addr = cand["email"]
+        dom = email_addr.split("@", 1)[1]
+        mx_status = check_domain_mx(
+            dom,
+            config=cfg,
+            resolver_fn=mx_resolver,
+            cache=mx_cache,
+        )
+        cand["mx_status"] = mx_status
+        if mx_status == "no_mx_dead":
+            if email_addr not in dead_mx_emails:
+                dead_mx_emails.append(email_addr)
+            continue
+        break
+
+    final_rank = rank_email_candidates(mx_candidates, website_url=target_url, config=cfg)
+    best_email = final_rank["best_email"]
+    best_tier = final_rank["best_tier"]
+    best_mx_status = final_rank["candidates"][0].get("mx_status") if final_rank["candidates"] else None
+
+    upgraded_from_homepage = bool(
+        best_email is not None
+        and (
+            initial_best_email is None
+            or (initial_best_tier is not None and best_tier is not None and best_tier < initial_best_tier)
+        )
+    )
+
+    return {
+        "best_email": best_email,
+        "best_tier": best_tier,
+        "best_tier_label": final_rank["best_tier_label"],
+        "best_mx_status": best_mx_status,
+        "upgraded_from_homepage": upgraded_from_homepage,
+        "subpages_fetched": subpages_fetched,
+        "candidates": final_rank["candidates"],
+        "dead_mx_emails": dead_mx_emails,
+        "rejected_count": html_rejected_count + pre_mx_rejected + int(final_rank["rejected_count"]),
+        "recovered_whatsapp": whatsapp_numbers[0] if whatsapp_numbers else None,
+        "recovered_in_mobile": in_mobile_numbers[0] if in_mobile_numbers else None,
+        "direct_phones": {
+            "whatsapp_numbers": whatsapp_numbers,
+            "in_mobile_numbers": in_mobile_numbers,
+            "tel_numbers": tel_numbers,
+        },
+    }
+
+
+def should_use_v4_contact_enrichment(config: Optional[Dict[str, Any]]) -> bool:
+    """Returns True only when v4_contact_enrichment is configured and enabled."""
+    if not isinstance(config, dict) or not isinstance(config.get("v4_contact_enrichment"), dict):
+        return False
+    return bool(config["v4_contact_enrichment"].get("enabled", True))
+
+
+def apply_enrichment_to_audit(
+    lead: Dict[str, Any],
+    audit_data: Dict[str, Any],
+    enrichment_result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Applies enrich_lead_contacts() output cleanly onto audit_data (including SQLite-persisted fields)
+    and returns a shallow-merged effective_lead dict for downstream classification.
+    """
+    lead_dict = dict(lead) if isinstance(lead, dict) else {}
+    enrichment = enrichment_result if isinstance(enrichment_result, dict) else {}
+
+    audit_data["contact_enrichment_json"] = json.dumps(enrichment, separators=(",", ":"))
+
+    dead_mx = {
+        str(e).strip().lower()
+        for e in (enrichment.get("dead_mx_emails") or [])
+        if str(e or "").strip()
+    }
+    for email_key in ("dm_email", "generic_email", "email"):
+        cur_audit_email = str(audit_data.get(email_key) or "").strip().lower()
+        cur_lead_email = str(lead_dict.get(email_key) or "").strip().lower()
+        if (cur_audit_email and cur_audit_email in dead_mx) or (cur_lead_email and cur_lead_email in dead_mx):
+            audit_data[email_key] = ""
+
+    best_email = str(enrichment.get("best_email") or "").strip().lower() or None
+    best_tier = enrichment.get("best_tier")
+    if best_email:
+        if best_tier in (1, 2):
+            audit_data["dm_email"] = best_email
+            audit_data["email"] = best_email
+        else:
+            audit_data["generic_email"] = best_email
+            surviving_dm = str(audit_data.get("dm_email") or "").strip()
+            if not surviving_dm and not (
+                str(lead_dict.get("dm_email") or "").strip()
+                and str(lead_dict.get("dm_email") or "").strip().lower() not in dead_mx
+            ):
+                audit_data["email"] = best_email
+
+    rec_wa = str(enrichment.get("recovered_whatsapp") or "").strip()
+    rec_in_mobile = str(enrichment.get("recovered_in_mobile") or "").strip()
+    direct_phones = enrichment.get("direct_phones") if isinstance(enrichment.get("direct_phones"), dict) else {}
+    tel_numbers = direct_phones.get("tel_numbers") if isinstance(direct_phones.get("tel_numbers"), list) else []
+
+    if rec_wa:
+        wa_digits = re.sub(r"\D", "", rec_wa)
+        if wa_digits:
+            existing_wa = str(audit_data.get("whatsapp_url") or lead_dict.get("whatsapp_url") or "").strip()
+            existing_wa_src = str(audit_data.get("whatsapp_source") or lead_dict.get("whatsapp_source") or "").strip().lower()
+            can_upgrade_wa = (not existing_wa) or (existing_wa_src in {"", "none", "india_direct", "mobile_registry"})
+            if can_upgrade_wa:
+                audit_data["whatsapp_url"] = f"https://wa.me/{wa_digits}"
+                audit_data["is_whatsapp_active"] = True
+                audit_data["whatsapp_source"] = "contact_enrichment"
+
+    country_code = str(
+        lead_dict.get("country_code")
+        or audit_data.get("country_code")
+        or lead_dict.get("country")
+        or ""
+    ).strip().upper()
+    if country_code == "INDIA":
+        country_code = "IN"
+
+    existing_phone = str(
+        audit_data.get("clean_phone")
+        or lead_dict.get("clean_phone")
+        or lead_dict.get("phone")
+        or ""
+    ).strip()
+
+    if country_code == "IN":
+        in_mob = rec_in_mobile or (rec_wa if _is_indian_mobile_digits(rec_wa) else "")
+        if in_mob and (not existing_phone or not _is_indian_mobile_digits(existing_phone)):
+            audit_data["clean_phone"] = in_mob
+            audit_data["line_type"] = "Mobile"
+    elif not existing_phone:
+        fallback_phone = (str(tel_numbers[0]).strip() if tel_numbers else "") or rec_wa
+        if fallback_phone:
+            audit_data["clean_phone"] = fallback_phone
+
+    effective_lead = {**lead_dict, **audit_data}
+    if best_email:
+        effective_lead["email"] = str(effective_lead.get("dm_email") or effective_lead.get("generic_email") or best_email)
+    return effective_lead

@@ -753,7 +753,7 @@ def update_lead_audit(
             for field in (
                 "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email",
                 "facebook_url", "instagram_url", "whatsapp_url", "linkedin_url",
-                "twitter_url", "youtube_url", "form_url", "line_type",
+                "twitter_url", "youtube_url", "form_url", "clean_phone", "line_type",
                 "screenshot_path", "ad_signals_json", "is_chain", "audit_receipts_json",
                 "budget_score", "redesign_score", "deal_tier", "maturity_segment",
             ):

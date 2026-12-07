@@ -275,6 +275,10 @@ def init_db(db_path: Optional[str] = None) -> None:
                     ("fault_confidence", "TEXT"),
                     ("v4_score_breakdown_json", "TEXT"),
                     ("contact_enrichment_json", "TEXT"),
+                    ("followup_stage", "INTEGER DEFAULT 0"),
+                    ("next_followup_due_at", "TEXT"),
+                    ("suppression_reason", "TEXT"),
+                    ("followup_channel", "TEXT"),
                 )
                 for col, col_def in migration_columns:
                     if col not in cols:
@@ -895,6 +899,74 @@ def update_lead_contact_enrichment(
             return cursor.rowcount > 0
     except Exception as exc:
         logging.warning("Failed updating contact enrichment for lead %s: %s", lead_id, exc)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def update_lead_followup_state(
+    lead_id: int,
+    followup_stage: Optional[int] = None,
+    next_followup_due_at: Optional[str] = None,
+    clear_due_date: bool = False,
+    suppression_reason: Optional[str] = None,
+    followup_channel: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> bool:
+    """
+    Persists ONLY explicitly provided v4 follow-up state columns for a single lead
+    without mutating status, audit_json, or contact columns.
+    """
+    if lead_id is None:
+        return False
+
+    updates: List[str] = []
+    values: List[Any] = []
+
+    if followup_stage is not None:
+        updates.append("followup_stage = ?")
+        values.append(int(followup_stage))
+
+    if clear_due_date:
+        updates.append("next_followup_due_at = NULL")
+    elif next_followup_due_at is not None:
+        due_str = str(next_followup_due_at).strip()
+        if due_str:
+            updates.append("next_followup_due_at = ?")
+            values.append(due_str)
+
+    if suppression_reason is not None:
+        sup_clean = str(suppression_reason).strip()
+        updates.append("suppression_reason = ?")
+        values.append(sup_clean if sup_clean else None)
+
+    if followup_channel is not None:
+        ch_clean = str(followup_channel).strip()
+        updates.append("followup_channel = ?")
+        values.append(ch_clean if ch_clean else None)
+
+    if not updates:
+        return False
+
+    updates.append("updated_at = CURRENT_TIMESTAMP")
+    values.append(int(lead_id))
+
+    conn = None
+    try:
+        conn = get_connection(db_path)
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE leads SET {', '.join(updates)} WHERE id = ?",
+                values,
+            )
+            return cursor.rowcount > 0
+    except Exception as exc:
+        logging.warning("Failed updating follow-up state for lead %s: %s", lead_id, exc)
         return False
     finally:
         if conn is not None:

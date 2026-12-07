@@ -1718,5 +1718,27 @@
       "live.com", "yahoo.com", "yahoo.co.in", "icloud.com", "me.com",
       "protonmail.com", "proton.me", "rediffmail.com", "aol.com"
     ]
+  },
+  "v4_operations": {
+    "enabled": true,
+    "followup_offsets_days": [2, 3],
+    "daily_email_cap_per_sender": 40,
+    "min_send_interval_sec": 45,
+    "due_window_mode": "today_only",
+    "excluded_followup_channels": [
+      "form",
+      "form_filled",
+      "contact_form",
+      "contact_page"
+    ],
+    "suppressed_reasons": [
+      "replied",
+      "bounced",
+      "opted_out",
+      "disqualified"
+    ],
+    "quarantined_lanes": [
+      "lane_quarantine_blocked"
+    ]
   }
 }

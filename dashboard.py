@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach, v4_operations
+from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach, v4_operations, v4_preflight
 from core.email_sender import (
     DEFAULT_V3_EMAIL_SENDER,
     EmailSendError,
@@ -3576,6 +3576,15 @@ async def get_reply_analytics_endpoint():
     db_path = get_db_path(cfg)
     reply_outcomes = cfg.get("outreach_channels", {}).get("reply_outcomes", ["replied"])
     return database.get_reply_analytics(reply_outcomes=reply_outcomes, db_path=db_path)
+
+
+@app.get("/api/v4/health")
+async def get_v4_health_endpoint():
+    """Read-only v4 preflight health, schema, dependencies, backups, and key-count endpoint."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    payload = v4_preflight.run_v4_preflight(cfg, db_path=db_path)
+    return JSONResponse(payload)
 
 
 @app.get("/api/v4/analytics")

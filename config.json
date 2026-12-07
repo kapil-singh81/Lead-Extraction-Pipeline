@@ -1740,5 +1740,13 @@
     "quarantined_lanes": [
       "lane_quarantine_blocked"
     ]
+  },
+  "v4_hardening": {
+    "enabled": true,
+    "auto_backup_enabled": true,
+    "backup_dir": "data/backups",
+    "backup_keep_last": 7,
+    "backup_min_interval_hours": 20,
+    "warn_cloud_sync_path": true
   }
 }

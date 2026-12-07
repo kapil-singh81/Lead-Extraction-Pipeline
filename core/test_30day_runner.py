@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from playwright.async_api import async_playwright
 
-from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator, v4_classifier, visual_auditor
+from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator, v4_classifier, v4_preflight, visual_auditor
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONTEXT_RECYCLE_BATCH_SIZE = 25
@@ -780,6 +780,31 @@ def run_30day_batch(
     4. Generates AI outreach scripts strictly for the Top-10 selected leads.
     """
     cfg, resolved_db = _resolve_config_and_db(config, db_path)
+    if not dry_run and v4_preflight.should_use_v4_hardening(cfg):
+        try:
+            backup_res = v4_preflight.create_rolling_sqlite_backup(
+                db_path=resolved_db,
+                config=cfg,
+            )
+            if backup_res.get("created"):
+                logging.info(
+                    f"v4.8a WAL backup created: {backup_res.get('backup_path')} "
+                    f"(retained={backup_res.get('retained_count')}, pruned={len(backup_res.get('pruned_files') or [])})"
+                )
+            elif backup_res.get("skipped_reason"):
+                logging.info(f"v4.8a WAL backup skipped ({backup_res.get('skipped_reason')})")
+        except Exception as exc:
+            logging.warning(f"v4.8a auto-backup hook failed safely: {exc}")
+
+        try:
+            health = v4_preflight.run_v4_preflight(cfg, db_path=resolved_db)
+            for err in health.get("errors") or []:
+                logging.error(f"v4.8a preflight error: {err}")
+            for warn in health.get("warnings") or []:
+                logging.warning(f"v4.8a preflight warning: {warn}")
+        except Exception as exc:
+            logging.warning(f"v4.8a preflight check failed safely: {exc}")
+
     t30_cfg = cfg.get("test_30day") or {}
     leads_per_industry = int(t30_cfg.get("leads_per_industry", 50))
     vision_candidate_limit = int(t30_cfg.get("vision_candidate_limit_per_industry", 15))

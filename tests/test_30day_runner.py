@@ -127,6 +127,7 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
     cfg["app"]["db_path"] = db_path
     cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
     cfg["v3_visual_breakdown"]["capture_desktop_for_gated"] = False
+    cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = False
     # Use 1 industry (50 leads) for fast focused batch verification while exercising full pipeline
     cfg["test_30day"]["industries"] = [cfg["test_30day"]["industries"][0]]
 

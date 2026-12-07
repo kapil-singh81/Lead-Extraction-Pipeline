@@ -4561,6 +4561,16 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
     return count
 
 
+def _should_run_v4_visual_hook(config: Optional[Dict[str, Any]], flag_key: str) -> bool:
+    """Returns True only when v4_auditor is configured and visual_audit.enabled + flag_key are True."""
+    if not isinstance(config, dict) or not isinstance(config.get("v4_auditor"), dict):
+        return False
+    from core import visual_auditor
+
+    va_cfg = visual_auditor.get_v4_visual_audit_cfg(config)
+    return bool(va_cfg.get("enabled", True)) and bool(va_cfg.get(flag_key, False))
+
+
 async def run_site_auditor(
     config,
     re_audit: bool = False,
@@ -4605,6 +4615,7 @@ async def run_site_auditor(
     launch_kwargs = _build_chromium_launch_kwargs(config)
     context_kwargs = _build_mobile_context_kwargs(config)
 
+    audited_ids: List[int] = []
     async with async_playwright() as p:
         browser = await p.chromium.launch(**launch_kwargs)
         try:
@@ -4616,11 +4627,33 @@ async def run_site_auditor(
                         audit_single_site(context, lead, config, semaphore, screenshots_dir=screenshots_dir)
                         for lead in chunk
                     ]
-                    await asyncio.gather(*tasks)
+                    results = await asyncio.gather(*tasks)
+                    for lead_item, ok in zip(chunk, results):
+                        if ok and isinstance(lead_item, dict) and lead_item.get("id") is not None:
+                            audited_ids.append(int(lead_item["id"]))
                 finally:
                     await context.close()
         finally:
             await browser.close()
+
+    if audited_ids and _should_run_v4_visual_hook(config, "run_on_single_search"):
+        try:
+            from core import visual_auditor
+
+            audited_leads = [
+                row
+                for lid in audited_ids
+                if (row := database.get_lead_by_id(lid, db_path=db_path)) is not None
+            ]
+            if audited_leads:
+                await asyncio.to_thread(
+                    visual_auditor.run_pre_cutoff_visual_batch,
+                    audited_leads,
+                    config,
+                    db_path=db_path,
+                )
+        except Exception as va_exc:
+            logging.warning("Single-search v4 visual batch skipped: %s", va_exc)
 
     logging.info("--- Site Audits & Routing Pass Complete ---")
 
@@ -4732,7 +4765,24 @@ async def _reaudit_lead_async(
     if audit_ok is False:
         return {"ok": False, "lead": refreshed, "error": "Re-audit aborted due to an unexpected site audit error; existing lead data preserved."}
 
-    if include_visual_breakdown and classifier.sanitize_url(refreshed.get("website_url")):
+    v4_visual_res: Optional[Dict[str, Any]] = None
+    if _should_run_v4_visual_hook(resolved_cfg, "run_on_reaudit"):
+        try:
+            from core import visual_auditor
+
+            v4_visual_res = await asyncio.to_thread(
+                visual_auditor.run_and_persist_v4_visual_audit,
+                refreshed,
+                resolved_cfg,
+                db_path=resolved_db,
+                force=True,
+            )
+            if v4_visual_res is not None:
+                refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
+        except Exception as v4_vb_exc:
+            logging.warning("Re-audit v4 visual audit skipped for lead #%s: %s", lead_id, v4_vb_exc)
+
+    if include_visual_breakdown and v4_visual_res is None and classifier.sanitize_url(refreshed.get("website_url")):
         try:
             shots_base = resolved_shots or "data/screenshots"
             desktop_out = os.path.join(shots_base, f"lead_{lead_id}_desktop.jpg")

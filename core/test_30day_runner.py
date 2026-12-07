@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from playwright.async_api import async_playwright
 
-from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator
+from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator, visual_auditor
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONTEXT_RECYCLE_BATCH_SIZE = 25
@@ -711,6 +711,14 @@ def _generate_pitches_for_selected_leads(
     return generated
 
 
+def _should_run_v4_pre_cutoff_visual(config: Optional[Dict[str, Any]]) -> bool:
+    """Returns True only when v4_auditor is configured and visual_audit.enabled + run_pre_cutoff are True."""
+    if not isinstance(config, dict) or not isinstance(config.get("v4_auditor"), dict):
+        return False
+    va_cfg = visual_auditor.get_v4_visual_audit_cfg(config)
+    return bool(va_cfg.get("enabled", True)) and bool(va_cfg.get("run_pre_cutoff", False))
+
+
 def run_30day_batch(
     us_city: str,
     in_city: str,
@@ -855,37 +863,46 @@ def run_30day_batch(
         if to_audit:
             _run_coro_sync(lambda ta=to_audit: _audit_leads_with_recycled_context(ta, cfg, screenshots_dir=screenshots_dir))
 
-        # 3. Top-15 Vision Funnel -> Whole-Page Vision Scoring -> Dated Score Boost
+        # 3. Vision Audit (v4.2 pre-cutoff across clean leads OR legacy post-cutoff Top-15)
         post_audit_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
-        vision_candidates = select_vision_candidates(
-            post_audit_leads,
-            candidate_limit=max(top_n, vision_candidate_limit),
-            config=cfg,
-        )
         vb_done = 0
-        for lead in vision_candidates:
-            if str(lead.get("visual_breakdown_json") or "").strip():
-                vb_done += 1
-                continue
-            if not auditor.is_eligible_for_visual_breakdown(lead, cfg):
-                continue
-            if vb_requests_made > 0 and request_delay_sec > 0:
-                time.sleep(request_delay_sec)
+        if _should_run_v4_pre_cutoff_visual(cfg):
+            visual_stats = visual_auditor.run_pre_cutoff_visual_batch(
+                post_audit_leads,
+                cfg,
+                db_path=resolved_db,
+            )
+            vb_done = int(visual_stats.get("succeeded", 0))
+            post_audit_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+        else:
+            vision_candidates = select_vision_candidates(
+                post_audit_leads,
+                candidate_limit=max(top_n, vision_candidate_limit),
+                config=cfg,
+            )
+            for lead in vision_candidates:
+                if str(lead.get("visual_breakdown_json") or "").strip():
+                    vb_done += 1
+                    continue
+                if not auditor.is_eligible_for_visual_breakdown(lead, cfg):
+                    continue
+                if vb_requests_made > 0 and request_delay_sec > 0:
+                    time.sleep(request_delay_sec)
 
-            desktop_path: Optional[str] = None
-            if capture_desktop and lead.get("screenshot_path"):
-                desktop_candidate = os.path.join(screenshots_dir, f"lead_{lead['id']}_desktop.jpg")
-                desktop_path = auditor.capture_desktop_screenshot(
-                    lead.get("website_url") or "",
-                    desktop_candidate,
-                    cfg,
-                )
+                desktop_path: Optional[str] = None
+                if capture_desktop and lead.get("screenshot_path"):
+                    desktop_candidate = os.path.join(screenshots_dir, f"lead_{lead['id']}_desktop.jpg")
+                    desktop_path = auditor.capture_desktop_screenshot(
+                        lead.get("website_url") or "",
+                        desktop_candidate,
+                        cfg,
+                    )
 
-            vb_requests_made += 1
-            vb_result = auditor.run_visual_breakdown(lead, cfg, desktop_screenshot_path=desktop_path)
-            if vb_result:
-                apply_visual_breakdown_to_lead(lead, vb_result, cfg, resolved_db)
-                vb_done += 1
+                vb_requests_made += 1
+                vb_result = auditor.run_visual_breakdown(lead, cfg, desktop_screenshot_path=desktop_path)
+                if vb_result:
+                    apply_visual_breakdown_to_lead(lead, vb_result, cfg, resolved_db)
+                    vb_done += 1
 
         # 4. Re-rank with Vision-adjusted scores & enforce Top-10 cutoff
         selected, deprioritized = rank_and_select_top_n(post_audit_leads, top_n=top_n, config=cfg)

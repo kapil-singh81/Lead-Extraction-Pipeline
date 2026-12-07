@@ -1508,6 +1508,30 @@
           "check_whatsapp_or_form": true
         }
       ]
+    },
+    "visual_audit": {
+      "enabled": true,
+      "run_pre_cutoff": true,
+      "run_on_single_search": false,
+      "run_on_reaudit": true,
+      "models": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen"],
+      "request_delay_sec": 2.5,
+      "timeout_sec": 30,
+      "skip_chains": true,
+      "skip_if_already_audited": true,
+      "max_flaws": 2,
+      "max_missing_trust_signals": 2,
+      "max_clarity_chars": 220,
+      "allowed_impressions": [
+        "cheap_dated",
+        "generic_template",
+        "credible_average",
+        "luxury_modern"
+      ],
+      "jargon_tokens": [
+        "dom", "ttfb", "lcp", "cls", "inp", "viewport",
+        "html", "css", "javascript", "px", "ms", "kb", "mb", "payload"
+      ]
     }
   }
 }

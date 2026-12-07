@@ -1569,5 +1569,103 @@
       "in_b2b_manufacturing": {"visual": 0.30, "conversion": 0.30, "trust": 0.40},
       "default": {"visual": 0.35, "conversion": 0.35, "trust": 0.30}
     }
+  },
+  "v4_outreach": {
+    "enabled": true,
+    "sender_name": "Kapil",
+    "models": [
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite"
+    ],
+    "min_reviews_for_claim": 30,
+    "limits": {
+      "max_subject_chars": 55,
+      "max_initial_email_words": 115,
+      "max_dm_words": 60,
+      "max_followup_words": 65
+    },
+    "banned_subject_prefixes": ["re:", "fwd:", "fw:", "urgent:", "action required:"],
+    "banned_device_platform_nouns": [
+      "iphone", "safari", "google maps", "android", "macbook", "chrome browser"
+    ],
+    "banned_ai_phrases": [
+      "hope this email finds you well",
+      "i hope you're doing well",
+      "i hope you are doing well",
+      "stumbled across",
+      "in today's digital landscape",
+      "game-changer",
+      "elevate your online presence",
+      "boost your revenue",
+      "unlock your potential",
+      "cutting-edge solution",
+      "synergy"
+    ],
+    "jargon_tokens": [
+      "dom", "ttfb", "lcp", "cls", "inp", "viewport",
+      "html", "css", "javascript", "px", "ms", "kb", "mb", "seo score"
+    ],
+    "cta_offers": {
+      "teardown": "60-second screen recording showing the exact issue we spotted on your site",
+      "concept": "quick homepage concept showing a cleaner, higher-converting version for your business"
+    },
+    "diagnoses": {
+      "paid_ad_conversion_leak": {
+        "cta_style": "teardown",
+        "day1_focus": "Paid ad traffic is landing on a page with verified conversion friction that drops ready buyers before they inquire.",
+        "followup1_focus": "Highlight a second verified friction point or missing proof element compounding ad drop-off.",
+        "followup2_focus": "Brief closing loop offering to send the short recording whenever timing makes sense."
+      },
+      "ota_commission_leak": {
+        "cta_style": "teardown",
+        "day1_focus": "Booking CTA redirects direct visitors to a third-party OTA instead of capturing commission-free direct inquiries.",
+        "followup1_focus": "Direct group, repeat, or event inquiries leaking margin on every booking.",
+        "followup2_focus": "Short closing note leaving the offer open without pressure."
+      },
+      "broken_booking_or_intake": {
+        "cta_style": "teardown",
+        "day1_focus": "Primary booking or inquiry path hits a verified blocker (dead link, login wall, oversized form, obscured button, or missing after-hours capture).",
+        "followup1_focus": "Mention a second verified gap (missing trust proof or contact mismatch) hurting mobile inquiries.",
+        "followup2_focus": "Short closing note offering the 60-second walkthrough if they want to see it."
+      },
+      "luxury_perception_gap": {
+        "cta_style": "concept",
+        "day1_focus": "Strong real-world reputation sits behind a dated or generic website presentation that undercuts high-ticket positioning.",
+        "followup1_focus": "Point out a specific missing niche proof asset (gallery, portfolio, credentials, or client reviews).",
+        "followup2_focus": "Short closing loop offering to share a quick homepage concept anytime."
+      },
+      "missing_closing_proof": {
+        "cta_style": "concept",
+        "day1_focus": "Website lacks specific niche closing proof buyers look for before reaching out.",
+        "followup1_focus": "Mention secondary mobile clarity or inquiry friction spotted on the page.",
+        "followup2_focus": "Short closing loop with zero pressure."
+      },
+      "ssl_trust_warning": {
+        "cta_style": "teardown",
+        "day1_focus": "Visitors opening the website hit a browser security warning before the page loads.",
+        "followup1_focus": "Note how quickly prospective clients bounce when a security warning blocks the site.",
+        "followup2_focus": "Short closing note offering a quick breakdown of the fix."
+      },
+      "parked_or_dead_site": {
+        "cta_style": "teardown",
+        "day1_focus": "Listed website domain currently lands on a dead or parked page instead of a live business site.",
+        "followup1_focus": "Strong reputation has nowhere online to capture prospective inquiries directly.",
+        "followup2_focus": "Short closing note offering a quick concept or fix walkthrough."
+      },
+      "directory_only_upgrade": {
+        "cta_style": "concept",
+        "day1_focus": "Listed website sends prospects to a third-party directory or social profile instead of a dedicated brand website.",
+        "followup1_focus": "A dedicated site captures direct inquiries without competitor listings alongside it.",
+        "followup2_focus": "Short closing note offering a quick concept preview."
+      },
+      "no_website_greenfield": {
+        "cta_style": "concept",
+        "day1_focus": "Established local reputation has no dedicated website yet to convert prospective clients comparing options.",
+        "followup1_focus": "Highlight simple mobile and direct-inquiry capture for prospects searching after hours.",
+        "followup2_focus": "Short closing note leaving the concept offer open."
+      }
+    }
   }
 }

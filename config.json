@@ -1203,6 +1203,311 @@
       "desktop_jpeg_quality": 80,
       "desktop_timeout_ms": 15000,
       "context_recycle_interval": 25
+    },
+    "conversion_probe": {
+      "enabled": true,
+      "probe_timeout_ms": 8000,
+      "form_wall_max_required_fields": 7,
+      "cta_keywords_us": [
+        "book now",
+        "book online",
+        "schedule",
+        "free consultation",
+        "book consultation",
+        "request quote",
+        "get a quote",
+        "request estimate",
+        "free estimate",
+        "free case evaluation",
+        "case evaluation",
+        "request appointment",
+        "contact us",
+        "get started"
+      ],
+      "cta_keywords_in": [
+        "enquire now",
+        "inquire now",
+        "book appointment",
+        "book consultation",
+        "request callback",
+        "call back",
+        "download brochure",
+        "tariff",
+        "get quote",
+        "whatsapp",
+        "book now",
+        "book stay",
+        "reserve",
+        "contact us"
+      ],
+      "valid_booking_domains": [
+        "janeapp.com",
+        "joinblvd.com",
+        "boulevard.io",
+        "zenoti.com",
+        "mindbodyonline.com",
+        "localmed.com",
+        "calendly.com",
+        "acuityscheduling.com",
+        "lawmatics.com",
+        "clio.com",
+        "zocdoc.com",
+        "practo.com",
+        "nexhealth.com",
+        "vagaro.com",
+        "fresha.com",
+        "squareup.com",
+        "hubspot.com"
+      ],
+      "ota_redirect_domains": [
+        "booking.com",
+        "makemytrip.com",
+        "goibibo.com",
+        "agoda.com",
+        "airbnb.com",
+        "airbnb.co.in",
+        "expedia.com",
+        "hotels.com",
+        "tripadvisor.com",
+        "trivago.in",
+        "yatra.com",
+        "cleartrip.com"
+      ],
+      "login_wall_indicators": [
+        "sign in to continue",
+        "log in to book",
+        "create an account to",
+        "member login",
+        "patient portal login",
+        "please log in",
+        "login required"
+      ],
+      "call_tracking_vendors": [
+        "callrail",
+        "calltrackingmetrics",
+        "invoca",
+        "marchex",
+        "whatconverts"
+      ]
+    },
+    "visual_hygiene": {
+      "min_readable_body_font_px": 13,
+      "max_floating_widget_coverage_pct": 25.0,
+      "stale_copyright_before_year": 2024,
+      "placeholder_tokens": [
+        "lorem ipsum",
+        "just another wordpress site",
+        "hello world!",
+        "sample page",
+        "your company name"
+      ]
+    },
+    "tech_stack": {
+      "modern_builders": [
+        "Webflow",
+        "Framer",
+        "Next.js/React",
+        "Shopify"
+      ],
+      "signatures": [
+        {
+          "name": "WordPress/Elementor",
+          "markers": ["elementor", "wp-content/plugins/elementor"]
+        },
+        {
+          "name": "WordPress/Divi",
+          "markers": ["et-db", "wp-content/themes/divi", "divi-theme"]
+        },
+        {
+          "name": "WordPress",
+          "markers": ["wp-content", "wp-includes", "content=\"wordpress"]
+        },
+        {
+          "name": "Webflow",
+          "markers": ["webflow.js", "data-wf-domain", "data-wf-site", "assets.website-files.com", "assets-global.website-files.com"]
+        },
+        {
+          "name": "Framer",
+          "markers": ["framerusercontent.com", "framer.com/m", "data-framer-hydrate", "__framer__"]
+        },
+        {
+          "name": "Shopify",
+          "markers": ["cdn.shopify.com", "shopify.theme", "shopify-section"]
+        },
+        {
+          "name": "Next.js/React",
+          "markers": ["/_next/static", "__next_data__", "next-head-count", "data-reactroot"]
+        },
+        {
+          "name": "Squarespace",
+          "markers": ["static1.squarespace.com", "squarespace-cdn.com", "squarespace.com"]
+        },
+        {
+          "name": "Wix",
+          "markers": ["static.wixstatic.com", "wixstatic.com", "wix.com", "x-wix-"]
+        },
+        {
+          "name": "GoDaddy Builder",
+          "markers": ["img1.wsimg.com", "secureserver.net", "godaddy website builder", "wsimg.com/isteam"]
+        },
+        {
+          "name": "Weebly",
+          "markers": ["editmysite.com", "weebly.com", "weeblycloud.com"]
+        },
+        {
+          "name": "Blogger",
+          "markers": ["blogspot.com", "blogger.com", "b:skin"]
+        }
+      ]
+    },
+    "industry_proof_rules": {
+      "us_home_services": [
+        {
+          "key": "licenses_insured",
+          "label": "License and insurance badges missing",
+          "keywords": ["licensed", "insured", "bonded", "license #", "lic #", "roc #", "ccb #", "contractor license"]
+        },
+        {
+          "key": "warranty_financing",
+          "label": "Warranty or financing options missing",
+          "keywords": ["warranty", "guarantee", "financing", "payment plan", "0% apr", "monthly payments"]
+        },
+        {
+          "key": "project_gallery",
+          "label": "Project or before-and-after gallery missing",
+          "keywords": ["gallery", "portfolio", "our work", "projects", "before and after", "before & after"],
+          "min_images": 2
+        }
+      ],
+      "us_med_spas": [
+        {
+          "key": "before_after_gallery",
+          "label": "Before & after treatment gallery missing",
+          "keywords": ["before and after", "before & after", "gallery", "results", "transformations"],
+          "min_images": 2
+        },
+        {
+          "key": "provider_credentials",
+          "label": "Provider bio & clinical credentials missing",
+          "keywords": ["md", "np", "pa-c", "rn", "board certified", "medical director", "dr.", "nurse practitioner", "meet our team", "provider"]
+        },
+        {
+          "key": "embedded_reviews",
+          "label": "Embedded client reviews missing",
+          "keywords": ["reviews", "testimonials", "client stories", "patient stories", "google reviews", "realself", "birdeye", "podium", "elfsight"]
+        }
+      ],
+      "us_cosmetic_dentistry": [
+        {
+          "key": "smile_gallery",
+          "label": "Smile or before-and-after gallery missing",
+          "keywords": ["smile gallery", "before and after", "before & after", "patient results", "gallery", "veneers"],
+          "min_images": 2
+        },
+        {
+          "key": "doctor_credentials",
+          "label": "Doctor bio & dental credentials missing",
+          "keywords": ["dds", "dmd", "dr.", "meet the doctor", "meet our team", "ada", "aacd", "fellow", "board certified"]
+        },
+        {
+          "key": "embedded_reviews",
+          "label": "Embedded patient reviews missing",
+          "keywords": ["reviews", "testimonials", "patient stories", "what our patients say", "google reviews", "birdeye", "podium", "elfsight"]
+        }
+      ],
+      "us_boutique_law": [
+        {
+          "key": "case_results",
+          "label": "Case results, verdicts, or settlements missing",
+          "keywords": ["case results", "verdicts", "settlements", "recovered", "million", "notable cases"]
+        },
+        {
+          "key": "attorney_profiles",
+          "label": "Attorney credentials & bar profiles missing",
+          "keywords": ["attorney", "partner", "esq", "j.d.", "bar association", "super lawyers", "avvo", "our team", "meet our attorneys"]
+        },
+        {
+          "key": "practice_focus",
+          "label": "Clear practice focus missing",
+          "keywords": ["practice areas", "personal injury", "family law", "estate planning", "divorce", "criminal defense", "litigation"]
+        }
+      ],
+      "in_luxury_interiors": [
+        {
+          "key": "curated_portfolio",
+          "label": "Curated interior project portfolio missing",
+          "keywords": ["portfolio", "projects", "our work", "residences", "villas", "turnkey", "case study", "gallery"],
+          "min_images": 3
+        },
+        {
+          "key": "space_showcase",
+          "label": "City or space showcase missing",
+          "keywords": ["living room", "bedroom", "modular kitchen", "penthouse", "villa", "commercial", "residential", "bespoke"]
+        },
+        {
+          "key": "consultation_whatsapp_path",
+          "label": "Consultation or WhatsApp inquiry path missing",
+          "keywords": ["consultation", "enquire", "whatsapp", "schedule a call"],
+          "check_whatsapp_or_form": true
+        }
+      ],
+      "in_b2b_manufacturing": [
+        {
+          "key": "product_catalog_brochure",
+          "label": "Product catalog or PDF brochure missing",
+          "keywords": ["catalog", "catalogue", "brochure", ".pdf", "specifications", "datasheet", "product range"]
+        },
+        {
+          "key": "quality_certifications",
+          "label": "ISO, CE, or quality certifications missing",
+          "keywords": ["iso", "ce certified", "rohs", "astm", "bis", "isi", "quality assurance", "certified"]
+        },
+        {
+          "key": "rfq_inquiry_path",
+          "label": "RFQ or bulk inquiry path missing",
+          "keywords": ["rfq", "request for quote", "bulk", "export", "moq", "enquire", "get quote"],
+          "check_whatsapp_or_form": true
+        }
+      ],
+      "in_aesthetic_clinics": [
+        {
+          "key": "doctor_qualifications",
+          "label": "Doctor qualifications missing",
+          "keywords": ["md", "dermatologist", "mbbs", "trichologist", "plastic surgeon", "dr.", "mci", "fellowship", "board certified"]
+        },
+        {
+          "key": "transformation_gallery",
+          "label": "Patient transformation gallery missing",
+          "keywords": ["before and after", "before & after", "results", "transformations", "gallery", "case studies"],
+          "min_images": 2
+        },
+        {
+          "key": "whatsapp_callback_path",
+          "label": "Instant WhatsApp or callback path missing",
+          "keywords": ["whatsapp", "callback", "call back", "book consultation", "enquire"],
+          "check_whatsapp_or_form": true
+        }
+      ],
+      "in_boutique_resorts": [
+        {
+          "key": "property_gallery",
+          "label": "Room and venue photo gallery missing",
+          "keywords": ["gallery", "rooms", "suites", "villas", "amenities", "dining", "virtual tour"],
+          "min_images": 3
+        },
+        {
+          "key": "direct_booking",
+          "label": "Direct booking leaks to third-party OTAs",
+          "keywords": ["book now", "book direct", "reserve", "check availability", "best rate"],
+          "check_direct_booking": true
+        },
+        {
+          "key": "stay_event_inquiry",
+          "label": "Wedding, event, or stay inquiry path missing",
+          "keywords": ["wedding", "events", "retreat", "tariff", "package", "enquire", "whatsapp"],
+          "check_whatsapp_or_form": true
+        }
+      ]
     }
   }
 }

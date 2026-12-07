@@ -10,6 +10,39 @@
   {% set t30_qs = ('&top10=1' if top10_only else '') ~ (('&industry=' ~ current_industry) if (current_industry and current_industry != 'all') else '') %}
   {% set lane_qs = ('&lane=' ~ active_lane) if (active_lane and active_lane != 'all') else '' %}
   {% set diag_qs = ('&diagnosis=' ~ (active_diagnosis | urlencode)) if active_diagnosis else '' %}
+  {% set search_qs = ('&search=' ~ (search | urlencode)) if search else '' %}
+  <!-- Compact v4 Lane Filter Bar -->
+  <div class="v4-lane-filter-bar" role="navigation" aria-label="v4 Outreach Lane Filter">
+    <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
+       class="v4-lane-filter-pill {% if not active_lane or active_lane == 'all' %}active{% endif %}">
+      <span>All</span>
+    </a>
+    <a href="/?view={{ view_mode }}&lane=active_v4{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
+       class="v4-lane-filter-pill {% if active_lane == 'active_v4' %}active{% endif %}">
+      <span>Active v4</span>
+      <span class="v4-lane-count">{{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }}</span>
+    </a>
+    <a href="/?view={{ view_mode }}&lane=lane_prime_rebuild{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
+       class="v4-lane-filter-pill {% if active_lane == 'lane_prime_rebuild' %}active{% endif %}">
+      <span>Prime Rebuild</span>
+      <span class="v4-lane-count">{{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }}</span>
+    </a>
+    <a href="/?view={{ view_mode }}&lane=lane_conversion_fix{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
+       class="v4-lane-filter-pill {% if active_lane == 'lane_conversion_fix' %}active{% endif %}">
+      <span>Conversion Fix</span>
+      <span class="v4-lane-count">{{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }}</span>
+    </a>
+    <a href="/?view={{ view_mode }}&lane=lane_no_site_or_broken{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
+       class="v4-lane-filter-pill {% if active_lane == 'lane_no_site_or_broken' %}active{% endif %}">
+      <span>No-Site Separate</span>
+      <span class="v4-lane-count">{{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }}</span>
+    </a>
+    <a href="/?view={{ view_mode }}&lane=lane_quarantine_blocked{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
+       class="v4-lane-filter-pill {% if active_lane == 'lane_quarantine_blocked' %}active{% endif %}">
+      <span>Quarantined</span>
+      <span class="v4-lane-count">{{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }}</span>
+    </a>
+  </div>
   <!-- View Mode Switcher & Stats Bar -->
   <div class="queue-toolbar">
     <div class="queue-toolbar-left">
@@ -18,21 +51,15 @@
       </span>
       <form method="GET" action="/" style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
         <input type="hidden" name="view" value="{{ view_mode }}">
+        {% if active_lane and active_lane != 'all' %}
+          <input type="hidden" name="lane" value="{{ active_lane }}">
+        {% endif %}
         {% if search %}
           <input type="hidden" name="search" value="{{ search }}">
         {% endif %}
         {% if active_diagnosis %}
           <input type="hidden" name="diagnosis" value="{{ active_diagnosis }}">
         {% endif %}
-        <select name="lane" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by v4 lane">
-          <option value="all" {% if not active_lane or active_lane == 'all' %}selected{% endif %}>All Queue</option>
-          <option value="active_v4" {% if active_lane == 'active_v4' %}selected{% endif %}>Actionable v4 ({{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }})</option>
-          <option value="lane_prime_rebuild" {% if active_lane == 'lane_prime_rebuild' %}selected{% endif %}>Prime Rebuild ({{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }})</option>
-          <option value="lane_conversion_fix" {% if active_lane == 'lane_conversion_fix' %}selected{% endif %}>Conversion Fix ({{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }})</option>
-          <option value="lane_no_site_or_broken" {% if active_lane == 'lane_no_site_or_broken' %}selected{% endif %}>No-Site / Broken ({{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }})</option>
-          <option value="lane_quarantine_blocked" {% if active_lane == 'lane_quarantine_blocked' %}selected{% endif %}>Quarantined ({{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }})</option>
-          <option value="lane_skip_modern_or_locked" {% if active_lane == 'lane_skip_modern_or_locked' %}selected{% endif %}>Modern / Skipped ({{ v4_lane_counts.lane_skip_modern_or_locked if v4_lane_counts else 0 }})</option>
-        </select>
         <select name="deal_tier" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by deal tier">
           <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
           <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>
@@ -156,6 +183,19 @@
   {% endif %}
 </div>
 
+<!-- Full-Resolution Screenshot Lightbox (Rendered once outside HTMX swap target) -->
+<div id="v4-screenshot-lightbox" class="v4-lightbox-backdrop v4-hidden" role="dialog" aria-modal="true" aria-label="Screenshot Zoom">
+  <div class="v4-lightbox-frame">
+    <div class="v4-lightbox-header">
+      <span id="v4-lightbox-title" class="screenshot-lightbox-title">Screenshot Preview</span>
+      <button type="button" class="screenshot-lightbox-close" data-lightbox-close aria-label="Close screenshot lightbox">✕</button>
+    </div>
+    <div class="v4-lightbox-body">
+      <img id="v4-lightbox-img" src="" alt="Full resolution website capture" class="v4-lightbox-img">
+    </div>
+  </div>
+</div>
+
 <!-- Interactive UI Client Script -->
 <script>
   let currentLeadIndex = 0;
@@ -268,6 +308,81 @@
       updateCounterDisplay();
     }
   });
+
+  // HTMX-safe delegated event listener for v4 capture tabs, lightbox, outreach tabs & settings
+  if (!window.__v4DelegatedUiBound) {
+    window.__v4DelegatedUiBound = true;
+    document.addEventListener('click', function(e) {
+      const target = e.target;
+      if (!target || !target.closest) return;
+
+      const capTab = target.closest('[data-screenshot-tab]');
+      if (capTab && !capTab.disabled) {
+        const mode = capTab.getAttribute('data-screenshot-tab');
+        const col = capTab.closest('.v4-capture-col');
+        if (col && mode) {
+          col.querySelectorAll('[data-screenshot-tab]').forEach(btn => btn.classList.toggle('active', btn === capTab));
+          col.querySelectorAll('[data-screenshot-panel]').forEach(panel => {
+            panel.classList.toggle('v4-hidden', panel.getAttribute('data-screenshot-panel') !== mode);
+          });
+        }
+        return;
+      }
+
+      const lbTrigger = target.closest('[data-lightbox-src]');
+      if (lbTrigger) {
+        const lb = document.getElementById('v4-screenshot-lightbox');
+        const lbImg = document.getElementById('v4-lightbox-img');
+        const lbTitle = document.getElementById('v4-lightbox-title');
+        if (lb && lbImg) {
+          lbImg.src = lbTrigger.getAttribute('data-lightbox-src') || '';
+          if (lbTitle) lbTitle.textContent = lbTrigger.getAttribute('data-lightbox-title') || 'Screenshot Preview';
+          lb.classList.remove('v4-hidden');
+        }
+        return;
+      }
+
+      const lbClose = target.closest('[data-lightbox-close]');
+      const lbBackdrop = target.id === 'v4-screenshot-lightbox';
+      if (lbClose || lbBackdrop) {
+        const lb = document.getElementById('v4-screenshot-lightbox');
+        if (lb) lb.classList.add('v4-hidden');
+        return;
+      }
+
+      const outTab = target.closest('[data-outreach-tab]');
+      if (outTab) {
+        const tabKey = outTab.getAttribute('data-outreach-tab');
+        const sec = outTab.closest('.ai-pitch-section');
+        if (sec && tabKey) {
+          sec.querySelectorAll('[data-outreach-tab]').forEach(btn => btn.classList.toggle('active', btn === outTab));
+          sec.querySelectorAll('[data-outreach-panel]').forEach(panel => {
+            panel.classList.toggle('v4-hidden', panel.getAttribute('data-outreach-panel') !== tabKey);
+          });
+        }
+        return;
+      }
+
+      const settingsBtn = target.closest('[data-toggle-ai-settings]');
+      if (settingsBtn) {
+        const sec = settingsBtn.closest('.ai-pitch-section');
+        const panel = sec ? sec.querySelector('[data-ai-settings-panel]') : null;
+        if (panel) {
+          const isHidden = panel.classList.toggle('v4-hidden');
+          settingsBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+        }
+      }
+    });
+
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') {
+        const lb = document.getElementById('v4-screenshot-lightbox');
+        if (lb && !lb.classList.contains('v4-hidden')) {
+          lb.classList.add('v4-hidden');
+        }
+      }
+    });
+  }
 
   // Keyboard navigation: ArrowLeft / ArrowRight / 'j' / 'k'
   document.addEventListener('keydown', function(e) {

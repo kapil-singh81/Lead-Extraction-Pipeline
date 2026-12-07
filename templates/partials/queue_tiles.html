@@ -25,10 +25,13 @@
           <span class="tile-index-badge">#{{ loop.index }}</span>
           <strong class="tile-name">{{ q_lead.business_name }}</strong>
         </div>
-        <span class="tile-score-pill">{{ q_lead.priority_score | default(0.0) }}</span>
+        <span class="tile-score-pill">{{ q_lead.v4_display_score if q_lead.v4_display_score is defined else (q_lead.priority_score | default(0.0)) }}</span>
       </div>
 
       <div class="tile-meta-row">
+        {% if q_lead.lead_lane %}
+          <span class="v4-tile-lane-badge lane-{{ q_lead.lead_lane }}">{{ q_lead.v4_lane_label }}</span>
+        {% endif %}
         {% if q_lead.rating and q_lead.rating > 0 %}
           <span class="tile-rating">★ {{ "%.1f"|format(q_lead.rating) }} ({{ q_lead.review_count | default(0) }})</span>
           <span class="tile-dot">•</span>
@@ -56,7 +59,9 @@
         {% if q_lead.instagram_url %}
           <span class="mini-chip ig">📸 IG</span>
         {% endif %}
-        {% if q_lead.audit and q_lead.audit.flaw_labels and q_lead.audit.flaw_labels | length > 0 %}
+        {% if q_lead.v4_diagnosis_label %}
+          <span class="mini-chip flaw">{{ q_lead.v4_diagnosis_label }}</span>
+        {% elif q_lead.audit and q_lead.audit.flaw_labels and q_lead.audit.flaw_labels | length > 0 %}
           <span class="mini-chip flaw">🚩 {{ q_lead.audit.flaw_labels[0][:20] }}{% if q_lead.audit.flaw_labels[0]|length > 20 %}...{% endif %}</span>
         {% elif q_lead.status_reason %}
           <span class="mini-chip reason">ℹ️ {{ q_lead.status_reason[:20] }}</span>

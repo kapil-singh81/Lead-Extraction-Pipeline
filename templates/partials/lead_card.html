@@ -9,51 +9,80 @@
   </div>
   {% endif %}
 
-  <!-- Top identity & Priority -->
-  <div class="card-top">
-    <div class="biz-identity" style="flex: 1; min-width: 0;">
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+  <!-- Compact 2-Row Lead Header -->
+  <div class="v4-compact-header">
+    <!-- Row 1: Identity, v4 Lane/Diagnosis/Confidence, Direct Links & Opportunity Score -->
+    <div class="v4-header-row-1">
+      <div class="v4-header-identity">
         <h1 class="biz-name" id="view-name-{{ lead.id }}">{{ lead.business_name }}</h1>
-        <span class="status-badge {{ lead.status }}" id="badge-status-{{ lead.id }}">{{ lead.status | replace('_', ' ')
-          }}</span>
+        <span class="status-badge {{ lead.status }}" id="badge-status-{{ lead.id }}">{{ lead.status | replace('_', ' ') }}</span>
+        {% if lead.lead_lane %}
+          <span class="v4-lane-pill lane-{{ lead.lead_lane }}">{{ lead.v4_lane_label }}</span>
+          {% if lead.v4_diagnosis_label %}
+          <span class="v4-diag-pill">{{ lead.v4_diagnosis_label }}</span>
+          {% endif %}
+          {% if lead.v4_confidence_label %}
+          <span class="v4-conf-pill conf-{{ lead.fault_confidence | default('low_unverified') }}">{{ lead.v4_confidence_label }}</span>
+          {% endif %}
+        {% endif %}
       </div>
-      <div class="biz-tags"
-        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-        {% if lead.niche %}
-        <span class="tag-badge" style="white-space: nowrap;">🏷️ {{ lead.niche }}</span>
-        {% endif %}
-        {% if lead.city %}
-        <span class="tag-badge location" style="white-space: nowrap;">📍 {{ lead.city }}{% if lead.country %}, {{
-          lead.country }}{% endif %}</span>
-        {% endif %}
-        {% if lead.rating and lead.rating > 0 %}
-        <span class="tag-badge rating" style="white-space: nowrap;">★ {{ "%.1f"|format(lead.rating) }} ({{
-          lead.review_count | default(0) }} reviews)</span>
-        {% endif %}
-        {% if lead.maps_url %}
-        <a href="{{ lead.maps_url }}" target="_blank" rel="noopener noreferrer" class="tag-badge"
-          style="text-decoration: none; color: var(--text-secondary); white-space: nowrap;">
-          🗺️ Google Maps ↗
+
+      <div class="v4-header-actions">
+        {% if lead.website_url %}
+        <a href="{{ lead.website_url | external_url }}" target="_blank" rel="noopener noreferrer" class="v4-compact-site-btn" title="{{ lead.clean_domain | default(lead.website_url) }}">
+          <span>{{ lead.clean_domain | default('Visit Website') }}</span>
+          <span>↗</span>
         </a>
         {% endif %}
+        {% if lead.maps_url %}
+        <a href="{{ lead.maps_url }}" target="_blank" rel="noopener noreferrer" class="v4-compact-maps-btn">
+          🗺️ Maps ↗
+        </a>
+        {% endif %}
+        <button type="button" class="btn-edit-trigger icon-only mini-pencil" id="btn-edit-trigger-{{ lead.id }}"
+          onclick="toggleLeadEdit('{{ lead.id }}')" title="Edit business details"
+          style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; margin: 0;">
+          <span>✏️</span>
+        </button>
+        <div class="priority-badge v4-score-box" style="margin-top: 0;">
+          <span class="priority-label">{{ "OPPORTUNITY" if lead.lead_lane else "Pitch Priority" }}</span>
+          <span class="priority-num">{{ lead.v4_display_score if lead.v4_display_score is defined else (lead.priority_score | default(0.0)) }}</span>
+        </div>
       </div>
-      {% include "partials/_v3_badges.html" %}
     </div>
 
-    <!-- Right Header Column: Pencil Button in Top Right Corner ABOVE Pitch Priority Score -->
-    <div class="header-right-col"
-      style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; margin-left: 16px;">
-      <!-- Edit Data Freedom Trigger Button (Chota / Shorter Pencil Icon Only) -->
-      <button type="button" class="btn-edit-trigger icon-only mini-pencil" id="btn-edit-trigger-{{ lead.id }}"
-        onclick="toggleLeadEdit('{{ lead.id }}')" title="Edit business details"
-        style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; margin: 0;">
-        <span>✏️</span>
-      </button>
-
-      <div class="priority-badge" style="margin-top: 0;">
-        <span class="priority-label">Pitch Priority</span>
-        <span class="priority-num">{{ lead.priority_score | default(0.0) }}</span>
-      </div>
+    <!-- Row 2: Compact Metadata Strip -->
+    <div class="v4-header-row-2">
+      {% if lead.niche %}
+      <span class="tag-badge" style="white-space: nowrap;">🏷️ {{ lead.niche }}</span>
+      {% endif %}
+      {% if lead.city %}
+      <span class="tag-badge location" style="white-space: nowrap;">📍 {{ lead.city }}{% if lead.country %}, {{ lead.country }}{% endif %}</span>
+      {% endif %}
+      {% if lead.rating and lead.rating > 0 %}
+      <span class="tag-badge rating" style="white-space: nowrap;">★ {{ "%.1f"|format(lead.rating) }} ({{ lead.review_count | default(0) }} reviews)</span>
+      {% endif %}
+      {% if lead.tech_stack and (lead.tech_stack | string | lower) != 'unknown' %}
+      <span class="tag-badge" style="white-space: nowrap;">⚙️ {{ lead.tech_stack }}</span>
+      {% endif %}
+      {% for plat in (lead.ad_platforms or []) %}
+      <span class="ad-signal-badge ad-{{ plat.key }}">📣 {{ plat.label }}</span>
+      {% endfor %}
+      {% if lead.deal_tier_label and not (lead.status == 'deferred' and lead.deal_tier == 'disqualified') %}
+      <span class="tier-badge tier-{{ lead.deal_tier }}">{{ lead.deal_tier_label }}</span>
+      {% endif %}
+      {% if lead.deal_stage_label %}
+      <span class="deal-stage-pill stage-{{ lead.deal_stage }}">{{ lead.deal_stage_label }}</span>
+      {% endif %}
+      {% if lead.is_followup_due %}
+      <span class="followup-due-pill">⏰ Due {{ lead.next_followup_at[:10] }}</span>
+      {% endif %}
+      {% if lead.budget_score is not none and lead.redesign_score is not none %}
+      <span class="axis-score-pill" title="Budget Score {{ lead.budget_score }} / Redesign Score {{ lead.redesign_score }}">B: {{ lead.budget_score }} | R: {{ lead.redesign_score }}</span>
+      {% endif %}
+      {% if lead.maturity_label %}
+      <span class="maturity-badge">{{ lead.maturity_label }}</span>
+      {% endif %}
     </div>
   </div>
 
@@ -63,35 +92,193 @@
   <!-- Main Lead Inspection View Body (Hidden when Edit Form is open) -->
   <div id="card-view-content-{{ lead.id }}" class="card-view-body">
 
-    <!-- Review Snippet (if available) -->
-    {% if lead.review_snippet and lead.review_snippet != 'None' %}
+    {% if not lead.lead_lane and lead.review_snippet and lead.review_snippet != 'None' and (lead.review_snippet | string | trim | lower) != (lead.niche | default('') | string | trim | lower) %}
     <div class="review-snippet-box">
       "{{ lead.review_snippet }}"
     </div>
     {% endif %}
 
-    <!-- Prominent Clickable Website Link -->
-    <div class="site-inspect-box">
-      <div class="site-domain-info">
-        <span class="site-domain-label">Target Website / Landing Page</span>
-        <span class="site-domain-url">
-          {% if lead.website_url %}
-          {{ lead.clean_domain | default(lead.website_url) }}
-          {% else %}
-          <em style="color: #94a3b8;">No Website Listed (Direct Maps Listing)</em>
-          {% endif %}
-        </span>
-      </div>
-      {% if lead.website_url %}
-      <a href="{{ lead.website_url | external_url }}" target="_blank" rel="noopener noreferrer" class="btn-open-site">
-        Visit Website ↗
-      </a>
-      {% endif %}
-    </div>
+    <!-- v4 Visual Capture Switcher & Business Diagnosis 2-Column Panel -->
+    {% set shot_ver = (lead.updated_at or lead.screenshot_path or '') | string | urlencode %}
+    {% set has_v4_diag = lead.lead_lane or (lead.v4_visual and lead.v4_visual | length > 0) or (lead.v4_conversion_probe and lead.v4_conversion_probe | length > 0) or (lead.v4_top_faults and lead.v4_top_faults | length > 0) %}
+    <div class="v4-evidence-grid">
+      <!-- Left Column: Mobile / Desktop Capture Switcher + Re-Audit -->
+      <div class="v4-capture-col">
+        <div class="v4-capture-header">
+          <div class="v4-capture-tabs" role="tablist" aria-label="Screenshot viewport selector">
+            <button type="button" class="v4-cap-tab active" data-screenshot-tab="mobile">Mobile</button>
+            <button type="button" class="v4-cap-tab" data-screenshot-tab="desktop" {% if not lead.has_desktop_screenshot %}disabled title="Desktop capture unavailable"{% endif %}>Desktop</button>
+          </div>
+          <button type="button"
+                  class="btn-reaudit"
+                  id="btn-reaudit-{{ lead.id }}"
+                  hx-post="/leads/{{ lead.id }}/reaudit"
+                  hx-vals='{"is_drawer": "false", "in_grid": "{{ "true" if in_grid else "false" }}", "is_contacted_page": "{{ "true" if is_contacted_page else "false" }}"}'
+                  hx-target="#lead-card-{{ lead.id }}"
+                  hx-swap="outerHTML"
+                  hx-disabled-elt="this"
+                  hx-indicator="#reaudit-indicator-{{ lead.id }}"
+                  title="Re-run audit, screenshot capture &amp; v4 scoring">
+            <span class="reaudit-idle-label">🔄 Re-Audit</span>
+            <span class="reaudit-indicator htmx-indicator" id="reaudit-indicator-{{ lead.id }}">Re-auditing...</span>
+          </button>
+        </div>
+        {% if reaudit_error %}
+        <div class="reaudit-warning-banner" role="alert">⚠️ {{ reaudit_error }}</div>
+        {% endif %}
 
-    <!-- v3 Visual Evidence, Triage, Receipts & Ad Proof -->
-    {% set is_drawer_view = false %}
-    {% include "partials/_v3_evidence.html" %}
+        <div data-screenshot-panel="mobile">
+          {% if lead.has_screenshot %}
+          <button type="button"
+                  class="screenshot-trigger-btn v4-capture-btn"
+                  data-shot-url="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                  data-shot-title="{{ lead.business_name }} — Mobile"
+                  data-lightbox-src="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                  data-lightbox-title="{{ lead.business_name }} — Mobile"
+                  onclick="if(!document.getElementById('v4-screenshot-lightbox')){openScreenshotModal(this);}"
+                  title="Open mobile screenshot preview">
+            <img src="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                 alt="{{ lead.business_name }} mobile screenshot"
+                 class="screenshot-thumb v4-capture-img"
+                 loading="lazy">
+            <span class="v4-zoom-hint">Click to zoom</span>
+          </button>
+          {% else %}
+          <div class="screenshot-placeholder">
+            <span>🖼️</span>
+            <span>No mobile screenshot</span>
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="v4-hidden" data-screenshot-panel="desktop">
+          {% if lead.has_desktop_screenshot and lead.v4_desktop_screenshot_url %}
+          <button type="button"
+                  class="screenshot-trigger-btn v4-capture-btn"
+                  data-shot-url="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                  data-shot-title="{{ lead.business_name }} — Desktop"
+                  data-lightbox-src="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                  data-lightbox-title="{{ lead.business_name }} — Desktop Full Page"
+                  onclick="if(!document.getElementById('v4-screenshot-lightbox')){openScreenshotModal(this);}"
+                  title="Open full-height desktop screenshot">
+            <img src="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                 alt="{{ lead.business_name }} desktop screenshot"
+                 class="v4-desktop-capture-img"
+                 loading="lazy">
+            <span class="v4-zoom-hint">Click to zoom</span>
+          </button>
+          {% else %}
+          <div class="screenshot-placeholder">
+            <span>🖥️</span>
+            <span>No desktop screenshot</span>
+          </div>
+          {% endif %}
+        </div>
+
+        {% include "partials/_visual_triage.html" %}
+      </div>
+
+      <!-- Right Column: v4 Business Diagnosis & Conversion Probe (or Legacy Receipts Fallback) -->
+      <div class="v4-diagnosis-col">
+        {% if has_v4_diag %}
+          <div class="section-label" style="margin-bottom: 2px;">
+            <span>🔬</span> Business Diagnosis &amp; Conversion Probe
+          </div>
+
+          {% if lead.lead_lane == 'lane_quarantine_blocked' %}
+          <div class="v4-lane-notice">
+            Blocked / Quarantine: {{ lead.fault_confidence | default(lead.audit_confidence | default('bot_gated')) }} — inspect manually before pitching.
+          </div>
+          {% elif lead.lead_lane == 'lane_no_site_or_broken' %}
+          <div class="v4-lane-notice">
+            Access Diagnosis: {{ lead.v4_diagnosis_label | default('No-Site / Broken') }}
+          </div>
+          {% endif %}
+
+          {% if lead.v4_visual or (lead.v4_score_breakdown and lead.v4_score_breakdown.axes) %}
+          <div class="v4-score-strip">
+            {% if lead.v4_visual %}
+              {% if lead.v4_visual.luxury_aesthetic_score is defined %}
+              <span class="v4-axis-chip">Luxury {{ lead.v4_visual.luxury_aesthetic_score }}/10</span>
+              {% elif lead.v4_visual.luxury_fit_score is defined %}
+              <span class="v4-axis-chip">Luxury {{ lead.v4_visual.luxury_fit_score }}/10</span>
+              {% endif %}
+              {% if lead.v4_visual.first_impression_clarity_score is defined %}
+              <span class="v4-axis-chip">5s Clarity {{ lead.v4_visual.first_impression_clarity_score }}/10</span>
+              {% endif %}
+              {% if lead.v4_visual.visual_trust_impression %}
+              <span class="v4-axis-chip">{{ lead.v4_visual.visual_trust_impression | replace('_', ' ') | title }}</span>
+              {% endif %}
+            {% endif %}
+            {% if lead.v4_score_breakdown and lead.v4_score_breakdown.axes %}
+              {% set ax = lead.v4_score_breakdown.axes %}
+              {% if ax.commercial_viability is defined %}<span class="v4-axis-chip">Viability {{ ax.commercial_viability }}</span>{% endif %}
+              {% if ax.visual_luxury_gap is defined %}<span class="v4-axis-chip">Visual Gap {{ ax.visual_luxury_gap }}</span>{% endif %}
+              {% if ax.conversion_flow_pain is defined %}<span class="v4-axis-chip">Conv Pain {{ ax.conversion_flow_pain }}</span>{% endif %}
+              {% if ax.industry_trust_gap is defined %}<span class="v4-axis-chip">Trust Gap {{ ax.industry_trust_gap }}</span>{% endif %}
+            {% endif %}
+          </div>
+          {% endif %}
+
+          {% set cp = lead.v4_conversion_probe or {} %}
+          {% set vh = lead.v4_visual_hygiene or {} %}
+          {% set mc = (lead.v4_business_faults_blob.maps_cross_check if lead.v4_business_faults_blob and lead.v4_business_faults_blob.maps_cross_check is defined else {}) %}
+          <div class="v4-probe-strip">
+            {% if cp.ota_commission_leak %}<span class="v4-probe-pill is-warn">OTA Leak</span>{% endif %}
+            {% if cp.dead_cta %}<span class="v4-probe-pill is-warn">Dead CTA</span>{% endif %}
+            {% if cp.login_wall_detected %}<span class="v4-probe-pill is-warn">Login Wall</span>{% endif %}
+            {% if cp.interrogation_form_wall %}<span class="v4-probe-pill is-warn">Form Wall</span>{% endif %}
+            {% if cp and cp.after_hours_capture_present is defined and not cp.after_hours_capture_present %}<span class="v4-probe-pill is-warn">No After-Hours</span>{% endif %}
+            {% if vh.obscured_cta %}<span class="v4-probe-pill is-warn">Obscured CTA</span>{% endif %}
+            {% if mc.phone_mismatch %}<span class="v4-probe-pill is-warn">Phone Mismatch</span>{% endif %}
+            {% if cp.booking_iframe_detected or cp.booking_engine_detected %}<span class="v4-probe-pill is-ok">Booking Iframe</span>{% endif %}
+            {% if lead.whatsapp_url %}<span class="v4-probe-pill is-ok">WhatsApp Ready</span>{% endif %}
+          </div>
+
+          {% if lead.v4_top_faults and lead.v4_top_faults | length > 0 %}
+          <ul class="v4-top-faults-list">
+            {% for f_msg in lead.v4_top_faults %}
+            <li>{{ f_msg }}</li>
+            {% endfor %}
+          </ul>
+          {% elif lead.audit_receipts and lead.audit_receipts | length > 0 %}
+          <ul class="receipts-list">
+            {% for receipt in lead.audit_receipts %}
+            <li>{{ receipt }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        {% else %}
+          <div class="section-label" style="margin-bottom: 6px;">
+            <span>🧾</span> Audit Receipts &amp; Ad Proof
+          </div>
+          {% if lead.audit_receipts and lead.audit_receipts | length > 0 %}
+          <ul class="receipts-list">
+            {% for receipt in lead.audit_receipts %}
+            <li>{{ receipt }}</li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <div class="receipts-empty">No 6-pillar receipts recorded yet.</div>
+          {% endif %}
+        {% endif %}
+
+        {% if lead.ad_proof_urls and (lead.ad_proof_urls.meta_ad_library or lead.ad_proof_urls.google_ads_transparency) %}
+        <div class="ad-proof-links" style="margin-top: auto;">
+          {% if lead.ad_proof_urls.meta_ad_library %}
+          <a href="{{ lead.ad_proof_urls.meta_ad_library }}" target="_blank" rel="noopener noreferrer" class="proof-link-btn">
+            Meta Ad Library ↗
+          </a>
+          {% endif %}
+          {% if lead.ad_proof_urls.google_ads_transparency %}
+          <a href="{{ lead.ad_proof_urls.google_ads_transparency }}" target="_blank" rel="noopener noreferrer" class="proof-link-btn">
+            Google Ads Transparency ↗
+          </a>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
 
     <!-- Detected Conversion Flaws & Pitch Angles -->
     <div class="audit-flaws-section">
@@ -123,8 +310,266 @@
     <!-- Actionable Contacts -->
     {% include "partials/_lead_contacts.html" %}
 
-    <!-- Outreach Script Generator (Touch #1) -->
-    {% include "partials/_lead_pitch_cockpit.html" %}
+    <!-- Tabbed Day-1 Outreach & Collapsible Model/API Settings -->
+    {% set pitch_prefix = (lead.id | string) %}
+    {% set ai_ctrl = get_ai_pitch_controls() %}
+    {% set cur_ai_model = selected_ai_model | default('auto') %}
+    {% set cur_ai_key = selected_ai_key_slot | default('auto') %}
+    <div class="pitch-cockpit-container">
+      <div class="ai-pitch-section">
+        <div class="ai-pitch-header">
+          <div class="ai-pitch-title-group">
+            <span class="section-label" style="margin-bottom: 0;">✨ Outreach Message</span>
+            {% if lead.ai_pitches and lead.ai_pitches.pitches %}
+            <div class="v4-outreach-tabs" role="tablist" aria-label="Outreach cadence tabs">
+              <button type="button" class="v4-outreach-tab active" data-outreach-tab="day1">Day 1 (Email &amp; DM)</button>
+              <button type="button" class="v4-outreach-tab" data-outreach-tab="followup1">Follow-Up 1</button>
+              <button type="button" class="v4-outreach-tab" data-outreach-tab="followup2">Follow-Up 2</button>
+            </div>
+            {% endif %}
+            {% if lead.ai_pitches %}
+            <span class="ai-meta-badge">
+              {{ lead.ai_pitches.model }}{% if lead.ai_pitches.key_slot %} • {{ lead.ai_pitches.key_slot }}{% endif %} • {{ "Vision" if lead.ai_pitches.used_screenshot else "Text-only" }}
+            </span>
+            {% if lead.ai_pitches.pitches.approach_used %}
+            <span class="ai-approach-badge">{{ lead.ai_pitches.pitches.approach_used }}</span>
+            {% endif %}
+            {% endif %}
+          </div>
+          <div class="ai-pitch-actions">
+            <button type="button"
+                    class="btn-backup-toggle"
+                    data-toggle-ai-settings
+                    aria-expanded="false"
+                    title="Show or hide Gemini model and API key settings">
+              <span>⚙ Model / API</span>
+            </button>
+            {% if lead.pitches %}
+            <button type="button"
+                    class="btn-backup-toggle"
+                    id="btn-backup-{{ pitch_prefix }}"
+                    aria-expanded="false"
+                    aria-controls="v2-backup-panel-{{ pitch_prefix }}"
+                    onclick="toggleBackupPitchPanel('{{ pitch_prefix }}', this)"
+                    title="Expand 4 swappable v2 backup scripts ({{ lead.recommended_pitch.title | default('Touch #1') }})">
+              <span>🎯 Backup</span>
+              <span class="backup-chevron" aria-hidden="true">▾</span>
+            </button>
+            {% endif %}
+            <button type="button"
+                    class="btn-ai-generate"
+                    hx-post="/leads/{{ lead.id }}/generate-ai-pitch"
+                    hx-include="#ai-model-select-{{ pitch_prefix }}, #ai-key-select-{{ pitch_prefix }}"
+                    hx-vals='{"is_drawer": "false"{% if lead.ai_pitches %}, "force": "1"{% endif %}}'
+                    hx-target="closest .pitch-cockpit-container"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this"
+                    hx-indicator="this">
+              <span class="ai-btn-idle-label">{{ "Regenerate AI Pitch" if lead.ai_pitches else "✨ Generate AI Pitch" }}</span>
+              <span class="ai-btn-loading-label ai-pitch-spinner" aria-hidden="true">
+                <span class="ai-circle-spinner"></span>
+                <span>Generating...</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="ai-pitch-controls-row v4-hidden" data-ai-settings-panel>
+          <label class="ai-control-field" for="ai-model-select-{{ pitch_prefix }}">
+            <span class="ai-control-label">Model</span>
+            <select id="ai-model-select-{{ pitch_prefix }}"
+                    name="ai_model"
+                    class="ai-control-select"
+                    data-explicit="{{ '1' if selected_ai_model is defined else '0' }}"
+                    onchange="saveAiPitchPrefs(this)">
+              <option value="auto" {% if cur_ai_model == 'auto' %}selected{% endif %}>Auto (Priority Cascade)</option>
+              {% for m in ai_ctrl['models'] %}
+              <option value="{{ m }}" {% if cur_ai_model == m %}selected{% endif %}>{{ m }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="ai-control-field" for="ai-key-select-{{ pitch_prefix }}">
+            <span class="ai-control-label">Gemini API</span>
+            <select id="ai-key-select-{{ pitch_prefix }}"
+                    name="ai_key_slot"
+                    class="ai-control-select"
+                    data-explicit="{{ '1' if selected_ai_key_slot is defined else '0' }}"
+                    onchange="saveAiPitchPrefs(this)">
+              {% if ai_ctrl['key_options'] %}
+              <option value="auto" {% if cur_ai_key == 'auto' %}selected{% endif %}>Auto (Round-Robin)</option>
+              {% for k in ai_ctrl['key_options'] %}
+              <option value="{{ k.slot }}" {% if cur_ai_key == k.slot %}selected{% endif %}>
+                {{ k.label }}{% if k.status_note %} [{{ k.status_note }}]{% endif %}
+              </option>
+              {% endfor %}
+              {% else %}
+              <option value="auto" selected>No Gemini API key in .env</option>
+              {% endif %}
+            </select>
+          </label>
+        </div>
+
+        <div class="ai-pitch-lock-inline" role="status" aria-live="polite" hidden>
+          <span class="ai-circle-spinner" aria-hidden="true"></span>
+          <span>Generating AI pitch — other AI generation requests are paused until complete. You can keep browsing leads.</span>
+        </div>
+
+        {% if ai_pitch_error %}
+        <div class="ai-pitch-warning" role="alert">
+          <span>⚠️</span>
+          <span>{{ ai_pitch_error }}</span>
+        </div>
+        {% endif %}
+
+        {% if lead.ai_pitches and lead.ai_pitches.pitches %}
+        {% set ap = lead.ai_pitches.pitches %}
+        <div class="v4-outreach-panel" data-outreach-panel="day1">
+          <div class="ai-pitch-grid">
+            <div class="ai-pitch-block">
+              <div class="ai-block-top">
+                <span class="ai-block-label">Initial Email</span>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                  <button type="button" class="btn-ai-copy btn-review-send"
+                          hx-get="/leads/{{ lead.id }}/email-modal?preset=ai_email"
+                          hx-target="#email-modal-body"
+                          hx-swap="innerHTML"
+                          onclick="openEmailModal()">
+                    ✉️ Review &amp; Send
+                  </button>
+                  <button type="button" class="btn-ai-copy"
+                          onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+                    📋 Copy
+                  </button>
+                </div>
+              </div>
+              <div class="ai-copy-source ai-block-text"><strong>Subject:</strong> {{ ap.initial_email.subject }}
+{{ append_email_signature(ap.initial_email.body) }}</div>
+            </div>
+
+            <div class="ai-pitch-block">
+              <div class="ai-block-top">
+                <span class="ai-block-label">Initial DM / SMS</span>
+                <button type="button" class="btn-ai-copy"
+                        onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+                  📋 Copy
+                </button>
+              </div>
+              <div class="ai-copy-source ai-dm-sms-source ai-block-text" id="ai-dm-sms-text-{{ pitch_prefix }}">{{ ap.initial_dm_sms }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="v4-outreach-panel v4-hidden" data-outreach-panel="followup1">
+          <div class="ai-pitch-block">
+            <div class="ai-block-top">
+              <span class="ai-block-label">Follow-up 1 (2–3 Days)</span>
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <button type="button" class="btn-ai-copy btn-review-send"
+                        hx-get="/leads/{{ lead.id }}/email-modal?preset=ai_followup_1"
+                        hx-target="#email-modal-body"
+                        hx-swap="innerHTML"
+                        onclick="openEmailModal()">
+                  ✉️ Review &amp; Send
+                </button>
+                <button type="button" class="btn-ai-copy"
+                        onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+                  📋 Copy
+                </button>
+              </div>
+            </div>
+            <div class="ai-copy-source ai-block-text">{{ append_email_signature(ap.followup_1) }}</div>
+          </div>
+        </div>
+
+        <div class="v4-outreach-panel v4-hidden" data-outreach-panel="followup2">
+          <div class="ai-pitch-block">
+            <div class="ai-block-top">
+              <span class="ai-block-label">Follow-up 2 (Closing Loop)</span>
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <button type="button" class="btn-ai-copy btn-review-send"
+                        hx-get="/leads/{{ lead.id }}/email-modal?preset=ai_followup_2"
+                        hx-target="#email-modal-body"
+                        hx-swap="innerHTML"
+                        onclick="openEmailModal()">
+                  ✉️ Review &amp; Send
+                </button>
+                <button type="button" class="btn-ai-copy"
+                        onclick="var box = this.closest('.ai-pitch-block').querySelector('.ai-copy-source'); if (box && navigator.clipboard) { navigator.clipboard.writeText(box.innerText.trim()); }">
+                  📋 Copy
+                </button>
+              </div>
+            </div>
+            <div class="ai-copy-source ai-block-text">{{ append_email_signature(ap.followup_2) }}</div>
+          </div>
+        </div>
+        {% endif %}
+
+        {% if lead.pitches %}
+        <div class="v2-backup-panel" id="v2-backup-panel-{{ pitch_prefix }}" hidden>
+          <input type="hidden" id="use-backup-pitch-{{ pitch_prefix }}" name="use_backup_pitch" value="0">
+          <input type="hidden" id="tracked-pitch-{{ pitch_prefix }}" name="pitch_type"
+            value="{{ lead.pitches.recommended | default('naive_curiosity') }}">
+          <script type="application/json" id="pitches-data-{{ pitch_prefix }}">
+            {{ lead.pitches | tojson }}
+          </script>
+          <div class="pitch-cockpit-section" id="pitch-cockpit-{{ pitch_prefix }}">
+            <div class="pitch-header-row">
+              <div class="section-label" style="margin-bottom: 0;">
+                <span>🎯</span> Outreach Script Generator (Touch #1)
+              </div>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span class="meta-tag under-45" id="pitch-word-count-{{ pitch_prefix }}">{{ lead.recommended_pitch.word_count | default(0) }} words • Zero Links</span>
+                <button type="button" class="btn-ai-copy btn-review-send"
+                        hx-get="/leads/{{ lead.id }}/email-modal?preset=v2_email"
+                        hx-target="#email-modal-body"
+                        hx-swap="innerHTML"
+                        onclick="openEmailModal()">
+                  ✉️ Review &amp; Send
+                </button>
+              </div>
+            </div>
+
+            <div class="slot-tabs-container" id="slot-tabs-container-{{ pitch_prefix }}" role="tablist">
+              {% for slot_id, slot in lead.pitches.slots.items() %}
+              {% set is_rec_slot = (lead.pitches.recommended_slot == slot_id) %}
+              {% set is_alt_rec = (lead.pitches.recommended == slot.alt) %}
+              {% set active_variant = 'alt' if is_alt_rec else 'primary' %}
+              {% set active_label = slot.alt_label if is_alt_rec else slot.primary_label %}
+              <div class="slot-tab-btn {% if is_rec_slot %}active{% endif %}" id="tab-{{ pitch_prefix }}-{{ slot_id }}"
+                data-slot="{{ slot_id }}" data-active-variant="{{ active_variant }}"
+                onclick="handleSlotTabClick('{{ pitch_prefix }}', '{{ slot_id }}')">
+                <span class="slot-title" id="slot-title-{{ pitch_prefix }}-{{ slot_id }}">{{ active_label }}</span>
+                {% if is_rec_slot %}
+                <span class="badge-rec"
+                  style="font-size: 9px; padding: 1px 4px; border-radius: 4px; background: rgba(37, 99, 235, 0.15); color: #2563eb; font-weight: 700; margin-left: 2px;">Rec</span>
+                {% endif %}
+                <button type="button" class="slot-swap-btn"
+                  onclick="handleSlotSwapClick('{{ pitch_prefix }}', '{{ slot_id }}', event)"
+                  title="Switch between {{ slot.primary_label }} and {{ slot.alt_label }}">
+                  ⇄
+                </button>
+              </div>
+              {% endfor %}
+            </div>
+
+            {% if lead.pitches.needs_manual_note %}
+            <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">ℹ️ No automated flaw detected — write a custom note below before sending.</div>
+            {% endif %}
+            <div class="message-preview-container">
+              <button type="button" class="btn-copy-mini" onclick="copyActivePitchToClipboard('{{ pitch_prefix }}', this)"
+                title="Copy pitch to clipboard">
+                <span>📋</span>
+              </button>
+              <textarea class="message-bubble message-textarea" id="pitch-textarea-{{ pitch_prefix }}" name="message_text"
+                data-lead-id="{{ pitch_prefix }}" data-digits="{{ lead.pitches.digits | default('') }}"
+                oninput="handleTextareaLiveInput('{{ pitch_prefix }}', this)"
+                placeholder="Type or customize your outreach message here...">{{ lead.recommended_pitch.text | default('') }}</textarea>
+            </div>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </div>
 
     <!-- Recent Outreach History (Single-card view when history exists) -->
     {% if lead.history and lead.history | length > 0 and not in_grid %}

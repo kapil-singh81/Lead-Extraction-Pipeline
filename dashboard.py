@@ -3452,6 +3452,123 @@ async def get_contacted_leads_view(
     )
 
 
+def _parse_analytics_days(days_param: Optional[str]) -> Optional[int]:
+    """Parses optional `days` query param ('all', '', None -> None; positive int -> int)."""
+    if days_param is None:
+        return None
+    raw = str(days_param).strip().lower()
+    if not raw or raw == "all":
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _empty_v4_analytics() -> Dict[str, Any]:
+    """Returns a zeroed v4 analytics payload matching compute_v4_analytics() shape."""
+    return {
+        "summary": {
+            "total_leads": 0,
+            "audited_leads": 0,
+            "top10_leads": 0,
+            "contacted_leads": 0,
+            "replied_leads": 0,
+            "reply_rate_pct": 0.0,
+            "followups_due_today": 0,
+        },
+        "by_industry": [],
+        "by_lane": [
+            {
+                "lead_lane": lane,
+                "total": 0,
+                "contacted": 0,
+                "replied": 0,
+                "reply_rate_pct": 0.0,
+                "avg_opportunity_score": 0.0,
+            }
+            for lane in (*VALID_V4_LANES, "legacy")
+        ],
+        "by_diagnosis": [],
+        "enrichment_yield": {
+            "leads_enriched": 0,
+            "upgraded_from_homepage": 0,
+            "tier1_2_found": 0,
+            "whatsapp_or_mobile_recovered": 0,
+            "dead_mx_blocked": 0,
+            "subpages_fetched_total": 0,
+        },
+    }
+
+
+def _enrich_v4_analytics_labels(analytics: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+    """Attaches display labels and quarantine rates onto a shallow copy without altering raw keys."""
+    src = analytics if isinstance(analytics, dict) else {}
+    out: Dict[str, Any] = dict(src)
+    out["summary"] = dict(src.get("summary") or _empty_v4_analytics()["summary"])
+    out["enrichment_yield"] = dict(src.get("enrichment_yield") or _empty_v4_analytics()["enrichment_yield"])
+
+    ind_labels: Dict[str, str] = {}
+    raw_industries = ((config or {}).get("test_30day") or {}).get("industries")
+    if isinstance(raw_industries, dict):
+        for k, v in raw_industries.items():
+            key_str = str(k or "").strip()
+            if not key_str:
+                continue
+            if isinstance(v, dict):
+                ind_labels[key_str] = str(v.get("label") or key_str).strip()
+            elif isinstance(v, str) and v.strip():
+                ind_labels[key_str] = v.strip()
+    elif isinstance(raw_industries, list):
+        for entry in raw_industries:
+            if isinstance(entry, dict) and entry.get("industry_key"):
+                key_str = str(entry["industry_key"]).strip()
+                ind_labels[key_str] = str(entry.get("label") or key_str).strip()
+
+    enriched_industries: List[Dict[str, Any]] = []
+    for row in src.get("by_industry") or []:
+        r = dict(row)
+        ind_key = str(r.get("industry_key") or "other").strip() or "other"
+        if ind_key in ind_labels:
+            r["industry_label"] = ind_labels[ind_key]
+        elif ind_key == "other":
+            r["industry_label"] = "Other / Legacy"
+        else:
+            r["industry_label"] = ind_key.replace("_", " ").title()
+        total = int(r.get("total") or 0)
+        quarantined = int(r.get("quarantined") or 0)
+        r["quarantine_rate_pct"] = round((quarantined / total) * 100.0, 1) if total > 0 else 0.0
+        enriched_industries.append(r)
+    out["by_industry"] = enriched_industries
+
+    enriched_lanes: List[Dict[str, Any]] = []
+    for row in src.get("by_lane") or []:
+        r = dict(row)
+        lane_key = str(r.get("lead_lane") or "").strip()
+        if lane_key in _V4_LANE_LABELS:
+            r["lane_label"] = _V4_LANE_LABELS[lane_key]
+        elif lane_key == "legacy" or not lane_key:
+            r["lane_label"] = "Legacy"
+        else:
+            r["lane_label"] = lane_key.replace("_", " ").title()
+        enriched_lanes.append(r)
+    out["by_lane"] = enriched_lanes
+
+    enriched_diags: List[Dict[str, Any]] = []
+    for row in src.get("by_diagnosis") or []:
+        r = dict(row)
+        diag_key = str(r.get("opportunity_diagnosis") or "").strip()
+        r["diagnosis_label"] = (
+            _V4_DIAGNOSIS_LABELS.get(diag_key)
+            or (diag_key.replace("_", " ").title() if diag_key else "Unspecified")
+        )
+        enriched_diags.append(r)
+    out["by_diagnosis"] = enriched_diags
+
+    return out
+
+
 @app.get("/api/analytics/replies")
 async def get_reply_analytics_endpoint():
     """Returns reply counts grouped by channel and outreach strategy from outreach_log history."""
@@ -3461,9 +3578,41 @@ async def get_reply_analytics_endpoint():
     return database.get_reply_analytics(reply_outcomes=reply_outcomes, db_path=db_path)
 
 
+@app.get("/api/v4/analytics")
+async def get_v4_analytics_endpoint(
+    days: Optional[str] = None,
+    ref_date: Optional[str] = None,
+):
+    """Read-only v4 conversion, industry, lane, diagnosis, and enrichment yield endpoint."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    parsed_days = _parse_analytics_days(days)
+    raw = v4_operations.compute_v4_analytics(
+        db_path=db_path,
+        days=parsed_days,
+        config=cfg,
+        reference_date=ref_date,
+    )
+    enriched = _enrich_v4_analytics_labels(raw, cfg)
+    return JSONResponse(
+        {
+            "days": parsed_days,
+            "summary": enriched.get("summary", {}),
+            "by_industry": enriched.get("by_industry", []),
+            "by_lane": enriched.get("by_lane", []),
+            "by_diagnosis": enriched.get("by_diagnosis", []),
+            "enrichment_yield": enriched.get("enrichment_yield", {}),
+        }
+    )
+
+
 @app.get("/analytics", response_class=HTMLResponse)
-async def get_v3_analytics_view(request: Request):
-    """Renders the v3 Deal Pipeline, Strategy Attribution, and Due Follow-Ups analytics page."""
+async def get_v3_analytics_view(
+    request: Request,
+    days: Optional[str] = None,
+    ref_date: Optional[str] = None,
+):
+    """Renders the v3 Deal Pipeline, Strategy Attribution, and v4 30-Day Conversion analytics page."""
     cfg = load_config()
     db_path = get_db_path(cfg)
     daily_size = get_daily_queue_size(cfg)
@@ -3472,11 +3621,26 @@ async def get_v3_analytics_view(request: Request):
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
 
+    parsed_days = _parse_analytics_days(days)
+    try:
+        raw_v4 = v4_operations.compute_v4_analytics(
+            db_path=db_path,
+            days=parsed_days,
+            config=cfg,
+            reference_date=ref_date,
+        )
+        v4_analytics = _enrich_v4_analytics_labels(raw_v4, cfg)
+    except Exception as exc:
+        logging.warning(f"Failed computing v4 analytics: {exc}")
+        v4_analytics = _enrich_v4_analytics_labels(_empty_v4_analytics(), cfg)
+
     return templates.TemplateResponse(
         request=request,
         name="analytics.html",
         context={
             "analytics": analytics,
+            "v4_analytics": v4_analytics,
+            "active_days": parsed_days,
             "tier_labels": _DEAL_TIER_LABELS,
             "maturity_labels": _MATURITY_LABELS,
             "stage_labels": _DEAL_STAGE_LABELS,

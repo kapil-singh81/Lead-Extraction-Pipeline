@@ -1377,6 +1377,10 @@ def generate_ai_pitches_for_lead(
     screenshot_file_path: Optional[Path] = None,
     preferred_model: Optional[str] = None,
     preferred_key_slot: Optional[str] = None,
+    allow_modern_override: bool = False,
+    model_override: Optional[str] = None,
+    api_key_override: Optional[str] = None,
+    require_contact: bool = False,
 ) -> Dict[str, Any]:
     """
     Generates multimodal Gemini pitches using thread-safe round-robin API key & vision model rotation,
@@ -1385,6 +1389,76 @@ def generate_ai_pitches_for_lead(
     Never logs or returns raw API keys.
     """
     global _RR_INDEX
+    from core import v4_outreach
+
+    if v4_outreach.should_use_v4_outreach(lead, cfg):
+        explicit_model = normalize_model_choice(preferred_model)
+        eff_model = str(model_override or "").strip() or explicit_model
+        keys = load_gemini_api_keys(cfg)
+        explicit_key_idx = normalize_key_slot_choice(preferred_key_slot, len(keys))
+        if api_key_override and str(api_key_override).strip():
+            eff_key = str(api_key_override).strip()
+            key_slot_name = "override"
+        elif explicit_key_idx is not None:
+            eff_key = keys[explicit_key_idx]
+            key_slot_name = f"key_{explicit_key_idx + 1}"
+        else:
+            eff_key = None
+            key_slot_name = "auto"
+
+        v4_res = v4_outreach.generate_v4_outreach(
+            lead,
+            cfg,
+            allow_modern_override=allow_modern_override,
+            require_contact=require_contact,
+            use_ai=True,
+            model_override=eff_model,
+            api_key_override=eff_key,
+        )
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if v4_res.get("blocked"):
+            can_ovr = bool(v4_res.get("can_override"))
+            err_msg = (
+                "Pitch blocked: site audit is quarantined. Re-audit cleanly before generating outreach."
+                if not can_ovr
+                else "Site marked Modern/Skipped. Click Override & Generate if you still want to pitch it."
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "can_override": can_ovr,
+                "block_reason": v4_res.get("block_reason"),
+                "error": err_msg,
+                "lead_lane": v4_res.get("lead_lane"),
+                "opportunity_diagnosis": v4_res.get("opportunity_diagnosis"),
+                "channel_mode": v4_res.get("channel_mode"),
+                "model": None,
+                "key_slot": None,
+                "generated_at": now_iso,
+                "used_screenshot": False,
+                "source": "blocked",
+                "model_used": None,
+                "validation_fallback_reasons": [],
+                "pitches": None,
+            }
+
+        model_used = v4_res.get("model_used")
+        return {
+            "ok": True,
+            "blocked": False,
+            "model": model_used or "deterministic_v4_fallback",
+            "key_slot": key_slot_name if model_used else "fallback",
+            "generated_at": now_iso,
+            "used_screenshot": False,
+            "source": str(v4_res.get("source") or "gemini_v4"),
+            "model_used": model_used,
+            "validation_fallback_reasons": list(v4_res.get("validation_fallback_reasons") or []),
+            "lead_lane": v4_res.get("lead_lane"),
+            "opportunity_diagnosis": v4_res.get("opportunity_diagnosis"),
+            "channel_mode": v4_res.get("channel_mode"),
+            "pitches": v4_res.get("pitch"),
+        }
+
     ai_cfg = (cfg or {}).get("v3_ai_pitches") or DEFAULT_V3_AI_PITCHES
     if not ai_cfg.get("enabled", True):
         raise GeminiAPIError("AI pitch generation is disabled in config.json.")
@@ -1929,13 +2003,38 @@ def extract_phone_digits(lead: Dict[str, Any]) -> Optional[str]:
     return digits if len(digits) >= 10 else None
 
 
-def generate_pitches(lead: Dict[str, Any]) -> Dict[str, Any]:
+def generate_pitches(
+    lead: Dict[str, Any],
+    config: Optional[Dict[str, Any]] = None,
+    allow_modern_override: bool = False,
+) -> Dict[str, Any]:
     """
-    Generates all 8 psychological outreach pitches organized into 4 swappable slots.
-    Computed on-demand without SQLite storage.
-    Channel-neutral wording (works on WhatsApp, Email, Contact Forms).
-    Zero em-dashes, zero links.
+    Generates all 8 psychological outreach pitches organized into 4 swappable slots (v3.5 legacy),
+    or delegates to v4 diagnosis-matched grounded templates when v4_outreach is active for the lead.
     """
+    from core import v4_outreach
+
+    if v4_outreach.should_use_v4_outreach(lead, config):
+        res = v4_outreach.generate_v4_outreach(
+            lead,
+            config,
+            allow_modern_override=allow_modern_override,
+            require_contact=False,
+            use_ai=False,
+        )
+        if not res.get("blocked") and res.get("pitch"):
+            return res["pitch"]
+        return {
+            "approach_used": "v4_blocked_quarantined" if not res.get("can_override") else "v4_skipped_modern",
+            "blocked": True,
+            "can_override": bool(res.get("can_override")),
+            "block_reason": res.get("block_reason"),
+            "initial_email": {"subject": "", "body": "", "subject_options": []},
+            "initial_dm_sms": "",
+            "followup_1": "",
+            "followup_2": "",
+        }
+
     biz_name = clean_contractor_name(lead.get("business_name"))
     city = clean_city_name(lead.get("city"))
 

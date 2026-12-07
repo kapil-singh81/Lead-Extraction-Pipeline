@@ -13,11 +13,11 @@ from typing import Optional, Dict, Any, Union, List
 from urllib.parse import quote, quote_plus, urlparse
 
 from fastapi import FastAPI, Request, Form, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core import auditor, database, classifier, real_world_db, test_30day_runner
+from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach
 from core.email_sender import (
     DEFAULT_V3_EMAIL_SENDER,
     EmailSendError,
@@ -1555,6 +1555,16 @@ async def post_lead_reaudit(
     )
 
 
+def _parse_truthy_flag(val: Any) -> bool:
+    return str(val or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _resolve_v4_block_notice(blocked_payload: Optional[Dict[str, Any]]) -> str:
+    if isinstance(blocked_payload, dict) and blocked_payload.get("can_override"):
+        return "Site marked Modern/Skipped. Click Override & Generate if you still want to pitch it."
+    return "Pitch blocked: site audit is quarantined. Re-audit cleanly before generating outreach."
+
+
 @app.post("/leads/{lead_id}/generate-ai-pitch", response_class=HTMLResponse)
 def post_generate_ai_pitch(
     request: Request,
@@ -1563,6 +1573,7 @@ def post_generate_ai_pitch(
     is_drawer: Optional[str] = Form(None),
     ai_model: Optional[str] = Form(None),
     ai_key_slot: Optional[str] = Form(None),
+    allow_modern_override: Optional[str] = Form(None),
 ):
     """Manually triggers or serves cached Gemini vision pitch generation for a single lead."""
     cfg = load_config()
@@ -1575,13 +1586,22 @@ def post_generate_ai_pitch(
     drawer_val = is_drawer if is_drawer is not None else request.query_params.get("is_drawer")
     model_val = ai_model if ai_model is not None else (request.query_params.get("ai_model") or request.query_params.get("model"))
     key_val = ai_key_slot if ai_key_slot is not None else (request.query_params.get("ai_key_slot") or request.query_params.get("key_slot"))
+    override_val = (
+        allow_modern_override
+        if allow_modern_override is not None
+        else (request.query_params.get("allow_modern_override") or request.query_params.get("override"))
+    )
     selected_model = str(model_val or "auto").strip() or "auto"
     selected_key = str(key_val or "auto").strip() or "auto"
-    force_regen = str(force_val or "").strip().lower() in {"1", "true", "yes"}
-    drawer_flag = str(drawer_val or "").strip().lower() in {"1", "true", "yes"}
+    force_regen = _parse_truthy_flag(force_val)
+    drawer_flag = _parse_truthy_flag(drawer_val)
+    override_flag = _parse_truthy_flag(override_val)
 
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
-    if not force_regen and unpacked and unpacked.get("ai_pitches"):
+    target_lead = unpacked or lead
+    v4_active = v4_outreach.should_use_v4_outreach(target_lead, cfg)
+
+    if not force_regen and not override_flag and not v4_active and unpacked and unpacked.get("ai_pitches"):
         return templates.TemplateResponse(
             request=request,
             name="partials/_lead_pitch_cockpit.html",
@@ -1592,29 +1612,69 @@ def post_generate_ai_pitch(
                 "selected_ai_key_slot": selected_key,
             },
         )
+    if not force_regen and not override_flag and v4_active and unpacked and unpacked.get("ai_pitches"):
+        gate_preview = v4_outreach.check_v4_outreach_eligibility(
+            target_lead,
+            cfg,
+            allow_modern_override=False,
+            require_contact=False,
+        )
+        if gate_preview.get("allowed"):
+            return templates.TemplateResponse(
+                request=request,
+                name="partials/_lead_pitch_cockpit.html",
+                context={
+                    "lead": unpacked,
+                    "is_drawer": drawer_flag,
+                    "selected_ai_model": selected_model,
+                    "selected_ai_key_slot": selected_key,
+                },
+            )
 
     ai_pitch_error: Optional[str] = None
+    pitch_notice: Optional[str] = None
+    blocked_meta: Optional[Dict[str, Any]] = None
     if not _AI_PITCH_INFLIGHT_LOCK.acquire(blocking=False):
         ai_pitch_error = "AI pitch generation is already in progress. Please wait until it finishes."
     else:
         try:
             shot_file = resolve_lead_screenshot_file(lead, cfg)
             generated = generate_ai_pitches_for_lead(
-                lead=unpacked or lead,
+                lead=target_lead,
                 cfg=cfg,
                 screenshot_file_path=shot_file,
                 preferred_model=selected_model,
                 preferred_key_slot=selected_key,
+                allow_modern_override=override_flag,
             )
-            ai_json_str = json.dumps(generated, separators=(",", ":"))
-            updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
-            unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
+            if isinstance(generated, dict) and generated.get("blocked"):
+                blocked_meta = generated
+                pitch_notice = _resolve_v4_block_notice(generated)
+                ai_pitch_error = pitch_notice
+            else:
+                ai_json_str = json.dumps(generated, separators=(",", ":"))
+                updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
+                unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
         except GeminiAPIError as exc:
             ai_pitch_error = str(exc)
         except Exception:
             ai_pitch_error = "Failed to generate AI pitch due to an unexpected error."
         finally:
             _AI_PITCH_INFLIGHT_LOCK.release()
+
+    accept_hdr = (request.headers.get("accept") or "").lower()
+    if "application/json" in accept_hdr and "text/html" not in accept_hdr:
+        return JSONResponse(
+            {
+                "ok": pitch_notice is None and ai_pitch_error is None,
+                "blocked": blocked_meta is not None,
+                "can_override": bool(blocked_meta.get("can_override")) if blocked_meta else False,
+                "block_reason": blocked_meta.get("block_reason") if blocked_meta else None,
+                "pitch_notice": pitch_notice,
+                "ai_pitch_error": ai_pitch_error,
+                "lead_id": lead_id,
+            }
+        )
 
     return templates.TemplateResponse(
         request=request,
@@ -1623,6 +1683,7 @@ def post_generate_ai_pitch(
             "lead": unpacked,
             "is_drawer": drawer_flag,
             "ai_pitch_error": ai_pitch_error,
+            "pitch_notice": pitch_notice,
             "selected_ai_model": selected_model,
             "selected_ai_key_slot": selected_key,
         },
@@ -1822,6 +1883,7 @@ def get_email_confirm_modal(
     preset: Optional[str] = None,
     ai_model: Optional[str] = None,
     ai_key_slot: Optional[str] = None,
+    allow_modern_override: Optional[str] = None,
 ):
     """
     Opens the Email Review & Confirm popup modal for a lead. If cached Gemini AI pitches
@@ -1837,6 +1899,7 @@ def get_email_confirm_modal(
     req_preset = str(preset or "").strip().lower()
     selected_model = str(ai_model or "auto").strip() or "auto"
     selected_key = str(ai_key_slot or "auto").strip() or "auto"
+    override_flag = _parse_truthy_flag(allow_modern_override)
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
 
     auto_ai_warning: Optional[str] = None
@@ -1852,10 +1915,14 @@ def get_email_confirm_modal(
                     screenshot_file_path=shot_file,
                     preferred_model=selected_model,
                     preferred_key_slot=selected_key,
+                    allow_modern_override=override_flag,
                 )
-                ai_json_str = json.dumps(generated, separators=(",", ":"))
-                updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
-                unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
+                if isinstance(generated, dict) and generated.get("blocked"):
+                    auto_ai_warning = _resolve_v4_block_notice(generated)
+                else:
+                    ai_json_str = json.dumps(generated, separators=(",", ":"))
+                    updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
+                    unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
             except GeminiAPIError as exc:
                 auto_ai_warning = f"AI pitch auto-generation skipped ({exc}); using fallback template."
             except Exception:
@@ -1930,6 +1997,7 @@ def post_email_modal_regenerate_ai(
     strategy: Optional[str] = Form("manual"),
     attach_screenshot: Optional[str] = Form(None),
     allow_duplicate: Optional[str] = Form(None),
+    allow_modern_override: Optional[str] = Form(None),
 ):
     """Regenerates Gemini AI pitches from inside the Email Confirm Modal with explicit model/key control."""
     cfg = load_config()
@@ -1941,6 +2009,9 @@ def post_email_modal_regenerate_ai(
     sender_cfg = cfg.get("v3_email_sender") or DEFAULT_V3_EMAIL_SENDER
     selected_model = str(ai_model or "auto").strip() or "auto"
     selected_key = str(ai_key_slot or "auto").strip() or "auto"
+    override_flag = _parse_truthy_flag(
+        allow_modern_override if allow_modern_override is not None else request.query_params.get("allow_modern_override")
+    )
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
 
     auto_ai_warning: Optional[str] = None
@@ -1956,11 +2027,15 @@ def post_email_modal_regenerate_ai(
                 screenshot_file_path=shot_file,
                 preferred_model=selected_model,
                 preferred_key_slot=selected_key,
+                allow_modern_override=override_flag,
             )
-            ai_json_str = json.dumps(generated, separators=(",", ":"))
-            updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
-            unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
-            generated_ok = True
+            if isinstance(generated, dict) and generated.get("blocked"):
+                auto_ai_warning = _resolve_v4_block_notice(generated)
+            else:
+                ai_json_str = json.dumps(generated, separators=(",", ":"))
+                updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
+                unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
+                generated_ok = True
         except GeminiAPIError as exc:
             auto_ai_warning = f"AI pitch generation failed ({exc})."
         except Exception:

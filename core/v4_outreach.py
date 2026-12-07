@@ -147,6 +147,21 @@ _DEFAULT_PLAYBOOK_FALLBACK: Dict[str, str] = {
 }
 
 
+def should_use_v4_outreach(
+    lead: Dict[str, Any],
+    config: Optional[Dict[str, Any]],
+) -> bool:
+    """Returns True only when v4_outreach is enabled in config and the lead has v4 lane or quarantine signals."""
+    if not isinstance(config, dict) or not isinstance(config.get("v4_outreach"), dict):
+        return False
+    if not bool(config["v4_outreach"].get("enabled", True)):
+        return False
+    lead_dict = lead if isinstance(lead, dict) else {}
+    has_lane = bool(str(lead_dict.get("lead_lane") or "").strip())
+    audit_conf = str(lead_dict.get("audit_confidence") or "").strip().lower()
+    return has_lane or (audit_conf in _QUARANTINE_CONFIDENCES)
+
+
 def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Deep-merges config['v4_outreach'] onto DEFAULT_V4_OUTREACH safely."""
     merged = copy.deepcopy(DEFAULT_V4_OUTREACH)

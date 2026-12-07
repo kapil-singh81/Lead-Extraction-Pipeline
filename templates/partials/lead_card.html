@@ -318,11 +318,16 @@
     {% set ai_ctrl = get_ai_pitch_controls() %}
     {% set cur_ai_model = selected_ai_model | default('auto') %}
     {% set cur_ai_key = selected_ai_key_slot | default('auto') %}
+    {% set is_v4_quarantined = (lead.lead_lane == 'lane_quarantine_blocked') or (lead.audit_confidence in ['geo_or_waf_blocked', 'bot_blocked', 'blank_capture']) %}
+    {% set is_v4_modern_skipped = (not is_v4_quarantined) and (lead.lead_lane == 'lane_skip_modern_or_locked') %}
     <div class="pitch-cockpit-container">
       <div class="ai-pitch-section">
         <div class="ai-pitch-header">
           <div class="ai-pitch-title-group">
             <span class="section-label" style="margin-bottom: 0;">✨ Outreach Message</span>
+            {% if pitch_notice %}
+            <span class="ai-approach-badge v4-pitch-notice" role="status" style="background: rgba(217, 119, 6, 0.14); color: var(--text-primary); border: 1px solid rgba(217, 119, 6, 0.35);">{{ pitch_notice }}</span>
+            {% endif %}
             {% if lead.ai_pitches and lead.ai_pitches.pitches %}
             <div class="v4-outreach-tabs" role="tablist" aria-label="Outreach cadence tabs">
               <button type="button" class="v4-outreach-tab active" data-outreach-tab="day1">Day 1 (Email &amp; DM)</button>
@@ -347,7 +352,7 @@
                     title="Show or hide Gemini model and API key settings">
               <span>⚙ Model / API</span>
             </button>
-            {% if lead.pitches %}
+            {% if lead.pitches and lead.pitches.slots is defined %}
             <button type="button"
                     class="btn-backup-toggle"
                     id="btn-backup-{{ pitch_prefix }}"
@@ -357,6 +362,29 @@
                     title="Expand 4 swappable v2 backup scripts ({{ lead.recommended_pitch.title | default('Touch #1') }})">
               <span>🎯 Backup</span>
               <span class="backup-chevron" aria-hidden="true">▾</span>
+            </button>
+            {% endif %}
+            {% if is_v4_quarantined %}
+            <span class="ai-approach-badge v4-quarantine-pill" title="Quarantined — Re-Audit First">Quarantined — Re-Audit First</span>
+            <button type="button"
+                    class="btn-ai-generate"
+                    disabled
+                    aria-disabled="true"
+                    title="Quarantined — Re-Audit First">
+              <span class="ai-btn-idle-label">{{ "Regenerate AI Pitch" if lead.ai_pitches else "✨ Generate AI Pitch" }}</span>
+            </button>
+            {% else %}
+            {% if is_v4_modern_skipped %}
+            <button type="button"
+                    class="btn-backup-toggle v4-modern-override-btn"
+                    hx-post="/leads/{{ lead.id }}/generate-ai-pitch"
+                    hx-include="#ai-model-select-{{ pitch_prefix }}, #ai-key-select-{{ pitch_prefix }}"
+                    hx-vals='{"is_drawer": "false", "allow_modern_override": "1", "force": "1"}'
+                    hx-target="closest .pitch-cockpit-container"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this"
+                    title="Override modern/skipped classification and generate outreach">
+              <span>Override &amp; Generate</span>
             </button>
             {% endif %}
             <button type="button"
@@ -374,6 +402,7 @@
                 <span>Generating...</span>
               </span>
             </button>
+            {% endif %}
           </div>
         </div>
 
@@ -417,7 +446,7 @@
           <span>Generating AI pitch — other AI generation requests are paused until complete. You can keep browsing leads.</span>
         </div>
 
-        {% if ai_pitch_error %}
+        {% if ai_pitch_error and not pitch_notice %}
         <div class="ai-pitch-warning" role="alert">
           <span>⚠️</span>
           <span>{{ ai_pitch_error }}</span>
@@ -509,7 +538,7 @@
         </div>
         {% endif %}
 
-        {% if lead.pitches %}
+        {% if lead.pitches and lead.pitches.slots is defined %}
         <div class="v2-backup-panel" id="v2-backup-panel-{{ pitch_prefix }}" hidden>
           <input type="hidden" id="use-backup-pitch-{{ pitch_prefix }}" name="use_backup_pitch" value="0">
           <input type="hidden" id="tracked-pitch-{{ pitch_prefix }}" name="pitch_type"

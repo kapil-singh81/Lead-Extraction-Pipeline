@@ -302,6 +302,229 @@ templates.env.globals["CHANNEL_LABELS"] = _CHANNEL_LABELS
 templates.env.globals["CHANNEL_EMOJIS"] = _CHANNEL_EMOJIS
 templates.env.globals["OUTCOME_LABELS"] = _OUTCOME_LABELS
 
+_V4_LANE_LABELS: Dict[str, str] = {
+    "lane_prime_rebuild": "Prime Rebuild",
+    "lane_conversion_fix": "Conversion Fix",
+    "lane_no_site_or_broken": "No-Site / Broken",
+    "lane_quarantine_blocked": "Quarantined",
+    "lane_skip_modern_or_locked": "Modern / Skipped",
+}
+_V4_DIAGNOSIS_LABELS: Dict[str, str] = {
+    "paid_ad_conversion_leak": "Paid Ad Leak",
+    "ota_commission_leak": "OTA Commission Leak",
+    "broken_booking_or_intake": "Broken Booking/Intake",
+    "luxury_perception_gap": "Luxury Perception Gap",
+    "missing_closing_proof": "Missing Closing Proof",
+    "ssl_trust_warning": "SSL Security Warning",
+    "parked_or_dead_site": "Parked / Dead Site",
+    "directory_only_upgrade": "Directory-Only Profile",
+    "no_website_greenfield": "No Website",
+    "modern_site_skip": "Modern Site",
+    "corporate_chain_skip": "Corporate Chain",
+    "audit_quarantined": "Blocked / Quarantined",
+}
+_V4_CONFIDENCE_LABELS: Dict[str, str] = {
+    "high_verified": "Verified",
+    "medium_partial": "Partial",
+    "low_unverified": "Unverified",
+}
+VALID_V4_LANES = tuple(_V4_LANE_LABELS.keys())
+_V4_ACTIVE_ORDER_LANES = {
+    "active_v4",
+    "lane_prime_rebuild",
+    "lane_conversion_fix",
+    "lane_no_site_or_broken",
+}
+_V4_SMART_ORDER_SQL = (
+    "COALESCE(deal_opportunity_score, 0) DESC, "
+    "CASE fault_confidence WHEN 'high_verified' THEN 3 WHEN 'medium_partial' THEN 2 ELSE 1 END DESC, "
+    "COALESCE(priority_score, 0) DESC"
+)
+_V4_TERMINAL_CONTACTED_SQL = (
+    "('contacted', 'replied', 'mockup_sent', 'call_booked', 'closed_won', 'closed_lost')"
+)
+
+
+def _safe_parse_json_dict(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
+def _normalize_v4_lane_param(lane: Optional[str]) -> str:
+    norm = str(lane or "").strip().lower()
+    if norm == "active_v4" or norm in _V4_LANE_LABELS:
+        return norm
+    return "all"
+
+
+def _hydrate_v4_lead_context(
+    lead: Dict[str, Any],
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Hydrates v4 JSON blobs, labels, top plain-English faults, and desktop screenshot URL safely."""
+    if not isinstance(lead, dict):
+        return {}
+    out = dict(lead)
+    resolved_cfg = cfg if isinstance(cfg, dict) else load_config()
+
+    v4_visual = _safe_parse_json_dict(out.get("visual_breakdown_json"))
+    v4_conversion_probe = _safe_parse_json_dict(out.get("conversion_probe_json"))
+    v4_business_faults_blob = _safe_parse_json_dict(out.get("business_faults_json"))
+    v4_score_breakdown = _safe_parse_json_dict(out.get("v4_score_breakdown_json"))
+
+    raw_faults = v4_business_faults_blob.get("faults")
+    v4_business_faults: List[Dict[str, Any]] = [
+        dict(item) for item in raw_faults if isinstance(item, dict)
+    ] if isinstance(raw_faults, list) else []
+    raw_hygiene = v4_business_faults_blob.get("visual_hygiene")
+    v4_visual_hygiene: Dict[str, Any] = dict(raw_hygiene) if isinstance(raw_hygiene, dict) else {}
+
+    lane_key = str(out.get("lead_lane") or "").strip()
+    diag_key = str(out.get("opportunity_diagnosis") or "").strip()
+    conf_key = str(out.get("fault_confidence") or "").strip()
+
+    if lane_key and out.get("deal_opportunity_score") is not None:
+        try:
+            v4_display_score = round(float(out.get("deal_opportunity_score")), 1)
+        except (TypeError, ValueError):
+            try:
+                v4_display_score = round(float(out.get("priority_score") or 0.0), 1)
+            except (TypeError, ValueError):
+                v4_display_score = 0.0
+    else:
+        try:
+            v4_display_score = round(float(out.get("priority_score") or 0.0), 1)
+        except (TypeError, ValueError):
+            v4_display_score = 0.0
+
+    desktop_file = resolve_lead_screenshot_file(out, resolved_cfg, path_field="desktop_screenshot_path")
+    has_desktop = desktop_file is not None
+    lead_id = out.get("id")
+    desktop_url = f"/leads/{lead_id}/desktop-screenshot" if (has_desktop and lead_id is not None) else None
+
+    top_faults: List[str] = []
+    seen_faults = set()
+
+    def _push_fault(text_val: Any) -> None:
+        txt = str(text_val or "").strip()
+        if not txt:
+            return
+        low = txt.lower()
+        if low in seen_faults:
+            return
+        seen_faults.add(low)
+        top_faults.append(txt)
+
+    visual_flaws = v4_visual.get("concrete_visual_flaws")
+    if isinstance(visual_flaws, list):
+        for flaw_txt in visual_flaws:
+            if len(top_faults) >= 4:
+                break
+            _push_fault(flaw_txt)
+
+    for fault in v4_business_faults:
+        if len(top_faults) >= 4:
+            break
+        if str(fault.get("severity") or "").strip().lower() == "high":
+            _push_fault(fault.get("plain_english"))
+
+    out["v4_visual"] = v4_visual
+    out["v4_conversion_probe"] = v4_conversion_probe
+    out["v4_business_faults_blob"] = v4_business_faults_blob
+    out["v4_business_faults"] = v4_business_faults
+    out["v4_visual_hygiene"] = v4_visual_hygiene
+    out["v4_score_breakdown"] = v4_score_breakdown
+    out["v4_display_score"] = v4_display_score
+    out["v4_lane_label"] = _V4_LANE_LABELS.get(lane_key, "Legacy") if lane_key else "Legacy"
+    out["v4_diagnosis_label"] = _V4_DIAGNOSIS_LABELS.get(
+        diag_key, diag_key.replace("_", " ").title() if diag_key else ""
+    )
+    out["v4_confidence_label"] = _V4_CONFIDENCE_LABELS.get(conf_key, "Unverified")
+    out["has_desktop_screenshot"] = has_desktop
+    out["v4_desktop_screenshot_url"] = desktop_url
+    out["v4_top_faults"] = top_faults[:4]
+    return out
+
+
+def _query_v4_lane_and_diagnosis_counts(db_path: str) -> Dict[str, Dict[str, int]]:
+    """Queries live lead counts per v4 lane and opportunity_diagnosis."""
+    lane_counts: Dict[str, int] = {k: 0 for k in VALID_V4_LANES}
+    diag_counts: Dict[str, int] = {}
+    conn = database.get_connection(db_path)
+    try:
+        for row in conn.execute(
+            """
+            SELECT TRIM(lead_lane) AS lane, COUNT(*) AS cnt
+            FROM leads
+            WHERE lead_lane IS NOT NULL AND TRIM(lead_lane) != ''
+            GROUP BY TRIM(lead_lane)
+            """
+        ).fetchall():
+            lk = str(row["lane"] or "").strip()
+            if lk in lane_counts:
+                lane_counts[lk] = int(row["cnt"] or 0)
+        for row in conn.execute(
+            """
+            SELECT TRIM(opportunity_diagnosis) AS diag, COUNT(*) AS cnt
+            FROM leads
+            WHERE opportunity_diagnosis IS NOT NULL AND TRIM(opportunity_diagnosis) != ''
+            GROUP BY TRIM(opportunity_diagnosis)
+            """
+        ).fetchall():
+            dk = str(row["diag"] or "").strip()
+            if dk:
+                diag_counts[dk] = int(row["cnt"] or 0)
+    finally:
+        conn.close()
+
+    lane_counts["active_v4"] = lane_counts["lane_prime_rebuild"] + lane_counts["lane_conversion_fix"]
+    return {"lane_counts": lane_counts, "diagnosis_counts": diag_counts}
+
+
+def _query_v4_queue_leads(
+    db_path: str,
+    lane: str,
+    diagnosis: str,
+    daily_size: int = 80,
+) -> List[Dict[str, Any]]:
+    """Fetches non-contacted leads matching active v4 lane and/or diagnosis filters with smart ordering."""
+    where_clauses: List[str] = [f"COALESCE(LOWER(status), '') NOT IN {_V4_TERMINAL_CONTACTED_SQL}"]
+    params: List[Any] = []
+
+    if lane == "active_v4":
+        where_clauses.append("lead_lane IN ('lane_prime_rebuild', 'lane_conversion_fix')")
+    elif lane in _V4_LANE_LABELS:
+        where_clauses.append("lead_lane = ?")
+        params.append(lane)
+
+    if diagnosis:
+        where_clauses.append("opportunity_diagnosis = ?")
+        params.append(diagnosis)
+
+    order_sql = (
+        _V4_SMART_ORDER_SQL
+        if lane in _V4_ACTIVE_ORDER_LANES
+        else "COALESCE(deal_opportunity_score, priority_score, 0) DESC, updated_at DESC"
+    )
+    limit_val = max(int(daily_size or 80), 200)
+    conn = database.get_connection(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM leads WHERE {' AND '.join(where_clauses)} ORDER BY {order_sql} LIMIT ?",
+            (*params, limit_val),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
 
 def get_ai_pitch_controls(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Returns safe Gemini model options and masked API key slot metadata for UI selectors."""
@@ -711,12 +934,16 @@ def build_ad_proof_urls(
     }
 
 
-def resolve_lead_screenshot_file(lead: Dict[str, Any], cfg: Dict[str, Any]) -> Optional[Path]:
+def resolve_lead_screenshot_file(
+    lead: Dict[str, Any],
+    cfg: Dict[str, Any],
+    path_field: str = "screenshot_path",
+) -> Optional[Path]:
     """
-    Safely resolves a lead's stored relative screenshot_path within active screenshot roots
+    Safely resolves a lead's stored screenshot path within active screenshot roots
     using os.path.realpath() and os.path.commonpath() containment.
     """
-    raw_path = lead.get("screenshot_path")
+    raw_path = lead.get(path_field)
     if not raw_path or not isinstance(raw_path, str):
         return None
     stripped = raw_path.strip()
@@ -724,10 +951,6 @@ def resolve_lead_screenshot_file(lead: Dict[str, Any], cfg: Dict[str, Any]) -> O
         return None
 
     norm = stripped.replace("\\", "/")
-    if os.path.isabs(stripped) or norm.startswith("/"):
-        return None
-    if ntpath.splitdrive(stripped)[0] or ":" in norm.split("/")[0]:
-        return None
     segments = [seg for seg in norm.split("/") if seg]
     if not segments or ".." in segments:
         return None
@@ -751,6 +974,17 @@ def resolve_lead_screenshot_file(lead: Dict[str, Any], cfg: Dict[str, Any]) -> O
     allowed_active_real = os.path.realpath(active_dir)
     allowed_default_real = os.path.realpath(os.path.join(str(BASE_DIR), "data", "screenshots"))
     allowed_30d_real = os.path.realpath(os.path.join(str(BASE_DIR), "data", "screenshots_30day"))
+
+    if os.path.isabs(stripped) or norm.startswith("/") or ntpath.splitdrive(stripped)[0] or ":" in norm.split("/")[0]:
+        abs_candidate_real = os.path.realpath(stripped)
+        for root_real in (allowed_default_real, allowed_active_real, allowed_30d_real):
+            try:
+                if os.path.commonpath([root_real, abs_candidate_real]) == root_real:
+                    if os.path.isfile(abs_candidate_real):
+                        return Path(abs_candidate_real)
+            except ValueError:
+                continue
+        return None
 
     # 1. Standard repo-relative path (e.g., data/screenshots/lead_42.jpg)
     repo_candidate_real = os.path.realpath(os.path.join(str(BASE_DIR), *segments))
@@ -916,7 +1150,7 @@ def unpack_audit(
             lead_copy["contacted_channels"] = []
 
     lead_copy["default_deal_channel"] = _resolve_default_deal_channel(lead_copy)
-    return lead_copy
+    return _hydrate_v4_lead_context(lead_copy, cfg=cfg)
 
 
 def _get_30day_industries(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -944,18 +1178,33 @@ def _get_filtered_30day_leads_master(
     industry_key: str,
     limit: int,
     offset: int,
+    lane: Optional[str] = "all",
+    diagnosis: Optional[str] = None,
 ) -> tuple:
     conn = database.get_connection(db_path)
     try:
         where_clauses: List[str] = []
         params: List[Any] = []
 
+        active_lane = _normalize_v4_lane_param(lane)
+        diag_clean = str(diagnosis or "").strip()
+
         st_norm = (status or "all").strip().lower()
         if st_norm != "all":
             where_clauses.append("status = ?")
             params.append(st_norm)
-        else:
+        elif active_lane == "all" and not diag_clean:
             where_clauses.append("COALESCE(status, '') NOT IN ('deprioritized_cutoff', 'backup')")
+
+        if active_lane == "active_v4":
+            where_clauses.append("lead_lane IN ('lane_prime_rebuild', 'lane_conversion_fix')")
+        elif active_lane in _V4_LANE_LABELS:
+            where_clauses.append("lead_lane = ?")
+            params.append(active_lane)
+
+        if diag_clean:
+            where_clauses.append("opportunity_diagnosis = ?")
+            params.append(diag_clean)
 
         if top10_only:
             where_clauses.append("COALESCE(is_top10_selected, 0) = 1")
@@ -1003,9 +1252,14 @@ def _get_filtered_30day_leads_master(
             params.append(deal_tier.strip().lower())
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        order_sql = (
+            _V4_SMART_ORDER_SQL
+            if active_lane in _V4_ACTIVE_ORDER_LANES
+            else "priority_score DESC, updated_at DESC"
+        )
         total_count = conn.execute(f"SELECT COUNT(*) AS total FROM leads {where_sql}", params).fetchone()["total"]
         rows = conn.execute(
-            f"SELECT * FROM leads {where_sql} ORDER BY priority_score DESC, updated_at DESC LIMIT ? OFFSET ?",
+            f"SELECT * FROM leads {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
         return [dict(r) for r in rows], total_count
@@ -1022,6 +1276,8 @@ async def get_daily_queue_view(
     deal_tier: Optional[str] = "all",
     top10: Optional[str] = None,
     industry: Optional[str] = "all",
+    lane: Optional[str] = "all",
+    diagnosis: Optional[str] = None,
 ):
     """Renders the Daily Verification Cockpit with split-view and all-cards grid support."""
     cfg = load_config()
@@ -1030,13 +1286,26 @@ async def get_daily_queue_view(
     t30_industries = _get_30day_industries(cfg)
     valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
 
+    active_lane = _normalize_v4_lane_param(lane)
+    active_diagnosis = str(diagnosis or "").strip()
+
     queue_data = database.get_daily_queue(
         daily_queue_size=daily_size,
         db_path=db_path,
     )
     stats = database.get_pipeline_stats(db_path=db_path)
+    v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path)
 
-    raw_leads = queue_data.get("leads", [])
+    if active_lane != "all" or active_diagnosis:
+        raw_leads = _query_v4_queue_leads(
+            db_path=db_path,
+            lane=active_lane,
+            diagnosis=active_diagnosis,
+            daily_size=daily_size,
+        )
+    else:
+        raw_leads = queue_data.get("leads", [])
+
     queue_leads = [unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path) for l in raw_leads]
 
     tier_norm = (deal_tier or "all").strip().lower()
@@ -1098,22 +1367,55 @@ async def get_daily_queue_view(
             "top10_only": top10_only,
             "current_industry": active_industry,
             "test_30day_industries": t30_industries,
+            "v4_lane_counts": v4_counts_data["lane_counts"],
+            "v4_diagnosis_counts": v4_counts_data["diagnosis_counts"],
+            "active_lane": active_lane,
+            "active_diagnosis": active_diagnosis,
         }
     )
 
 
+@app.get("/api/v4/lanes")
+async def get_v4_lanes_summary():
+    """Returns compact per-lane and per-diagnosis counts across leads."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    return _query_v4_lane_and_diagnosis_counts(db_path)
+
+
 @app.get("/leads/{lead_id}/screenshot")
-async def get_lead_screenshot(lead_id: int):
-    """Serves a lead's captured mobile JPEG screenshot with strict directory containment."""
+async def get_lead_screenshot(lead_id: int, kind: Optional[str] = "mobile"):
+    """Serves a lead's captured mobile or desktop JPEG screenshot with strict directory containment."""
     cfg = load_config()
     db_path = get_db_path(cfg)
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    shot_file = resolve_lead_screenshot_file(lead, cfg)
+    path_field = (
+        "desktop_screenshot_path"
+        if str(kind or "").strip().lower() == "desktop"
+        else "screenshot_path"
+    )
+    shot_file = resolve_lead_screenshot_file(lead, cfg, path_field=path_field)
     if not shot_file:
         raise HTTPException(status_code=404, detail="Screenshot not found")
+
+    return FileResponse(str(shot_file), media_type="image/jpeg")
+
+
+@app.get("/leads/{lead_id}/desktop-screenshot")
+async def get_lead_desktop_screenshot(lead_id: int):
+    """Serves a lead's captured desktop JPEG screenshot with strict directory containment."""
+    cfg = load_config()
+    db_path = get_db_path(cfg)
+    lead = database.get_lead_by_id(lead_id, db_path=db_path)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    shot_file = resolve_lead_screenshot_file(lead, cfg, path_field="desktop_screenshot_path")
+    if not shot_file:
+        raise HTTPException(status_code=404, detail="Desktop screenshot not found")
 
     return FileResponse(str(shot_file), media_type="image/jpeg")
 
@@ -3072,6 +3374,8 @@ async def get_master_leads_view(
     deal_tier: Optional[str] = "all",
     top10: Optional[str] = None,
     industry: Optional[str] = "all",
+    lane: Optional[str] = "all",
+    diagnosis: Optional[str] = None,
     view: Optional[str] = "table",
     page: int = 1
 ):
@@ -3089,8 +3393,10 @@ async def get_master_leads_view(
     top10_only = str(top10 or "").strip().lower() in {"1", "true", "yes"}
     ind_norm = (industry or "all").strip()
     active_industry = ind_norm if ind_norm in valid_industry_keys else "all"
+    active_lane = _normalize_v4_lane_param(lane)
+    active_diagnosis = str(diagnosis or "").strip()
 
-    if top10_only or active_industry != "all":
+    if top10_only or active_industry != "all" or active_lane != "all" or active_diagnosis:
         leads, total_count = _get_filtered_30day_leads_master(
             db_path=db_path,
             status=status,
@@ -3103,6 +3409,8 @@ async def get_master_leads_view(
             industry_key=active_industry,
             limit=limit,
             offset=offset,
+            lane=active_lane,
+            diagnosis=active_diagnosis,
         )
     else:
         leads, total_count = database.get_leads_master(
@@ -3119,6 +3427,7 @@ async def get_master_leads_view(
     unpacked_leads = [unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path) for l in leads]
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+    v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path)
 
     return templates.TemplateResponse(
         request=request,
@@ -3135,6 +3444,9 @@ async def get_master_leads_view(
             "top10_only": top10_only,
             "current_industry": active_industry,
             "test_30day_industries": t30_industries,
+            "v4_lane_counts": v4_counts_data["lane_counts"],
+            "active_lane": active_lane,
+            "active_diagnosis": active_diagnosis,
             "view_mode": view or "table",
             "page": page,
             "stats": stats,

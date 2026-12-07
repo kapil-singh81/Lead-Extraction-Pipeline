@@ -79,6 +79,15 @@
             <option value="email" {% if current_channel == 'email' %}selected{% endif %}>✉️ Email</option>
             <option value="form" {% if current_channel == 'form' %}selected{% endif %}>📝 Form</option>
           </select>
+          <select name="lane" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()" aria-label="Filter leads by v4 lane">
+            <option value="all" {% if not active_lane or active_lane == 'all' %}selected{% endif %}>All Lanes</option>
+            <option value="active_v4" {% if active_lane == 'active_v4' %}selected{% endif %}>Actionable v4 ({{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }})</option>
+            <option value="lane_prime_rebuild" {% if active_lane == 'lane_prime_rebuild' %}selected{% endif %}>Prime Rebuild ({{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }})</option>
+            <option value="lane_conversion_fix" {% if active_lane == 'lane_conversion_fix' %}selected{% endif %}>Conversion Fix ({{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }})</option>
+            <option value="lane_no_site_or_broken" {% if active_lane == 'lane_no_site_or_broken' %}selected{% endif %}>No-Site / Broken ({{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }})</option>
+            <option value="lane_quarantine_blocked" {% if active_lane == 'lane_quarantine_blocked' %}selected{% endif %}>Quarantined ({{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }})</option>
+            <option value="lane_skip_modern_or_locked" {% if active_lane == 'lane_skip_modern_or_locked' %}selected{% endif %}>Modern / Skipped ({{ v4_lane_counts.lane_skip_modern_or_locked if v4_lane_counts else 0 }})</option>
+          </select>
           <select name="deal_tier" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()" aria-label="Filter by deal tier">
             <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
             <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>

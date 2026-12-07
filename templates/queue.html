@@ -8,6 +8,8 @@
 <div class="queue-page-wrapper">
   {% set tier_qs = ('&deal_tier=' ~ current_deal_tier) if (current_deal_tier and current_deal_tier != 'all') else '' %}
   {% set t30_qs = ('&top10=1' if top10_only else '') ~ (('&industry=' ~ current_industry) if (current_industry and current_industry != 'all') else '') %}
+  {% set lane_qs = ('&lane=' ~ active_lane) if (active_lane and active_lane != 'all') else '' %}
+  {% set diag_qs = ('&diagnosis=' ~ (active_diagnosis | urlencode)) if active_diagnosis else '' %}
   <!-- View Mode Switcher & Stats Bar -->
   <div class="queue-toolbar">
     <div class="queue-toolbar-left">
@@ -19,6 +21,18 @@
         {% if search %}
           <input type="hidden" name="search" value="{{ search }}">
         {% endif %}
+        {% if active_diagnosis %}
+          <input type="hidden" name="diagnosis" value="{{ active_diagnosis }}">
+        {% endif %}
+        <select name="lane" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by v4 lane">
+          <option value="all" {% if not active_lane or active_lane == 'all' %}selected{% endif %}>All Queue</option>
+          <option value="active_v4" {% if active_lane == 'active_v4' %}selected{% endif %}>Actionable v4 ({{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }})</option>
+          <option value="lane_prime_rebuild" {% if active_lane == 'lane_prime_rebuild' %}selected{% endif %}>Prime Rebuild ({{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }})</option>
+          <option value="lane_conversion_fix" {% if active_lane == 'lane_conversion_fix' %}selected{% endif %}>Conversion Fix ({{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }})</option>
+          <option value="lane_no_site_or_broken" {% if active_lane == 'lane_no_site_or_broken' %}selected{% endif %}>No-Site / Broken ({{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }})</option>
+          <option value="lane_quarantine_blocked" {% if active_lane == 'lane_quarantine_blocked' %}selected{% endif %}>Quarantined ({{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }})</option>
+          <option value="lane_skip_modern_or_locked" {% if active_lane == 'lane_skip_modern_or_locked' %}selected{% endif %}>Modern / Skipped ({{ v4_lane_counts.lane_skip_modern_or_locked if v4_lane_counts else 0 }})</option>
+        </select>
         <select name="deal_tier" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by deal tier">
           <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
           <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>
@@ -40,17 +54,20 @@
           📊 30-Day Status
         </button>
       </form>
+      {% if active_diagnosis %}
+        <span class="filter-pill">Diagnosis: {{ active_diagnosis }} <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
+      {% endif %}
       {% if search %}
-        <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
+        <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
       {% endif %}
     </div>
 
     <div class="view-toggle-bar">
-      <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}"
+      <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
          class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}">
         <span>🗂️</span> Split Workspace
       </a>
-      <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}"
+      <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
          class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}">
         <span>▦</span> All Cards Grid
       </a>
@@ -131,6 +148,7 @@
       <section class="queue-focus-panel">
         <div id="queue-card-container">
           {% set lead = selected_lead %}
+          {% set suppress_oob_tiles = true %}
           {% include "partials/lead_card.html" %}
         </div>
       </section>

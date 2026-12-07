@@ -311,7 +311,7 @@
 
 </div>
 
-{% if queue_leads is defined and not in_grid %}
+{% if queue_leads is defined and not in_grid and not suppress_oob_tiles %}
 <div id="queue-tiles-container" hx-swap-oob="true" class="queue-tiles-scroll-box">
   {% include "partials/queue_tiles.html" %}
 </div>

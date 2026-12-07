@@ -1533,5 +1533,41 @@
         "html", "css", "javascript", "px", "ms", "kb", "mb", "payload"
       ]
     }
+  },
+  "v4_classifier": {
+    "enabled": true,
+    "top10_eligible_lanes": ["lane_prime_rebuild", "lane_conversion_fix"],
+    "separate_outreach_lanes": ["lane_no_site_or_broken"],
+    "quarantine_confidences": ["geo_or_waf_blocked", "bot_blocked", "blank_capture"],
+    "no_site_or_broken_confidences": [
+      "directory_or_social_only",
+      "ssl_warning",
+      "parked_or_suspended",
+      "timeout_or_dead"
+    ],
+    "modern_min_visual_score": 8,
+    "prime_rebuild_max_visual_score": 6,
+    "deterministic_rebuild_min_hygiene_faults": 2,
+    "deterministic_rebuild_min_redesign_score": 40,
+    "legacy_builders": ["Wix", "GoDaddy Builder", "Weebly", "Blogger"],
+    "high_severity_conversion_codes": [
+      "ota_commission_leak",
+      "dead_cta",
+      "login_wall_detected",
+      "interrogation_form_wall",
+      "no_after_hours_capture",
+      "obscured_cta"
+    ],
+    "industry_weights": {
+      "in_luxury_interiors": {"visual": 0.45, "conversion": 0.30, "trust": 0.25},
+      "in_boutique_resorts": {"visual": 0.45, "conversion": 0.30, "trust": 0.25},
+      "us_med_spas": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
+      "us_cosmetic_dentistry": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
+      "in_aesthetic_clinics": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
+      "us_home_services": {"visual": 0.25, "conversion": 0.45, "trust": 0.30},
+      "us_boutique_law": {"visual": 0.25, "conversion": 0.45, "trust": 0.30},
+      "in_b2b_manufacturing": {"visual": 0.30, "conversion": 0.30, "trust": 0.40},
+      "default": {"visual": 0.35, "conversion": 0.35, "trust": 0.30}
+    }
   }
 }

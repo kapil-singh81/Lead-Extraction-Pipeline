@@ -166,6 +166,11 @@ def init_db(db_path: Optional[str] = None) -> None:
                     tech_stack TEXT,
                     conversion_probe_json TEXT,
                     business_faults_json TEXT,
+                    lead_lane TEXT,
+                    deal_opportunity_score REAL,
+                    opportunity_diagnosis TEXT,
+                    fault_confidence TEXT,
+                    v4_score_breakdown_json TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -264,6 +269,11 @@ def init_db(db_path: Optional[str] = None) -> None:
                     ("tech_stack", "TEXT"),
                     ("conversion_probe_json", "TEXT"),
                     ("business_faults_json", "TEXT"),
+                    ("lead_lane", "TEXT"),
+                    ("deal_opportunity_score", "REAL"),
+                    ("opportunity_diagnosis", "TEXT"),
+                    ("fault_confidence", "TEXT"),
+                    ("v4_score_breakdown_json", "TEXT"),
                 )
                 for col, col_def in migration_columns:
                     if col not in cols:
@@ -756,10 +766,15 @@ def update_lead_audit(
                 "tech_stack",
                 "conversion_probe_json",
                 "business_faults_json",
+                "lead_lane",
+                "deal_opportunity_score",
+                "opportunity_diagnosis",
+                "fault_confidence",
+                "v4_score_breakdown_json",
             ):
                 if v4_field in audit_data:
                     val = audit_data[v4_field]
-                    if v4_field in ("conversion_probe_json", "business_faults_json") and isinstance(val, (dict, list)):
+                    if v4_field in ("conversion_probe_json", "business_faults_json", "v4_score_breakdown_json") and isinstance(val, (dict, list)):
                         val = json.dumps(val, separators=(",", ":"))
                     updates.append(f"{v4_field} = ?")
                     values.append(val)
@@ -771,6 +786,56 @@ def update_lead_audit(
             )
     finally:
         conn.close()
+
+
+def update_lead_v4_classification(
+    lead_id: int,
+    v4_result: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> bool:
+    """Persists ONLY the 5 v4 classification columns for a single lead without mutating audit_json or status."""
+    if lead_id is None or not isinstance(v4_result, dict) or not v4_result:
+        return False
+
+    breakdown_val = v4_result.get("v4_score_breakdown_json")
+    if isinstance(breakdown_val, (dict, list)):
+        breakdown_val = json.dumps(breakdown_val, separators=(",", ":"))
+
+    conn = None
+    try:
+        conn = get_connection(db_path)
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE leads
+                SET lead_lane = ?,
+                    deal_opportunity_score = ?,
+                    opportunity_diagnosis = ?,
+                    fault_confidence = ?,
+                    v4_score_breakdown_json = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    v4_result.get("lead_lane"),
+                    v4_result.get("deal_opportunity_score"),
+                    v4_result.get("opportunity_diagnosis"),
+                    v4_result.get("fault_confidence"),
+                    breakdown_val,
+                    int(lead_id),
+                ),
+            )
+            return cursor.rowcount > 0
+    except Exception as exc:
+        logging.warning("Failed updating v4 classification for lead %s: %s", lead_id, exc)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _build_owner_filter_clause(

@@ -4652,6 +4652,18 @@ async def run_site_auditor(
                     config,
                     db_path=db_path,
                 )
+                try:
+                    from core import v4_classifier
+
+                    if v4_classifier.should_use_v4_classifier(config):
+                        await asyncio.to_thread(
+                            v4_classifier.reclassify_leads_v4_batch,
+                            audited_leads,
+                            config,
+                            db_path=db_path,
+                        )
+                except Exception as v4_exc:
+                    logging.warning("Single-search v4 reclassification skipped: %s", v4_exc)
         except Exception as va_exc:
             logging.warning("Single-search v4 visual batch skipped: %s", va_exc)
 
@@ -4781,6 +4793,19 @@ async def _reaudit_lead_async(
                 refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
         except Exception as v4_vb_exc:
             logging.warning("Re-audit v4 visual audit skipped for lead #%s: %s", lead_id, v4_vb_exc)
+
+    try:
+        from core import v4_classifier
+
+        if v4_classifier.should_use_v4_classifier(resolved_cfg):
+            await asyncio.to_thread(
+                v4_classifier.reclassify_single_lead_v4,
+                refreshed,
+                resolved_cfg,
+                db_path=resolved_db,
+            )
+    except Exception as v4_cls_exc:
+        logging.warning("Re-audit v4 reclassification skipped for lead #%s: %s", lead_id, v4_cls_exc)
 
     if include_visual_breakdown and v4_visual_res is None and classifier.sanitize_url(refreshed.get("website_url")):
         try:

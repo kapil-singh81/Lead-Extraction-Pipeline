@@ -5,6 +5,7 @@ Pure lane routing over structured v4.1/v4.2 signals (zero scoring math or pipeli
 
 import copy
 import json
+import logging
 import os
 import sys
 from typing import Any, Dict, List, Optional, Set
@@ -13,7 +14,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor
+from core import auditor, database
 
 
 DEFAULT_V4_CLASSIFIER: Dict[str, Any] = {
@@ -710,4 +711,148 @@ def evaluate_v4_classification(
         "is_top10_eligible_lane": lane_info["is_top10_eligible_lane"],
         "is_separate_outreach_lane": lane_info["is_separate_outreach_lane"],
         "lane_reason": lane_info["lane_reason"],
+    }
+
+
+_FAULT_CONFIDENCE_RANK: Dict[str, int] = {
+    "high_verified": 3,
+    "medium_partial": 2,
+    "low_unverified": 1,
+}
+
+_LANE_TIEBREAKER_RANK: Dict[str, int] = {
+    "lane_prime_rebuild": 2,
+    "lane_conversion_fix": 1,
+}
+
+
+def should_use_v4_classifier(config: Optional[Dict[str, Any]]) -> bool:
+    """Returns True only when config includes a v4_classifier dict with enabled=True."""
+    if not isinstance(config, dict):
+        return False
+    v4_cfg = config.get("v4_classifier")
+    if not isinstance(v4_cfg, dict):
+        return False
+    return bool(v4_cfg.get("enabled", True))
+
+
+def _apply_v4_fields_to_lead(lead: Dict[str, Any], res: Dict[str, Any]) -> None:
+    lead["lead_lane"] = res["lead_lane"]
+    lead["deal_opportunity_score"] = res["deal_opportunity_score"]
+    lead["opportunity_diagnosis"] = res["opportunity_diagnosis"]
+    lead["fault_confidence"] = res["fault_confidence"]
+    lead["v4_score_breakdown_json"] = res["v4_score_breakdown_json"]
+
+
+def reclassify_single_lead_v4(
+    lead: Dict[str, Any],
+    config: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Re-evaluates one lead with v4 rules, updates it in memory, and persists to SQLite."""
+    res = evaluate_v4_classification(lead, config)
+    if isinstance(lead, dict):
+        _apply_v4_fields_to_lead(lead, res)
+        if lead.get("id") is not None:
+            database.update_lead_v4_classification(int(lead["id"]), res, db_path=db_path)
+    return res
+
+
+def reclassify_leads_v4_batch(
+    leads: List[Dict[str, Any]],
+    config: Dict[str, Any],
+    db_path: Optional[str] = None,
+) -> Dict[str, int]:
+    """Re-classifies a list of leads with v4 rules and returns per-lane counts."""
+    counts: Dict[str, int] = {
+        "total": 0,
+        "lane_prime_rebuild": 0,
+        "lane_conversion_fix": 0,
+        "lane_no_site_or_broken": 0,
+        "lane_skip_modern_or_locked": 0,
+        "lane_quarantine_blocked": 0,
+    }
+    for lead in leads or []:
+        if not isinstance(lead, dict):
+            continue
+        counts["total"] += 1
+        try:
+            res = reclassify_single_lead_v4(lead, config, db_path=db_path)
+            lane = str(res.get("lead_lane") or "")
+            if lane in counts:
+                counts[lane] += 1
+        except Exception as exc:
+            logging.warning("v4 batch reclassification failed for lead #%s: %s", lead.get("id"), exc)
+    return counts
+
+
+def _is_v4_contact_eligible(lead: Dict[str, Any], config: Optional[Dict[str, Any]]) -> bool:
+    breakdown = _safe_parse_json_dict(lead.get("v4_score_breakdown_json"))
+    if "contact_eligible" in breakdown:
+        return bool(breakdown.get("contact_eligible"))
+    return bool(auditor.is_contact_eligible(lead, config or {}))
+
+
+def _v4_top_n_sort_key(lead: Dict[str, Any]) -> tuple:
+    score = float(lead.get("deal_opportunity_score") or 0.0)
+    conf_rank = _FAULT_CONFIDENCE_RANK.get(str(lead.get("fault_confidence") or "").strip(), 0)
+    lane_rank = _LANE_TIEBREAKER_RANK.get(str(lead.get("lead_lane") or "").strip(), 0)
+    reviews = int(lead.get("reviews_count") if lead.get("reviews_count") is not None else (lead.get("review_count") or 0))
+    return (score, conf_rank, lane_rank, reviews)
+
+
+def select_v4_top_n(
+    leads: List[Dict[str, Any]],
+    top_n: int = 10,
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    Partitions leads under strict Option-B Top-N eligibility into 4 disjoint lists:
+    selected, deprioritized, separate_outreach, and quarantined.
+    """
+    cfg = config if isinstance(config, dict) else {}
+    cap = max(0, int(top_n))
+
+    eligible: List[Dict[str, Any]] = []
+    ineligible_or_skip: List[Dict[str, Any]] = []
+    separate_outreach: List[Dict[str, Any]] = []
+    quarantined: List[Dict[str, Any]] = []
+
+    for lead in leads or []:
+        if not isinstance(lead, dict):
+            continue
+        if not str(lead.get("lead_lane") or "").strip() or lead.get("deal_opportunity_score") is None:
+            res = evaluate_v4_classification(lead, cfg)
+            _apply_v4_fields_to_lead(lead, res)
+
+        lane = str(lead.get("lead_lane") or "").strip()
+        if lane == "lane_no_site_or_broken":
+            lead["is_top10_selected"] = 0
+            separate_outreach.append(lead)
+            continue
+        if lane == "lane_quarantine_blocked":
+            lead["is_top10_selected"] = 0
+            quarantined.append(lead)
+            continue
+
+        if is_top10_eligible_lane(lane, cfg) and _is_v4_contact_eligible(lead, cfg):
+            eligible.append(lead)
+        else:
+            lead["is_top10_selected"] = 0
+            ineligible_or_skip.append(lead)
+
+    ranked_eligible = sorted(eligible, key=_v4_top_n_sort_key, reverse=True)
+    selected = ranked_eligible[:cap]
+    excess_eligible = ranked_eligible[cap:]
+
+    for lead in selected:
+        lead["is_top10_selected"] = 1
+    for lead in excess_eligible:
+        lead["is_top10_selected"] = 0
+
+    return {
+        "selected": selected,
+        "deprioritized": excess_eligible + ineligible_or_skip,
+        "separate_outreach": separate_outreach,
+        "quarantined": quarantined,
     }

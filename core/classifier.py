@@ -415,6 +415,29 @@ def calculate_priority_score(lead: Dict[str, Any], audit_data: Dict[str, Any], c
     return round(max(0.0, score), 2)
 
 
+def _attach_v4_classification(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict[str, Any]) -> None:
+    """Attaches additive v4 lane/score fields onto audit_data without altering v3.5 returns."""
+    if not isinstance(audit_data, dict):
+        return
+    try:
+        from core import v4_classifier
+
+        if not v4_classifier.should_use_v4_classifier(config):
+            return
+        merged = dict(lead or {})
+        for k, v in audit_data.items():
+            if v is not None:
+                merged[k] = v
+        v4_res = v4_classifier.evaluate_v4_classification(merged, config)
+        audit_data["lead_lane"] = v4_res["lead_lane"]
+        audit_data["deal_opportunity_score"] = v4_res["deal_opportunity_score"]
+        audit_data["opportunity_diagnosis"] = v4_res["opportunity_diagnosis"]
+        audit_data["fault_confidence"] = v4_res["fault_confidence"]
+        audit_data["v4_score_breakdown_json"] = v4_res["v4_score_breakdown_json"]
+    except Exception as exc:
+        logging.warning("v4 classification attachment skipped: %s", exc)
+
+
 def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict[str, Any]) -> Tuple[str, str, float]:
     """
     Single deterministic classification gate.
@@ -464,6 +487,7 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
 
     # Gate 2b: Multi-city chain / franchise disqualification
     if _is_chain_flag(merged_lead.get("is_chain")):
+        _attach_v4_classification(lead, audit_data, config)
         return "disqualified", "multi_city_chain", 0.0
 
     # Extract validated contacts
@@ -507,6 +531,8 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
 
     is_unreachable = bool(audit_data.get("is_unreachable", False))
     flaw_codes = audit_data.get("flaw_codes", [])
+
+    _attach_v4_classification(lead, audit_data, config)
 
     primary_ch = _primary_channel_label(dm_email, generic_email, wa_url, phone_actionable, fb_url, ig_url)
 

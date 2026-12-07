@@ -49,7 +49,8 @@ def test_validate_daily_cities_rejects_same_country_allows_cross_country(tmp_pat
 
 
 def test_rank_and_select_top_n_50_leads_preserves_contacted():
-    cfg = _load_config()
+    cfg = copy.deepcopy(_load_config())
+    cfg["v4_classifier"]["enabled"] = False
     leads = []
 
     # 1 pre-existing contacted lead with very high score must remain untouched
@@ -128,6 +129,7 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
     cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
     cfg["v3_visual_breakdown"]["capture_desktop_for_gated"] = False
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = False
+    cfg["v4_classifier"]["enabled"] = False
     # Use 1 industry (50 leads) for fast focused batch verification while exercising full pipeline
     cfg["test_30day"]["industries"] = [cfg["test_30day"]["industries"][0]]
 
@@ -730,6 +732,7 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
     from core import classifier
 
     cfg = copy.deepcopy(_load_config())
+    cfg["v4_classifier"]["enabled"] = False
 
     # 1. Ranking: Tier 1 without email (Indian phone) & Tier 1 without email (US) beat Tier 2 with email,
     #    and deal_tier='disqualified' goes to status='disqualified' (not outreach_ready/backup).

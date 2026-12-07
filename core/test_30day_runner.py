@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from playwright.async_api import async_playwright
 
-from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator, visual_auditor
+from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator, v4_classifier, visual_auditor
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONTEXT_RECYCLE_BATCH_SIZE = 25
@@ -374,6 +374,36 @@ def rank_and_select_top_n(
     cfg = config if isinstance(config, dict) else database.get_default_config()
     cap = max(0, int(top_n))
 
+    if v4_classifier.should_use_v4_classifier(cfg):
+        uncontacted = [
+            lead
+            for lead in leads
+            if str(lead.get("status") or "").strip().lower() not in _CONTACTED_STATUSES
+        ]
+        buckets = v4_classifier.select_v4_top_n(uncontacted, top_n=cap, config=cfg)
+        selected = buckets["selected"]
+        deprioritized = buckets["deprioritized"]
+        separate_outreach = buckets["separate_outreach"]
+        quarantined = buckets["quarantined"]
+
+        for lead in selected:
+            lead["is_top10_selected"] = 1
+            lead["status"] = "outreach_ready"
+
+        for lead in deprioritized:
+            lead["is_top10_selected"] = 0
+            lead["status"] = "deprioritized_cutoff"
+            if not str(lead.get("status_reason") or "").strip():
+                lead["status_reason"] = "Did not clear 30-day v4 Top-10 cutoff"
+
+        for lead in separate_outreach:
+            lead["is_top10_selected"] = 0
+
+        for lead in quarantined:
+            lead["is_top10_selected"] = 0
+
+        return selected, deprioritized + separate_outreach + quarantined
+
     passed: List[Dict[str, Any]] = []
     failed: List[Dict[str, Any]] = []
     for lead in leads:
@@ -547,8 +577,20 @@ def _persist_top_n_cutoff(
                     (lead["id"],),
                 )
             for lead in non_selected:
+                lane = str(lead.get("lead_lane") or "").strip().lower()
+                if lane in {"lane_no_site_or_broken", "lane_quarantine_blocked"}:
+                    conn.execute(
+                        """
+                        UPDATE leads
+                        SET is_top10_selected = 0,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (lead["id"],),
+                    )
+                    continue
                 target_status = str(lead.get("status") or "disqualified").strip().lower()
-                if target_status not in {"backup", "disqualified"}:
+                if target_status not in {"backup", "disqualified", "deprioritized_cutoff"}:
                     target_status = "disqualified"
                 conn.execute(
                     """
@@ -904,6 +946,15 @@ def run_30day_batch(
                     apply_visual_breakdown_to_lead(lead, vb_result, cfg, resolved_db)
                     vb_done += 1
 
+        # 3b. Re-classify with v4 rules (incorporating fresh Vision evidence) before Option-B cutoff
+        lane_counts: Optional[Dict[str, int]] = None
+        if v4_classifier.should_use_v4_classifier(cfg) and not dry_run:
+            lane_counts = v4_classifier.reclassify_leads_v4_batch(
+                post_audit_leads,
+                cfg,
+                db_path=resolved_db,
+            )
+
         # 4. Re-rank with Vision-adjusted scores & enforce Top-10 cutoff
         selected, deprioritized = rank_and_select_top_n(post_audit_leads, top_n=top_n, config=cfg)
         _persist_top_n_cutoff(resolved_db, selected, deprioritized)
@@ -935,6 +986,8 @@ def run_30day_batch(
             "pitches_generated": pitches_done,
             "deprioritized": len(deprioritized),
         }
+        if lane_counts is not None:
+            summary_row["lane_counts"] = lane_counts
         industry_summary[industry_key] = summary_row
         for k in totals:
             totals[k] += summary_row[k]

@@ -1667,5 +1667,56 @@
         "followup2_focus": "Short closing note leaving the concept offer open."
       }
     }
+  },
+  "v4_contact_enrichment": {
+    "enabled": true,
+    "upgrade_generic_email_on_subpages": true,
+    "max_subpages": 2,
+    "subpage_timeout_sec": 5.0,
+    "mx_check_enabled": true,
+    "mx_timeout_sec": 3.0,
+    "max_stored_candidates": 8,
+    "subpage_path_keywords": [
+      "contact", "contact-us", "contactus", "team", "our-team",
+      "attorneys", "lawyers", "doctors", "providers", "leadership",
+      "founders", "about", "about-us", "staff", "connect"
+    ],
+    "excluded_local_parts": [
+      "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
+      "postmaster", "webmaster", "hostmaster", "abuse", "privacy",
+      "gdpr", "compliance", "billing", "accounts-payable", "invoices",
+      "careers", "jobs", "recruitment", "hr", "unsubscribe", "bounce",
+      "notifications", "alerts", "automated", "system", "daemon", "dmca"
+    ],
+    "excluded_domains": [
+      "sentry.io", "wixpress.com", "godaddy.com", "squarespace.com",
+      "wordpress.com", "wordpress.org", "example.com", "example.org",
+      "domain.com", "email.com", "test.com", "mysite.com", "yoursite.com",
+      "googleusercontent.com", "cloudflare.com", "schema.org", "w3.org",
+      "facebook.com", "instagram.com", "linkedin.com", "twitter.com",
+      "x.com", "youtube.com", "tiktok.com", "google.com", "apple.com"
+    ],
+    "agency_credit_keywords": [
+      "designed by", "built by", "website by", "site by", "powered by",
+      "developed by", "crafted by", "created by", "web design", "web agency",
+      "digital agency", "seo by", "marketing by"
+    ],
+    "leadership_role_prefixes": [
+      "founder", "owner", "ceo", "director", "partner", "managing",
+      "principal", "president", "appointments", "appointment", "booking",
+      "bookings", "intake", "consult", "consultation", "consultations",
+      "reservations", "reservation", "concierge", "hello", "hi", "care"
+    ],
+    "general_role_prefixes": [
+      "info", "contact", "office", "frontdesk", "reception", "admin",
+      "sales", "enquiry", "enquiries", "inquiry", "inquiries", "mail",
+      "support", "help", "service", "services", "customerservice",
+      "general", "team", "desk"
+    ],
+    "freemail_domains": [
+      "gmail.com", "googlemail.com", "outlook.com", "hotmail.com",
+      "live.com", "yahoo.com", "yahoo.co.in", "icloud.com", "me.com",
+      "protonmail.com", "proton.me", "rediffmail.com", "aol.com"
+    ]
   }
 }

@@ -274,6 +274,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                     ("opportunity_diagnosis", "TEXT"),
                     ("fault_confidence", "TEXT"),
                     ("v4_score_breakdown_json", "TEXT"),
+                    ("contact_enrichment_json", "TEXT"),
                 )
                 for col, col_def in migration_columns:
                     if col not in cols:
@@ -771,10 +772,16 @@ def update_lead_audit(
                 "opportunity_diagnosis",
                 "fault_confidence",
                 "v4_score_breakdown_json",
+                "contact_enrichment_json",
             ):
                 if v4_field in audit_data:
                     val = audit_data[v4_field]
-                    if v4_field in ("conversion_probe_json", "business_faults_json", "v4_score_breakdown_json") and isinstance(val, (dict, list)):
+                    if v4_field in (
+                        "conversion_probe_json",
+                        "business_faults_json",
+                        "v4_score_breakdown_json",
+                        "contact_enrichment_json",
+                    ) and isinstance(val, (dict, list)):
                         val = json.dumps(val, separators=(",", ":"))
                     updates.append(f"{v4_field} = ?")
                     values.append(val)
@@ -829,6 +836,65 @@ def update_lead_v4_classification(
             return cursor.rowcount > 0
     except Exception as exc:
         logging.warning("Failed updating v4 classification for lead %s: %s", lead_id, exc)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def update_lead_contact_enrichment(
+    lead_id: int,
+    enrichment_data: Dict[str, Any],
+    email: Optional[str] = None,
+    clean_phone: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> bool:
+    """
+    Persists contact_enrichment_json (and optional email / clean_phone upgrades)
+    for a single lead without mutating status or audit_json.
+    """
+    if lead_id is None:
+        return False
+
+    if isinstance(enrichment_data, (dict, list)):
+        enrichment_val = json.dumps(enrichment_data, separators=(",", ":"))
+    elif isinstance(enrichment_data, str):
+        enrichment_val = enrichment_data.strip() or "{}"
+    else:
+        enrichment_val = "{}"
+
+    updates = ["contact_enrichment_json = ?", "updated_at = CURRENT_TIMESTAMP"]
+    values: List[Any] = [enrichment_val]
+
+    email_clean = str(email or "").strip()
+    if email_clean:
+        best_tier = enrichment_data.get("best_tier") if isinstance(enrichment_data, dict) else None
+        email_col = "generic_email" if best_tier in (3, 4) else "dm_email"
+        updates.append(f"{email_col} = ?")
+        values.append(email_clean)
+
+    phone_clean = str(clean_phone or "").strip()
+    if phone_clean:
+        updates.append("clean_phone = ?")
+        values.append(phone_clean)
+
+    values.append(int(lead_id))
+
+    conn = None
+    try:
+        conn = get_connection(db_path)
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE leads SET {', '.join(updates)} WHERE id = ?",
+                values,
+            )
+            return cursor.rowcount > 0
+    except Exception as exc:
+        logging.warning("Failed updating contact enrichment for lead %s: %s", lead_id, exc)
         return False
     finally:
         if conn is not None:

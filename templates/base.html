@@ -58,10 +58,12 @@
       </nav>
 
       <div>
+        {% block sidebar_breakdown %}
         <div class="sidebar-section-title">Pipeline Breakdown</div>
         <div id="sidebar-counts" class="stats-list">
           {% include "partials/sidebar_counts.html" %}
         </div>
+        {% endblock %}
       </div>
     </aside>
     <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
@@ -154,15 +156,12 @@
           {% block progress %}
           {% set wal_ok = is_sqlite_wal_active() %}
           <div class="progress-widget">
-            <div class="progress-text">
-              <div class="progress-title">
-                <span id="wal-status-dot"
-                      class="wal-status-dot {{ 'is-active' if wal_ok else 'is-stopped' }}"
-                      title="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"
-                      aria-label="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"></span>
-                <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(80) }} Contacted Today</span>
-              </div>
-              <div class="progress-sub">{{ remaining_quota | default(0) }} Remaining</div>
+            <div class="progress-title">
+              <span id="wal-status-dot"
+                    class="wal-status-dot {{ 'is-active' if wal_ok else 'is-stopped' }}"
+                    title="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"
+                    aria-label="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"></span>
+              <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(80) }} Contacted Today</span>
             </div>
             <div class="progress-bar-bg">
               {% set q_size = daily_queue_size | default(80) %}

@@ -364,10 +364,13 @@ def test_locked_hideable_sidebar_and_clickable_pipeline_breakdown(tmp_path, monk
     assert health_resp.status_code == 200
     assert health_resp.json() == {"ok": True, "wal_active": True}
 
-    # 2. All Pipeline Breakdown items are clickable links to /leads?status=...
+    # 2. All Pipeline Breakdown items are clickable links to /leads?status=... (on /leads sidebar)
+    leads_resp = client.get("/leads")
+    assert leads_resp.status_code == 200
+    leads_html = leads_resp.text
     for st, _ in statuses_and_names:
-        assert f'href="/leads?status={st}"' in home_html
-    assert 'href="/leads?status=all"' in home_html
+        assert f'href="/leads?status={st}"' in leads_html
+    assert 'href="/leads?status=all"' in leads_html
 
     # 3. Clicking each breakdown link filters /leads and marks that breakdown link active
     for st, expected_name in statuses_and_names:

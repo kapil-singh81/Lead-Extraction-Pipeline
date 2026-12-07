@@ -2,7 +2,47 @@
 
 {% block title %}Daily Outreach Verification Cockpit{% endblock %}
 {% block header_title %}Daily Verification Queue{% endblock %}
-{% block header_subtitle %}Interactive verification cockpit — browse and inspect any lead in today's outreach queue{% endblock %}
+{% block header_subtitle %}{% endblock %}
+
+{% block sidebar_breakdown %}
+  {% set _t_qs = ('&deal_tier=' ~ current_deal_tier) if (current_deal_tier and current_deal_tier != 'all') else '' %}
+  {% set _t30_qs = ('&top10=1' if top10_only else '') ~ (('&industry=' ~ current_industry) if (current_industry and current_industry != 'all') else '') %}
+  {% set _s_qs = ('&search=' ~ (search | urlencode)) if search else '' %}
+  <div class="sidebar-section-title">Outreach Lanes</div>
+  <div class="v4-lane-filter-bar" role="navigation" aria-label="v4 Outreach Lane Filter">
+    <div id="v4-sidebar-lanes" class="stats-list">
+      <a href="/?view={{ view_mode }}{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+         class="stat-row stat-link {% if not active_lane or active_lane == 'all' %}active{% endif %}">
+        <span class="stat-label"><span class="stat-dot ready"></span> All</span>
+      </a>
+      <a href="/?view={{ view_mode }}&lane=active_v4{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+         class="stat-row stat-link {% if active_lane == 'active_v4' %}active{% endif %}">
+        <span class="stat-label"><span class="stat-dot contacted"></span> Active v4</span>
+        <span class="v4-lane-count">{{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }}</span>
+      </a>
+      <a href="/?view={{ view_mode }}&lane=lane_prime_rebuild{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+         class="stat-row stat-link {% if active_lane == 'lane_prime_rebuild' %}active{% endif %}">
+        <span class="stat-label"><span class="stat-dot missing"></span> Prime Rebuild</span>
+        <span class="v4-lane-count">{{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }}</span>
+      </a>
+      <a href="/?view={{ view_mode }}&lane=lane_conversion_fix{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+         class="stat-row stat-link {% if active_lane == 'lane_conversion_fix' %}active{% endif %}">
+        <span class="stat-label"><span class="stat-dot replied"></span> Conversion Fix</span>
+        <span class="v4-lane-count">{{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }}</span>
+      </a>
+      <a href="/?view={{ view_mode }}&lane=lane_no_site_or_broken{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+         class="stat-row stat-link {% if active_lane == 'lane_no_site_or_broken' %}active{% endif %}">
+        <span class="stat-label"><span class="stat-dot deferred"></span> No-Site Separate</span>
+        <span class="v4-lane-count">{{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }}</span>
+      </a>
+      <a href="/?view={{ view_mode }}&lane=lane_quarantine_blocked{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+         class="stat-row stat-link {% if active_lane == 'lane_quarantine_blocked' %}active{% endif %}">
+        <span class="stat-label"><span class="stat-dot disqualified"></span> Quarantined</span>
+        <span class="v4-lane-count">{{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }}</span>
+      </a>
+    </div>
+  </div>
+{% endblock %}
 
 {% block content %}
 <div class="queue-page-wrapper">
@@ -11,93 +51,63 @@
   {% set lane_qs = ('&lane=' ~ active_lane) if (active_lane and active_lane != 'all') else '' %}
   {% set diag_qs = ('&diagnosis=' ~ (active_diagnosis | urlencode)) if active_diagnosis else '' %}
   {% set search_qs = ('&search=' ~ (search | urlencode)) if search else '' %}
-  <!-- Compact v4 Lane Filter Bar -->
-  <div class="v4-lane-filter-bar" role="navigation" aria-label="v4 Outreach Lane Filter">
-    <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
-       class="v4-lane-filter-pill {% if not active_lane or active_lane == 'all' %}active{% endif %}">
-      <span>All</span>
-    </a>
-    <a href="/?view={{ view_mode }}&lane=active_v4{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
-       class="v4-lane-filter-pill {% if active_lane == 'active_v4' %}active{% endif %}">
-      <span>Active v4</span>
-      <span class="v4-lane-count">{{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }}</span>
-    </a>
-    <a href="/?view={{ view_mode }}&lane=lane_prime_rebuild{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
-       class="v4-lane-filter-pill {% if active_lane == 'lane_prime_rebuild' %}active{% endif %}">
-      <span>Prime Rebuild</span>
-      <span class="v4-lane-count">{{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }}</span>
-    </a>
-    <a href="/?view={{ view_mode }}&lane=lane_conversion_fix{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
-       class="v4-lane-filter-pill {% if active_lane == 'lane_conversion_fix' %}active{% endif %}">
-      <span>Conversion Fix</span>
-      <span class="v4-lane-count">{{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }}</span>
-    </a>
-    <a href="/?view={{ view_mode }}&lane=lane_no_site_or_broken{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
-       class="v4-lane-filter-pill {% if active_lane == 'lane_no_site_or_broken' %}active{% endif %}">
-      <span>No-Site Separate</span>
-      <span class="v4-lane-count">{{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }}</span>
-    </a>
-    <a href="/?view={{ view_mode }}&lane=lane_quarantine_blocked{{ tier_qs }}{{ t30_qs }}{{ search_qs }}"
-       class="v4-lane-filter-pill {% if active_lane == 'lane_quarantine_blocked' %}active{% endif %}">
-      <span>Quarantined</span>
-      <span class="v4-lane-count">{{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }}</span>
-    </a>
-  </div>
-  <!-- View Mode Switcher & Stats Bar -->
-  <div class="queue-toolbar">
-    <div class="queue-toolbar-left">
-      <span class="queue-count-badge">
-        <strong id="queue-toolbar-count">{{ queue_leads | length }}</strong> Outreach Ready Leads in Queue
-      </span>
-      <form method="GET" action="/" style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-        <input type="hidden" name="view" value="{{ view_mode }}">
-        {% if active_lane and active_lane != 'all' %}
-          <input type="hidden" name="lane" value="{{ active_lane }}">
+  <!-- Unified Compact Top Control Strip: Queue Filters + View Switch -->
+  <div class="v4-top-controls-strip">
+    <div class="queue-toolbar">
+      <div class="queue-toolbar-left">
+        <span class="queue-count-badge">
+          <strong id="queue-toolbar-count">{{ queue_leads | length }}</strong> in Queue
+        </span>
+        <form method="GET" action="/" style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+          <input type="hidden" name="view" value="{{ view_mode }}">
+          {% if active_lane and active_lane != 'all' %}
+            <input type="hidden" name="lane" value="{{ active_lane }}">
+          {% endif %}
+          {% if search %}
+            <input type="hidden" name="search" value="{{ search }}">
+          {% endif %}
+          {% if active_diagnosis %}
+            <input type="hidden" name="diagnosis" value="{{ active_diagnosis }}">
+          {% endif %}
+          <select name="deal_tier" class="search-input v4-compact-control" onchange="this.form.submit()" aria-label="Filter queue by deal tier">
+            <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
+            <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>
+            <option value="tier_2_patch_only" {% if current_deal_tier == 'tier_2_patch_only' %}selected{% endif %}>Tier 2 Patch</option>
+          </select>
+          <label class="q-filter-pill v4-compact-control {% if top10_only %}active{% endif %}" style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; margin: 0;">
+            <input type="checkbox" name="top10" value="1" {% if top10_only %}checked{% endif %} onchange="this.form.submit()" style="margin: 0;">
+            <span>Top 10</span>
+          </label>
+          {% if test_30day_industries %}
+          <select name="industry" class="search-input v4-compact-control" onchange="this.form.submit()" aria-label="Filter queue by 30-day industry">
+            <option value="all" {% if current_industry == 'all' or not current_industry %}selected{% endif %}>All Industries</option>
+            {% for ind in test_30day_industries %}
+            <option value="{{ ind.industry_key }}" {% if current_industry == ind.industry_key %}selected{% endif %}>{{ ind.label }}</option>
+            {% endfor %}
+          </select>
+          {% endif %}
+          <button type="button" class="q-filter-pill v4-compact-control" onclick="open30DayStatusModal()" title="View 30-Day Test progress and used cities">
+            📊 30-Day Status
+          </button>
+        </form>
+        {% if active_diagnosis %}
+          <span class="filter-pill">Diagnosis: {{ active_diagnosis }} <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
         {% endif %}
         {% if search %}
-          <input type="hidden" name="search" value="{{ search }}">
+          <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
         {% endif %}
-        {% if active_diagnosis %}
-          <input type="hidden" name="diagnosis" value="{{ active_diagnosis }}">
-        {% endif %}
-        <select name="deal_tier" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by deal tier">
-          <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
-          <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>
-          <option value="tier_2_patch_only" {% if current_deal_tier == 'tier_2_patch_only' %}selected{% endif %}>Tier 2 Patch</option>
-        </select>
-        <label class="q-filter-pill {% if top10_only %}active{% endif %}" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;">
-          <input type="checkbox" name="top10" value="1" {% if top10_only %}checked{% endif %} onchange="this.form.submit()" style="margin: 0;">
-          <span>30-Day Test: Top 10 Selected</span>
-        </label>
-        {% if test_30day_industries %}
-        <select name="industry" class="search-input" style="padding: 4px 10px; min-width: auto; font-size: 12px;" onchange="this.form.submit()" aria-label="Filter queue by 30-day industry">
-          <option value="all" {% if current_industry == 'all' or not current_industry %}selected{% endif %}>All Industries</option>
-          {% for ind in test_30day_industries %}
-          <option value="{{ ind.industry_key }}" {% if current_industry == ind.industry_key %}selected{% endif %}>{{ ind.label }}</option>
-          {% endfor %}
-        </select>
-        {% endif %}
-        <button type="button" class="q-filter-pill" onclick="open30DayStatusModal()" title="View 30-Day Test progress and used cities">
-          📊 30-Day Status
-        </button>
-      </form>
-      {% if active_diagnosis %}
-        <span class="filter-pill">Diagnosis: {{ active_diagnosis }} <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
-      {% endif %}
-      {% if search %}
-        <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
-      {% endif %}
-    </div>
+      </div>
 
-    <div class="view-toggle-bar">
-      <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
-         class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}">
-        <span>🗂️</span> Split Workspace
-      </a>
-      <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
-         class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}">
-        <span>▦</span> All Cards Grid
-      </a>
+      <div class="view-toggle-bar">
+        <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
+           class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}">
+          <span>🗂️</span> Split Workspace
+        </a>
+        <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
+           class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}">
+          <span>▦</span> All Cards Grid
+        </a>
+      </div>
     </div>
   </div>
 
@@ -131,18 +141,14 @@
       <!-- Left: Queue Navigator -->
       <aside class="queue-nav-panel">
         <div class="queue-nav-header">
-          <div class="queue-nav-title">
-            <span>📋</span> Queue Navigator
-            <span id="queue-nav-count" class="badge-mini">{{ queue_leads | length }}</span>
-          </div>
-
-          <!-- Omni-Search Filter -->
-          <div class="queue-search-wrap">
+          <!-- Search Input + Inline Count Badge -->
+          <div class="queue-search-row">
             <input type="text"
                    id="queue-search-input"
                    class="search-input"
                    placeholder="Search phone, site, city, flaw..."
                    oninput="filterQueueList(this.value)">
+            <span id="queue-nav-count" class="badge-mini">{{ queue_leads | length }}</span>
           </div>
 
           <!-- Quick Filter Pills -->
@@ -157,11 +163,11 @@
 
           <!-- Stepper Navigation -->
           <div class="queue-stepper-bar">
-            <button class="btn-step" onclick="stepQueue(-1)" title="Previous Lead (Left Arrow)">← Prev</button>
+            <button class="btn-step" data-shortcut="prev-lead" onclick="stepQueue(-1)" title="Previous Lead (K / Left Arrow)">← Prev</button>
             <span id="stepper-counter" class="stepper-counter">
               {% if queue_leads %}Lead 1 of {{ queue_leads | length }}{% else %}0 Leads{% endif %}
             </span>
-            <button class="btn-step" onclick="stepQueue(1)" title="Next Lead (Right Arrow)">Next →</button>
+            <button class="btn-step" data-shortcut="next-lead" onclick="stepQueue(1)" title="Next Lead (J / Right Arrow)">Next →</button>
           </div>
         </div>
 
@@ -195,6 +201,53 @@
     </div>
   </div>
 </div>
+
+<!-- Keyboard Shortcuts Cheat-Sheet Modal (Rendered once outside HTMX swap target) -->
+<div id="v4-shortcuts-modal" class="v4-lightbox-backdrop v4-hidden" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
+  <div class="v4-shortcuts-card">
+    <div class="v4-lightbox-header">
+      <span class="screenshot-lightbox-title">⌨️ Workspace Keyboard Shortcuts</span>
+      <button type="button" class="screenshot-lightbox-close" data-shortcuts-close aria-label="Close shortcuts guide">✕</button>
+    </div>
+    <div class="v4-shortcuts-list">
+      <div class="v4-shortcut-row">
+        <span>Next / Previous lead</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">J</kbd><kbd class="v4-kbd">K</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Copy Initial Email / Initial DM</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">C</kbd><kbd class="v4-kbd">S</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Visit Website / Open WhatsApp</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">V</kbd><kbd class="v4-kbd">W</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Mark Email Sent / Defer 24h</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">E</kbd><kbd class="v4-kbd">D</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Disqualify lead</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">Shift + X</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Switch Day 1 / Follow-Up 1 / Follow-Up 2</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">1</kbd><kbd class="v4-kbd">2</kbd><kbd class="v4-kbd">3</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Toggle Mobile / Desktop capture</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">M</kbd></span>
+      </div>
+      <div class="v4-shortcut-row">
+        <span>Toggle shortcuts / Close overlays</span>
+        <span class="v4-shortcut-keys"><kbd class="v4-kbd">?</kbd><kbd class="v4-kbd">Esc</kbd></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Non-Blocking Shortcut Feedback Toast -->
+<div id="v4-shortcut-toast" class="v4-shortcut-toast v4-hidden" role="status" aria-live="polite"></div>
 
 <!-- Interactive UI Client Script -->
 <script>
@@ -371,27 +424,202 @@
           const isHidden = panel.classList.toggle('v4-hidden');
           settingsBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
         }
+        return;
       }
-    });
 
-    document.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape') {
-        const lb = document.getElementById('v4-screenshot-lightbox');
-        if (lb && !lb.classList.contains('v4-hidden')) {
-          lb.classList.add('v4-hidden');
-        }
+      const shortcutsBtn = target.closest('[data-toggle-shortcuts-help]');
+      if (shortcutsBtn) {
+        const sm = document.getElementById('v4-shortcuts-modal');
+        if (sm) sm.classList.toggle('v4-hidden');
+        return;
+      }
+
+      const shortcutsClose = target.closest('[data-shortcuts-close]');
+      const shortcutsBackdrop = target.id === 'v4-shortcuts-modal';
+      if (shortcutsClose || shortcutsBackdrop) {
+        const sm = document.getElementById('v4-shortcuts-modal');
+        if (sm) sm.classList.add('v4-hidden');
       }
     });
   }
 
-  // Keyboard navigation: ArrowLeft / ArrowRight / 'j' / 'k'
-  document.addEventListener('keydown', function(e) {
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
-    if (e.key === 'ArrowLeft' || e.key === 'k') {
-      stepQueue(-1);
-    } else if (e.key === 'ArrowRight' || e.key === 'j') {
-      stepQueue(1);
+  // HTMX-Safe Delegated Speed UX: Keyboard Shortcuts, Modal/Input Safety & Auto-Scroll
+  if (!window.__v4SpeedUxBound) {
+    window.__v4SpeedUxBound = true;
+    let toastTimer = null;
+
+    function showV4ShortcutToast(msg) {
+      const toast = document.getElementById('v4-shortcut-toast');
+      if (!toast || !msg) return;
+      toast.textContent = msg;
+      toast.classList.remove('v4-hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function() {
+        toast.classList.add('v4-hidden');
+      }, 1400);
     }
-  });
+
+    function hasBlockingModalOpen() {
+      return Boolean(
+        document.querySelector(
+          '#v4-screenshot-lightbox:not(.v4-hidden), ' +
+          '#v4-shortcuts-modal:not(.v4-hidden), ' +
+          '.email-modal-backdrop.open, ' +
+          '.screenshot-lightbox-backdrop.open, ' +
+          '.drawer-overlay.open, ' +
+          '.modal.open, ' +
+          '#email-preview-modal:not(.hidden)'
+        )
+      );
+    }
+
+    document.addEventListener('htmx:afterSwap', function(evt) {
+      if (evt.detail && evt.detail.target && evt.detail.target.id === 'queue-card-container') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    document.addEventListener('keydown', function(e) {
+      const active = document.activeElement;
+      const isEditingText = Boolean(
+        active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || active.isContentEditable)
+      );
+
+      if (e.key === 'Escape') {
+        const sm = document.getElementById('v4-shortcuts-modal');
+        const lb = document.getElementById('v4-screenshot-lightbox');
+        let closed = false;
+        if (sm && !sm.classList.contains('v4-hidden')) {
+          sm.classList.add('v4-hidden');
+          closed = true;
+        }
+        if (lb && !lb.classList.contains('v4-hidden')) {
+          lb.classList.add('v4-hidden');
+          closed = true;
+        }
+        if (closed) return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditingText) return;
+
+      const cardStage = document.getElementById('queue-card-container');
+      const isSplitVisible = Boolean(cardStage && cardStage.offsetParent !== null);
+      if (!isSplitVisible) return;
+
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        const sm = document.getElementById('v4-shortcuts-modal');
+        if (sm) {
+          e.preventDefault();
+          sm.classList.toggle('v4-hidden');
+        }
+        return;
+      }
+
+      if (hasBlockingModalOpen()) return;
+
+      const k = (e.key || '');
+      const kLow = k.toLowerCase();
+
+      if (e.shiftKey && kLow === 'x') {
+        const dqBtn = cardStage.querySelector('[data-shortcut="disqualify"]');
+        if (dqBtn && !dqBtn.disabled) {
+          e.preventDefault();
+          dqBtn.click();
+          showV4ShortcutToast('Disqualifying Lead');
+        }
+        return;
+      }
+
+      if (e.shiftKey) return;
+
+      if (kLow === 'j' || k === 'ArrowRight') {
+        const nextBtn = document.querySelector('[data-shortcut="next-lead"]');
+        if (nextBtn && !nextBtn.disabled) {
+          e.preventDefault();
+          nextBtn.click();
+          showV4ShortcutToast('Next Lead');
+        }
+      } else if (kLow === 'k' || k === 'ArrowLeft') {
+        const prevBtn = document.querySelector('[data-shortcut="prev-lead"]');
+        if (prevBtn && !prevBtn.disabled) {
+          e.preventDefault();
+          prevBtn.click();
+          showV4ShortcutToast('Previous Lead');
+        }
+      } else if (kLow === 'c') {
+        const btn = cardStage.querySelector('[data-shortcut="copy-email"]');
+        if (btn && !btn.disabled) {
+          e.preventDefault();
+          btn.click();
+          showV4ShortcutToast('Copied Initial Email');
+        }
+      } else if (kLow === 's') {
+        const btn = cardStage.querySelector('[data-shortcut="copy-dm"]');
+        if (btn && !btn.disabled) {
+          e.preventDefault();
+          btn.click();
+          showV4ShortcutToast('Copied Initial DM');
+        }
+      } else if (kLow === 'v') {
+        const visitLink = cardStage.querySelector('[data-shortcut="visit"]');
+        if (visitLink) {
+          e.preventDefault();
+          if (typeof visitLink.click === 'function') {
+            visitLink.click();
+          } else if (visitLink.href) {
+            window.open(visitLink.href, '_blank', 'noopener,noreferrer');
+          }
+          showV4ShortcutToast('Opening Website');
+        }
+      } else if (kLow === 'w') {
+        const waBtn = cardStage.querySelector('[data-shortcut="whatsapp"]');
+        if (waBtn && !waBtn.disabled) {
+          e.preventDefault();
+          waBtn.click();
+          showV4ShortcutToast('Opening WhatsApp');
+        }
+      } else if (kLow === 'e') {
+        const emailBtn = cardStage.querySelector('[data-shortcut="email-sent"]');
+        if (emailBtn && !emailBtn.disabled) {
+          e.preventDefault();
+          emailBtn.click();
+          showV4ShortcutToast('Logged Email Sent');
+        }
+      } else if (kLow === 'd') {
+        const deferBtn = cardStage.querySelector('[data-shortcut="defer"]');
+        if (deferBtn && !deferBtn.disabled) {
+          e.preventDefault();
+          deferBtn.click();
+          showV4ShortcutToast('Deferred 24h');
+        }
+      } else if (k === '1' || k === '2' || k === '3') {
+        const tabMap = {
+          '1': ['day1', 'Day 1 Outreach'],
+          '2': ['followup1', 'Follow-Up 1'],
+          '3': ['followup2', 'Follow-Up 2']
+        };
+        const entry = tabMap[k];
+        const tabBtn = cardStage.querySelector('[data-outreach-tab="' + entry[0] + '"]');
+        if (tabBtn && !tabBtn.disabled) {
+          e.preventDefault();
+          tabBtn.click();
+          showV4ShortcutToast(entry[1]);
+        }
+      } else if (kLow === 'm') {
+        const deskTab = cardStage.querySelector('[data-screenshot-tab="desktop"]');
+        const mobTab = cardStage.querySelector('[data-screenshot-tab="mobile"]');
+        if (deskTab && !deskTab.disabled && !deskTab.classList.contains('active')) {
+          e.preventDefault();
+          deskTab.click();
+          showV4ShortcutToast('Desktop Capture');
+        } else if (mobTab && !mobTab.disabled) {
+          e.preventDefault();
+          mobTab.click();
+          showV4ShortcutToast('Mobile Capture');
+        }
+      }
+    });
+  }
 </script>
 {% endblock %}

@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import inspect
 import json
 import logging
 import os
@@ -11,7 +12,19 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from playwright.async_api import async_playwright
 
-from core import auditor, c1_scraper, classifier, database, email_sender, pitch_generator, v4_classifier, v4_preflight, visual_auditor
+from core import (
+    auditor,
+    c1_scraper,
+    classifier,
+    database,
+    email_sender,
+    pipeline_core,
+    pitch_generator,
+    v4_classifier,
+    v4_preflight,
+    visual_auditor,
+    workspaces,
+)
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONTEXT_RECYCLE_BATCH_SIZE = 25
@@ -761,6 +774,56 @@ def _should_run_v4_pre_cutoff_visual(config: Optional[Dict[str, Any]]) -> bool:
     return bool(va_cfg.get("enabled", True)) and bool(va_cfg.get("run_pre_cutoff", False))
 
 
+def _resolve_active_30day_industries(cfg: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Resolves active 30-day industries from config['industries'] via core/workspaces.py,
+    preserving legacy cfg['test_30day']['industries'] overrides used by older tests.
+    """
+    t30_cfg = cfg.get("test_30day") or {}
+    legacy_list = t30_cfg.get("industries")
+    legacy_templates = {
+        str(item.get("industry_key") or "").strip(): list(item.get("search_queries") or [])
+        for item in (legacy_list or [])
+        if isinstance(item, dict) and str(item.get("industry_key") or "").strip()
+    }
+
+    default_t30_list = (database.get_default_config().get("test_30day") or {}).get("industries")
+    has_unified = isinstance(cfg.get("industries"), dict) and bool(cfg.get("industries"))
+    legacy_was_narrowed = isinstance(legacy_list, list) and legacy_list != default_t30_list
+
+    if has_unified and not legacy_was_narrowed:
+        enabled = workspaces.get_enabled_industries(cfg)
+        resolved: List[Tuple[str, Dict[str, Any]]] = []
+        for ikey, spec in enabled:
+            entry = dict(spec)
+            entry["search_queries"] = legacy_templates.get(ikey) or [f"{spec.get('search_term', ikey)} {{city}}"]
+            resolved.append((ikey, entry))
+        return resolved
+
+    if isinstance(legacy_list, list):
+        registry = workspaces.get_industries_registry(cfg)
+        resolved = []
+        for item in legacy_list:
+            if not isinstance(item, dict):
+                continue
+            ikey = str(item.get("industry_key") or "").strip()
+            if not ikey:
+                continue
+            reg_spec = registry.get(ikey) or {}
+            if item.get("enabled") is False or (reg_spec and not reg_spec.get("enabled", True)):
+                continue
+            merged = dict(reg_spec)
+            merged.update(item)
+            merged["country_code"] = str(merged.get("country_code") or "US").strip().upper()
+            resolved.append((ikey, merged))
+        return resolved
+
+    return [
+        (ikey, {**spec, "search_queries": [f"{spec.get('search_term', ikey)} {{city}}"]})
+        for ikey, spec in workspaces.get_enabled_industries(cfg)
+    ]
+
+
 def run_30day_batch(
     us_city: str,
     in_city: str,
@@ -769,15 +832,11 @@ def run_30day_batch(
     resume_batch_id: Optional[str] = None,
     dry_run: bool = False,
     on_industry_complete: Optional[Callable[[str, Dict[str, Any], Dict[str, int]], None]] = None,
+    job_runner: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Executes or resumes a daily 30-day batch across all 8 configured US + IN industries:
-    1. Enforces unique city per country in isolated test_30day DB.
-    2. Per industry: scrapes up to 50 (with query + optional backup city fallback), closes extractor,
-       audits all leads of that industry (recycling context every 25).
-    3. Selects Top 15 candidates for whole-page Gemini Vision scoring, boosts dated sites into redesign_score,
-       and locks Top 10 (deprioritizing the rest to deprioritized_cutoff).
-    4. Generates AI outreach scripts strictly for the Top-10 selected leads.
+    Executes or resumes a daily 30-day batch across all enabled configured US + IN industries,
+    building per-industry JobSpecs and delegating execution to pipeline_core.run_extraction_job().
     """
     cfg, resolved_db = _resolve_config_and_db(config, db_path)
     if not dry_run and v4_preflight.should_use_v4_hardening(cfg):
@@ -806,10 +865,16 @@ def run_30day_batch(
             logging.warning(f"v4.8a preflight check failed safely: {exc}")
 
     t30_cfg = cfg.get("test_30day") or {}
-    leads_per_industry = int(t30_cfg.get("leads_per_industry", 50))
+    orch_cfg = workspaces.get_orchestrator_cfg("test_30day", cfg)
+    target_ws_id = str(orch_cfg.get("workspace_id") or "test_30day")
+    default_limit = int(t30_cfg.get("leads_per_industry") or orch_cfg.get("default_extract_limit") or 50)
     vision_candidate_limit = int(t30_cfg.get("vision_candidate_limit_per_industry", 15))
-    top_n = int(t30_cfg.get("top_n_per_industry", 10))
-    industries = t30_cfg.get("industries") or []
+    default_top_n = int(
+        t30_cfg.get("top_n_per_industry")
+        if t30_cfg.get("top_n_per_industry") is not None
+        else (orch_cfg.get("top_n_cutoff") or 10)
+    )
+    active_industries = _resolve_active_30day_industries(cfg)
 
     if resume_batch_id:
         batch_id = str(resume_batch_id).strip()
@@ -837,6 +902,9 @@ def run_30day_batch(
     screenshots_dir = ((cfg.get("v3_evidence") or {}).get("screenshots") or {}).get("dir", "data/screenshots_30day")
     prefix_map = (cfg.get("app") or {}).get("country_prefix_map") or {"US": "+1", "IN": "+91"}
 
+    runner_fn = job_runner or pipeline_core.run_extraction_job
+    runner_accepts_hooks = "hooks" in inspect.signature(runner_fn).parameters
+
     industry_summary: Dict[str, Dict[str, Any]] = {}
     totals = {
         "extracted": 0,
@@ -849,18 +917,49 @@ def run_30day_batch(
     vb_requests_made = 0
     cc_slot_idx = {"US": 0, "IN": 0}
 
-    for entry in industries:
-        industry_key = str(entry.get("industry_key") or "").strip()
+    for industry_key, entry in active_industries:
         country_code = str(entry.get("country_code") or "US").strip().upper()
-        spec = us_spec if country_code == "US" else in_spec
+        city_spec = us_spec if country_code == "US" else in_spec
         slot_i = cc_slot_idx.get(country_code, 0)
         cc_slot_idx[country_code] = slot_i + 1
-        primary_city = spec["industry_cities"][min(slot_i, len(spec["industry_cities"]) - 1)]
-        backup_city = spec.get("backup_city")
-        templates_list = entry.get("search_queries") or []
+        primary_city = city_spec["industry_cities"][min(slot_i, len(city_spec["industry_cities"]) - 1)]
+        backup_city = city_spec.get("backup_city")
+        templates_list = entry.get("search_queries") or [f"{entry.get('search_term', industry_key)} {{city}}"]
+        leads_per_industry = int(entry.get("extract_limit") or default_limit)
+        top_n = int(entry.get("top_n_cutoff") if entry.get("top_n_cutoff") is not None else default_top_n)
+
+        run_cfg = copy.deepcopy(cfg)
+        ws_named = run_cfg.setdefault("workspaces", {}).setdefault("named", {})
+        ws_entry = dict(ws_named.get(target_ws_id) or {})
+        ws_entry["db_path"] = resolved_db
+        ws_entry["screenshot_dir"] = screenshots_dir
+        ws_named[target_ws_id] = ws_entry
+        if industry_key not in (run_cfg.get("industries") or {}):
+            run_cfg.setdefault("industries", {})[industry_key] = {
+                "enabled": True,
+                "label": entry.get("label") or industry_key,
+                "country_code": country_code,
+                "search_term": str(templates_list[0]).replace("{city}", "").strip() or industry_key,
+                "cities": [primary_city],
+                "extract_limit": leads_per_industry,
+                "top_n_cutoff": top_n,
+                "scoring_weights": entry.get("scoring_weights") or {},
+            }
+
+        job_spec = pipeline_core.build_job_spec_from_industry(
+            industry_key=industry_key,
+            city=primary_city,
+            workspace_id=target_ws_id,
+            config=run_cfg,
+            orchestrator_mode="test_30day",
+            extract_limit_override=leads_per_industry,
+            top_n_override=top_n,
+            dry_run=dry_run,
+        )
 
         if dry_run:
-            summary_row = {
+            runner_fn(job_spec, run_cfg)
+            industry_summary[industry_key] = {
                 "label": entry.get("label") or industry_key,
                 "country_code": country_code,
                 "city": primary_city,
@@ -872,126 +971,159 @@ def run_30day_batch(
                 "pitches_generated": 0,
                 "deprioritized": 0,
             }
-            industry_summary[industry_key] = summary_row
             continue
 
-        # 1. Extract 1 industry (primary city -> backup city if < 50), then close extractor
-        cities_to_try = [primary_city] + ([backup_city] if backup_city and backup_city != primary_city else [])
-        existing_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
-        for active_city in cities_to_try:
-            if len(existing_leads) >= leads_per_industry:
-                break
-            for q_tmpl in templates_list:
+        stage_state: Dict[str, Any] = {
+            "lane_counts": None,
+            "selected": [],
+            "deprioritized": [],
+        }
+
+        def _scrape_hook(effective_cfg, run_id, **kwargs):
+            cities_to_try = [primary_city] + ([backup_city] if backup_city and backup_city != primary_city else [])
+            existing_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            for active_city in cities_to_try:
                 if len(existing_leads) >= leads_per_industry:
                     break
-                remaining = leads_per_industry - len(existing_leads)
-                formatted_query = str(q_tmpl).format(city=active_city).strip()
+                for q_tmpl in templates_list:
+                    if len(existing_leads) >= leads_per_industry:
+                        break
+                    remaining = leads_per_industry - len(existing_leads)
+                    formatted_query = str(q_tmpl).format(city=active_city).strip()
 
-                scrape_cfg = copy.deepcopy(cfg)
-                scrape_cfg.setdefault("app", {})["target_country"] = country_code
-                scrape_cfg.setdefault("scraper_c1", {})["target_queries"] = [formatted_query]
-                scrape_cfg["scraper_c1"]["target_city"] = active_city
-                scrape_cfg["scraper_c1"]["max_results_per_query"] = remaining
-                scrape_cfg["scraper_c1"]["default_phone_prefix"] = prefix_map.get(country_code, "+1")
+                    scrape_cfg = copy.deepcopy(effective_cfg)
+                    scrape_cfg.setdefault("app", {})["target_country"] = country_code
+                    scrape_cfg.setdefault("scraper_c1", {})["target_queries"] = [formatted_query]
+                    scrape_cfg["scraper_c1"]["target_city"] = active_city
+                    scrape_cfg["scraper_c1"]["max_results_per_query"] = remaining
+                    scrape_cfg["scraper_c1"]["default_phone_prefix"] = prefix_map.get(country_code, "+1")
 
-                run_id = database.create_run(
-                    run_type="test_30day",
-                    query=formatted_query,
-                    metadata={
-                        "batch_id": batch_id,
-                        "industry_key": industry_key,
-                        "country_code": country_code,
-                        "city": active_city,
-                    },
+                    sub_run_id = database.create_run(
+                        run_type="test_30day",
+                        query=formatted_query,
+                        metadata={
+                            "batch_id": batch_id,
+                            "industry_key": industry_key,
+                            "country_code": country_code,
+                            "city": active_city,
+                        },
+                        db_path=resolved_db,
+                    )
+                    try:
+                        harvested = _run_coro_sync(
+                            lambda sc=scrape_cfg, rid=sub_run_id: c1_scraper.run_maps_scraper(sc, run_id=rid)
+                        )
+                        _tag_run_leads(resolved_db, sub_run_id, batch_id, country_code, industry_key, effective_cfg)
+                        database.complete_run(sub_run_id, int(harvested or 0), 0, 0, db_path=resolved_db)
+                    except Exception as exc:
+                        database.fail_run(sub_run_id, str(exc), db_path=resolved_db)
+                        logging.warning("Scrape query failed for %s (%s): %s", industry_key, formatted_query, exc)
+                    existing_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            return len(existing_leads)
+
+        def _audit_hook(effective_cfg, **kwargs):
+            auditor.process_no_website_leads(effective_cfg)
+            refreshed_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            to_audit = [
+                lead
+                for lead in refreshed_leads
+                if classifier.sanitize_url(lead.get("website_url"))
+                and (
+                    str(lead.get("status") or "").lower() == "new"
+                    or not str(lead.get("audit_json") or "").strip()
+                )
+            ]
+            if to_audit:
+                _run_coro_sync(
+                    lambda ta=to_audit: _audit_leads_with_recycled_context(
+                        ta, effective_cfg, screenshots_dir=screenshots_dir
+                    )
+                )
+            post_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            return sum(
+                1
+                for l in post_leads
+                if str(l.get("status") or "").lower() != "new" and str(l.get("audit_json") or "").strip()
+            )
+
+        def _vision_hook(effective_cfg, **kwargs):
+            nonlocal vb_requests_made
+            post_audit_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            vb_done = 0
+            if _should_run_v4_pre_cutoff_visual(effective_cfg):
+                visual_stats = visual_auditor.run_pre_cutoff_visual_batch(
+                    post_audit_leads,
+                    effective_cfg,
                     db_path=resolved_db,
                 )
-                try:
-                    harvested = _run_coro_sync(lambda sc=scrape_cfg, rid=run_id: c1_scraper.run_maps_scraper(sc, run_id=rid))
-                    _tag_run_leads(resolved_db, run_id, batch_id, country_code, industry_key, cfg)
-                    database.complete_run(run_id, int(harvested or 0), 0, 0, db_path=resolved_db)
-                except Exception as exc:
-                    database.fail_run(run_id, str(exc), db_path=resolved_db)
-                    logging.warning("Scrape query failed for %s (%s): %s", industry_key, formatted_query, exc)
+                vb_done = int(visual_stats.get("succeeded", 0))
+                post_audit_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            else:
+                vision_candidates = select_vision_candidates(
+                    post_audit_leads,
+                    candidate_limit=max(top_n, vision_candidate_limit),
+                    config=effective_cfg,
+                )
+                for lead in vision_candidates:
+                    if str(lead.get("visual_breakdown_json") or "").strip():
+                        vb_done += 1
+                        continue
+                    if not auditor.is_eligible_for_visual_breakdown(lead, effective_cfg):
+                        continue
+                    if vb_requests_made > 0 and request_delay_sec > 0:
+                        time.sleep(request_delay_sec)
 
-                existing_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+                    desktop_path: Optional[str] = None
+                    if capture_desktop and lead.get("screenshot_path"):
+                        desktop_candidate = os.path.join(screenshots_dir, f"lead_{lead['id']}_desktop.jpg")
+                        desktop_path = auditor.capture_desktop_screenshot(
+                            lead.get("website_url") or "",
+                            desktop_candidate,
+                            effective_cfg,
+                        )
 
-        # 2. Audit all leads of this industry (recycling browser context every 25 leads), then close auditor
-        auditor.process_no_website_leads(cfg)
-        refreshed_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
-        to_audit = [
-            lead
-            for lead in refreshed_leads
-            if classifier.sanitize_url(lead.get("website_url"))
-            and (
-                str(lead.get("status") or "").lower() == "new"
-                or not str(lead.get("audit_json") or "").strip()
-            )
-        ]
-        if to_audit:
-            _run_coro_sync(lambda ta=to_audit: _audit_leads_with_recycled_context(ta, cfg, screenshots_dir=screenshots_dir))
+                    vb_requests_made += 1
+                    vb_result = auditor.run_visual_breakdown(lead, effective_cfg, desktop_screenshot_path=desktop_path)
+                    if vb_result:
+                        apply_visual_breakdown_to_lead(lead, vb_result, effective_cfg, resolved_db)
+                        vb_done += 1
 
-        # 3. Vision Audit (v4.2 pre-cutoff across clean leads OR legacy post-cutoff Top-15)
-        post_audit_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
-        vb_done = 0
-        if _should_run_v4_pre_cutoff_visual(cfg):
-            visual_stats = visual_auditor.run_pre_cutoff_visual_batch(
-                post_audit_leads,
-                cfg,
+            if v4_classifier.should_use_v4_classifier(effective_cfg):
+                stage_state["lane_counts"] = v4_classifier.reclassify_leads_v4_batch(
+                    post_audit_leads,
+                    effective_cfg,
+                    db_path=resolved_db,
+                )
+            return vb_done
+
+        def _cutoff_hook(effective_cfg, **kwargs):
+            post_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+            selected, deprioritized = rank_and_select_top_n(post_leads, top_n=top_n, config=effective_cfg)
+            _persist_top_n_cutoff(resolved_db, selected, deprioritized)
+            stage_state["selected"] = selected
+            stage_state["deprioritized"] = deprioritized
+            return len(selected)
+
+        def _outreach_hook(effective_cfg, **kwargs):
+            return _generate_pitches_for_selected_leads(
+                stage_state["selected"],
+                cfg=effective_cfg,
                 db_path=resolved_db,
+                screenshots_dir=screenshots_dir,
+                request_delay_sec=min(request_delay_sec, 2.0),
             )
-            vb_done = int(visual_stats.get("succeeded", 0))
-            post_audit_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
+
+        stage_hooks = {
+            "scrape": _scrape_hook,
+            "audit": _audit_hook,
+            "vision": _vision_hook,
+            "cutoff": _cutoff_hook,
+            "outreach": _outreach_hook,
+        }
+        if runner_accepts_hooks:
+            job_res = runner_fn(job_spec, run_cfg, hooks=stage_hooks)
         else:
-            vision_candidates = select_vision_candidates(
-                post_audit_leads,
-                candidate_limit=max(top_n, vision_candidate_limit),
-                config=cfg,
-            )
-            for lead in vision_candidates:
-                if str(lead.get("visual_breakdown_json") or "").strip():
-                    vb_done += 1
-                    continue
-                if not auditor.is_eligible_for_visual_breakdown(lead, cfg):
-                    continue
-                if vb_requests_made > 0 and request_delay_sec > 0:
-                    time.sleep(request_delay_sec)
-
-                desktop_path: Optional[str] = None
-                if capture_desktop and lead.get("screenshot_path"):
-                    desktop_candidate = os.path.join(screenshots_dir, f"lead_{lead['id']}_desktop.jpg")
-                    desktop_path = auditor.capture_desktop_screenshot(
-                        lead.get("website_url") or "",
-                        desktop_candidate,
-                        cfg,
-                    )
-
-                vb_requests_made += 1
-                vb_result = auditor.run_visual_breakdown(lead, cfg, desktop_screenshot_path=desktop_path)
-                if vb_result:
-                    apply_visual_breakdown_to_lead(lead, vb_result, cfg, resolved_db)
-                    vb_done += 1
-
-        # 3b. Re-classify with v4 rules (incorporating fresh Vision evidence) before Option-B cutoff
-        lane_counts: Optional[Dict[str, int]] = None
-        if v4_classifier.should_use_v4_classifier(cfg) and not dry_run:
-            lane_counts = v4_classifier.reclassify_leads_v4_batch(
-                post_audit_leads,
-                cfg,
-                db_path=resolved_db,
-            )
-
-        # 4. Re-rank with Vision-adjusted scores & enforce Top-10 cutoff
-        selected, deprioritized = rank_and_select_top_n(post_audit_leads, top_n=top_n, config=cfg)
-        _persist_top_n_cutoff(resolved_db, selected, deprioritized)
-
-        # 5. Generate AI outreach scripts strictly for Top-10 selected leads
-        pitches_done = _generate_pitches_for_selected_leads(
-            selected,
-            cfg=cfg,
-            db_path=resolved_db,
-            screenshots_dir=screenshots_dir,
-            request_delay_sec=min(request_delay_sec, 2.0),
-        )
+            job_res = runner_fn(job_spec, run_cfg)
 
         final_leads = _fetch_industry_batch_leads(resolved_db, batch_id, industry_key)
         audited_total = sum(
@@ -999,20 +1131,27 @@ def run_30day_batch(
             for l in final_leads
             if str(l.get("status") or "").lower() != "new" and str(l.get("audit_json") or "").strip()
         )
+        extracted_total = len(final_leads) or int((job_res or {}).get("scraped_count") or 0)
+        audited_out = audited_total or int((job_res or {}).get("audited_count") or 0)
+        selected_count = len(stage_state["selected"]) or int((job_res or {}).get("top_n_selected_count") or 0)
+        vb_count = int((job_res or {}).get("vision_audited_count") or 0)
+        pitches_count = int((job_res or {}).get("outreach_prepared_count") or 0)
+        deprioritized_count = len(stage_state["deprioritized"])
+
         summary_row = {
             "label": entry.get("label") or industry_key,
             "country_code": country_code,
             "city": primary_city,
             "backup_city": backup_city,
-            "extracted": len(final_leads),
-            "audited": audited_total,
-            "top10_selected": len(selected),
-            "visual_breakdowns_done": vb_done,
-            "pitches_generated": pitches_done,
-            "deprioritized": len(deprioritized),
+            "extracted": extracted_total,
+            "audited": audited_out,
+            "top10_selected": selected_count,
+            "visual_breakdowns_done": vb_count,
+            "pitches_generated": pitches_count,
+            "deprioritized": deprioritized_count,
         }
-        if lane_counts is not None:
-            summary_row["lane_counts"] = lane_counts
+        if stage_state["lane_counts"] is not None:
+            summary_row["lane_counts"] = stage_state["lane_counts"]
         industry_summary[industry_key] = summary_row
         for k in totals:
             totals[k] += summary_row[k]

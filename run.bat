@@ -70,6 +70,7 @@ if /i "%~1"=="configure" goto run_config_wizard_cli
 if /i "%~1"=="health" goto run_health_cli
 
 set "CLI_CMD=%~1"
+if /i "%CLI_CMD%"=="qa" goto prep_shifted_args
 if /i "%CLI_CMD%"=="start" goto prep_shifted_args
 if /i "%CLI_CMD%"=="pipeline" goto prep_shifted_args
 if /i "%CLI_CMD%"=="real-test" goto prep_shifted_args
@@ -99,6 +100,7 @@ shift
 goto collect_rest_args
 
 :dispatch_shifted_cmd
+if /i "%CLI_CMD%"=="qa" goto run_qa_cli
 if /i "%CLI_CMD%"=="start" goto run_pipeline_args
 if /i "%CLI_CMD%"=="pipeline" goto run_pipeline_args
 if /i "%CLI_CMD%"=="real-test" goto run_real_test_cli
@@ -109,7 +111,14 @@ if /i "%CLI_CMD%"=="30day" goto run_30day_test_cli
 if /i "%CLI_CMD%"=="test-30day" goto run_30day_test_cli
 
 :run_30day_test_cli
+:: Invokes core.test_30day_runner via scripts\run_30day_test.py
 "%VENV_PY%" scripts\run_30day_test.py %REST_ARGS%
+set "EXIT_CODE=!errorlevel!"
+popd
+exit /b !EXIT_CODE!
+
+:run_qa_cli
+"%VENV_PY%" -m core.qa_runner %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
@@ -146,30 +155,30 @@ echo [i] Project directory: %CD%
 echo !ENV_STATUS_LINE!
 echo.
 echo Select an option:
-echo   [1] Setup / Repair Environment ^(Python, venv, Playwright, DB, NANPA^)
-echo   [2] Run Lead Scraper ^& Auditor ^(interactive query prompt^)
-echo   [3] Open Verification Cockpit Dashboard ^(http://127.0.0.1:8000^)
-echo   [4] Real-World Test ^(Temp Session, Load / Save / Merge DBs^)
+echo   [1] Normal Extraction ^(main.py - config lead count, Normal workspace^)
+echo   [2] 30-Day Test Batch ^(core.test_30day_runner - enabled industries, Top-10^)
+echo   [3] Real-World Testing QA ^(core.qa_runner - terminal lead count, temp/saved DBs^)
+echo   [4] Open Unified Dashboard ^(http://127.0.0.1:8000 - all workspaces^)
 echo   [5] Setup / Modify Basic Settings ^(config.json ^& .env^)
 echo   [6] Test System, DB, NANPA, API Keys, Gmail ^& Playwright Health
 echo   [7] Run Automated Test Suite ^(pytest^)
 echo   [8] Re-Audit / Upgrade Existing Leads to Latest Auditor
-echo   [9] Run 30-Day Test ^(Daily US + IN 8-Industry Batch^)
+echo   [9] Setup / Repair Environment ^(Python, venv, Playwright, DB, NANPA^)
 echo  [10] Exit
 echo.
 set "RUN_CHOICE="
 set /p "RUN_CHOICE=Enter your choice (1-10): "
 if defined RUN_CHOICE set "RUN_CHOICE=!RUN_CHOICE: =!"
 
-if "%RUN_CHOICE%"=="1" goto menu_setup
-if "%RUN_CHOICE%"=="2" goto menu_scraper
-if "%RUN_CHOICE%"=="3" goto menu_dashboard
-if "%RUN_CHOICE%"=="4" goto menu_real_world_test
+if "%RUN_CHOICE%"=="1" goto menu_scraper
+if "%RUN_CHOICE%"=="2" goto menu_30day_test
+if "%RUN_CHOICE%"=="3" goto menu_real_world_test
+if "%RUN_CHOICE%"=="4" goto menu_dashboard
 if "%RUN_CHOICE%"=="5" goto menu_config_wizard
 if "%RUN_CHOICE%"=="6" goto menu_health
 if "%RUN_CHOICE%"=="7" goto menu_tests
 if "%RUN_CHOICE%"=="8" goto menu_reaudit
-if "%RUN_CHOICE%"=="9" goto menu_30day_test
+if "%RUN_CHOICE%"=="9" goto menu_setup
 if "%RUN_CHOICE%"=="10" goto exit_clean
 goto menu
 
@@ -208,7 +217,7 @@ call :ensure_venv_for_menu
 if errorlevel 1 goto menu
 call "venv\Scripts\activate.bat"
 cls
-"%VENV_PY%" scripts\real_world_test.py
+"%VENV_PY%" -m core.qa_runner
 echo.
 pause
 goto menu
@@ -403,18 +412,18 @@ set "DASHBOARD_RELOAD=0"
 
 cls
 echo ==============================================================================
-echo                LEAD EXTRACTION PIPELINE - VERIFICATION COCKPIT
+echo                LEAD EXTRACTION PIPELINE - UNIFIED DASHBOARD
 echo ==============================================================================
 echo.
-echo Launching local FastAPI + HTMX micro-CRM on http://%DASHBOARD_HOST%:%DASHBOARD_PORT%
-echo Inspect today's top-ranked leads, verify websites, and log outreach.
-echo Browser will open automatically once the server is ready.
+echo Launching unified Verification Cockpit on http://%DASHBOARD_HOST%:%DASHBOARD_PORT%
+echo Switch between Normal, 30-Day Test, and Sandbox workspaces in the header.
 echo.
 echo Press Ctrl+C in this terminal when you want to stop the server.
 echo ==============================================================================
 echo.
 
-"%VENV_PY%" dashboard.py --host "%DASHBOARD_HOST%" --port "%DASHBOARD_PORT%" --open-browser --no-reload
+start "" "http://%DASHBOARD_HOST%:%DASHBOARD_PORT%/" >nul 2>&1
+"%VENV_PY%" -m uvicorn dashboard:app --host "%DASHBOARD_HOST%" --port "%DASHBOARD_PORT%"
 set "DASH_EXIT=!errorlevel!"
 if not "!DASH_EXIT!"=="0" (
     echo.

@@ -8,34 +8,35 @@
   {% set _t_qs = ('&deal_tier=' ~ current_deal_tier) if (current_deal_tier and current_deal_tier != 'all') else '' %}
   {% set _t30_qs = ('&top10=1' if top10_only else '') ~ (('&industry=' ~ current_industry) if (current_industry and current_industry != 'all') else '') %}
   {% set _s_qs = ('&search=' ~ (search | urlencode)) if search else '' %}
+  {% set _c_qs = ('&country=' ~ current_country) if (current_country and current_country != 'ALL') else '' %}
   <div class="sidebar-section-title">Outreach Lanes</div>
   <div class="v4-lane-filter-bar" role="navigation" aria-label="v4 Outreach Lane Filter">
     <div id="v4-sidebar-lanes" class="stats-list">
-      <a href="/?view={{ view_mode }}{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+      <a href="/?view={{ view_mode }}{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}{{ _c_qs }}"
          class="stat-row stat-link {% if not active_lane or active_lane == 'all' %}active{% endif %}">
         <span class="stat-label"><span class="stat-dot ready"></span> All</span>
       </a>
-      <a href="/?view={{ view_mode }}&lane=active_v4{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+      <a href="/?view={{ view_mode }}&lane=active_v4{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}{{ _c_qs }}"
          class="stat-row stat-link {% if active_lane == 'active_v4' %}active{% endif %}">
         <span class="stat-label"><span class="stat-dot contacted"></span> Active v4</span>
         <span class="v4-lane-count">{{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }}</span>
       </a>
-      <a href="/?view={{ view_mode }}&lane=lane_prime_rebuild{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+      <a href="/?view={{ view_mode }}&lane=lane_prime_rebuild{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}{{ _c_qs }}"
          class="stat-row stat-link {% if active_lane == 'lane_prime_rebuild' %}active{% endif %}">
         <span class="stat-label"><span class="stat-dot missing"></span> Prime Rebuild</span>
         <span class="v4-lane-count">{{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }}</span>
       </a>
-      <a href="/?view={{ view_mode }}&lane=lane_conversion_fix{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+      <a href="/?view={{ view_mode }}&lane=lane_conversion_fix{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}{{ _c_qs }}"
          class="stat-row stat-link {% if active_lane == 'lane_conversion_fix' %}active{% endif %}">
         <span class="stat-label"><span class="stat-dot replied"></span> Conversion Fix</span>
         <span class="v4-lane-count">{{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }}</span>
       </a>
-      <a href="/?view={{ view_mode }}&lane=lane_no_site_or_broken{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+      <a href="/?view={{ view_mode }}&lane=lane_no_site_or_broken{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}{{ _c_qs }}"
          class="stat-row stat-link {% if active_lane == 'lane_no_site_or_broken' %}active{% endif %}">
         <span class="stat-label"><span class="stat-dot deferred"></span> No-Site Separate</span>
         <span class="v4-lane-count">{{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }}</span>
       </a>
-      <a href="/?view={{ view_mode }}&lane=lane_quarantine_blocked{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}"
+      <a href="/?view={{ view_mode }}&lane=lane_quarantine_blocked{{ _t_qs }}{{ _t30_qs }}{{ _s_qs }}{{ _c_qs }}"
          class="stat-row stat-link {% if active_lane == 'lane_quarantine_blocked' %}active{% endif %}">
         <span class="stat-label"><span class="stat-dot disqualified"></span> Quarantined</span>
         <span class="v4-lane-count">{{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }}</span>
@@ -51,6 +52,7 @@
   {% set lane_qs = ('&lane=' ~ active_lane) if (active_lane and active_lane != 'all') else '' %}
   {% set diag_qs = ('&diagnosis=' ~ (active_diagnosis | urlencode)) if active_diagnosis else '' %}
   {% set search_qs = ('&search=' ~ (search | urlencode)) if search else '' %}
+  {% set country_qs = ('&country=' ~ current_country) if (current_country and current_country != 'ALL') else '' %}
   <!-- Unified Compact Top Control Strip: Queue Filters + View Switch -->
   <div class="v4-top-controls-strip">
     <div class="queue-toolbar">
@@ -58,8 +60,22 @@
         <span class="queue-count-badge">
           <strong id="queue-toolbar-count">{{ queue_leads | length }}</strong> in Queue
         </span>
+        <div class="ws-country-pills" role="group" aria-label="Filter by country">
+          <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}{{ search_qs }}&country=ALL"
+             class="q-filter-pill v4-compact-control {% if not current_country or current_country == 'ALL' %}active{% endif %}"
+             style="text-decoration: none;">All</a>
+          <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}{{ search_qs }}&country=US"
+             class="q-filter-pill v4-compact-control {% if current_country == 'US' %}active{% endif %}"
+             style="text-decoration: none;">US</a>
+          <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}{{ search_qs }}&country=IN"
+             class="q-filter-pill v4-compact-control {% if current_country == 'IN' %}active{% endif %}"
+             style="text-decoration: none;">India</a>
+        </div>
         <form method="GET" action="/" style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;">
           <input type="hidden" name="view" value="{{ view_mode }}">
+          {% if current_country and current_country != 'ALL' %}
+            <input type="hidden" name="country" value="{{ current_country }}">
+          {% endif %}
           {% if active_lane and active_lane != 'all' %}
             <input type="hidden" name="lane" value="{{ active_lane }}">
           {% endif %}
@@ -76,34 +92,31 @@
           </select>
           <label class="q-filter-pill v4-compact-control {% if top10_only %}active{% endif %}" style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; margin: 0;">
             <input type="checkbox" name="top10" value="1" {% if top10_only %}checked{% endif %} onchange="this.form.submit()" style="margin: 0;">
-            <span>Top 10</span>
+            <span>Top-N Only</span>
           </label>
           {% if test_30day_industries %}
-          <select name="industry" class="search-input v4-compact-control" onchange="this.form.submit()" aria-label="Filter queue by 30-day industry">
+          <select name="industry" class="search-input v4-compact-control" onchange="this.form.submit()" aria-label="Filter queue by industry">
             <option value="all" {% if current_industry == 'all' or not current_industry %}selected{% endif %}>All Industries</option>
             {% for ind in test_30day_industries %}
             <option value="{{ ind.industry_key }}" {% if current_industry == ind.industry_key %}selected{% endif %}>{{ ind.label }}</option>
             {% endfor %}
           </select>
           {% endif %}
-          <button type="button" class="q-filter-pill v4-compact-control" onclick="open30DayStatusModal()" title="View 30-Day Test progress and used cities">
-            📊 30-Day Status
-          </button>
         </form>
         {% if active_diagnosis %}
-          <span class="filter-pill">Diagnosis: {{ active_diagnosis }} <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
+          <span class="filter-pill">Diagnosis: {{ active_diagnosis }} <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
         {% endif %}
         {% if search %}
-          <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
+          <span class="filter-pill">Filtering by: "{{ search }}" <a href="/?view={{ view_mode }}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}{{ country_qs }}" style="margin-left: 6px; color: inherit; text-decoration: none;">✕</a></span>
         {% endif %}
       </div>
 
       <div class="view-toggle-bar">
-        <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
+        <a href="/?view=split{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}{{ country_qs }}"
            class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}">
           <span>🗂️</span> Split Workspace
         </a>
-        <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}"
+        <a href="/?view=grid{% if search %}&search={{ search | urlencode }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ lane_qs }}{{ diag_qs }}{{ country_qs }}"
            class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}">
           <span>▦</span> All Cards Grid
         </a>

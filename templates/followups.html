@@ -7,6 +7,7 @@
 {% block content %}
 <div class="queue-page-wrapper" id="followups-page-root">
   {% set ref_qs = ('&ref_date=' ~ (ref_date | urlencode)) if ref_date else '' %}
+  {% set country_qs = ('&country=' ~ current_country) if (current_country and current_country != 'ALL') else '' %}
   <div id="followups-workspace">
     <div class="v4-top-controls-strip">
       <div class="queue-toolbar">
@@ -14,6 +15,17 @@
           <span class="queue-count-badge">
             <strong>{{ due_leads | length }}</strong> Due Today ({{ today_date }})
           </span>
+          <div class="ws-country-pills" role="group" aria-label="Filter follow-ups by country">
+            <a href="/followups?channel={{ active_channel }}&country=ALL{{ ref_qs }}"
+               class="q-filter-pill v4-compact-control {% if not current_country or current_country == 'ALL' %}active{% endif %}"
+               style="text-decoration: none;">All</a>
+            <a href="/followups?channel={{ active_channel }}&country=US{{ ref_qs }}"
+               class="q-filter-pill v4-compact-control {% if current_country == 'US' %}active{% endif %}"
+               style="text-decoration: none;">US</a>
+            <a href="/followups?channel={{ active_channel }}&country=IN{{ ref_qs }}"
+               class="q-filter-pill v4-compact-control {% if current_country == 'IN' %}active{% endif %}"
+               style="text-decoration: none;">India</a>
+          </div>
           <div class="queue-filter-pills-row" style="margin: 0;">
             {% for ch_key, ch_label in [
               ('all', 'All'),
@@ -23,7 +35,7 @@
               ('linkedin', 'LinkedIn'),
               ('other', 'Other')
             ] %}
-            <a href="/followups?channel={{ ch_key }}{{ ref_qs }}"
+            <a href="/followups?channel={{ ch_key }}{{ country_qs }}{{ ref_qs }}"
                class="q-filter-pill v4-compact-control {% if active_channel == ch_key %}active{% endif %}"
                style="text-decoration: none;">
               {{ ch_label }} ({{ channel_counts.get(ch_key, 0) }})
@@ -49,7 +61,7 @@
         <div class="queue-tiles-scroll-box">
           {% for item in due_leads %}
           {% set is_sel = (active_lead and active_lead.id == item.id) %}
-          <a href="/followups?channel={{ active_channel }}&lead_id={{ item.id }}{{ ref_qs }}"
+          <a href="/followups?channel={{ active_channel }}&lead_id={{ item.id }}{{ country_qs }}{{ ref_qs }}"
              class="queue-tile {% if is_sel %}active{% endif %}"
              style="display: block; text-decoration: none; color: inherit;">
             <div class="qt-top">

@@ -13,11 +13,11 @@ from typing import Optional, Dict, Any, Union, List
 from urllib.parse import quote, quote_plus, urlparse
 
 from fastapi import FastAPI, Request, Form, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach, v4_operations, v4_preflight
+from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach, v4_operations, v4_preflight, workspaces
 from core.email_sender import (
     DEFAULT_V3_EMAIL_SENDER,
     EmailSendError,
@@ -79,8 +79,8 @@ def load_config(config_path: Optional[Union[str, Path]] = None) -> Dict[str, Any
 
 
 def get_db_path(cfg: Dict[str, Any]) -> str:
-    """Returns configured SQLite database path, honoring LEAD_PIPELINE_DB or TEST_30DAY_MODE."""
-    env_db = os.environ.get("LEAD_PIPELINE_DB", "").strip()
+    """Returns configured SQLite database path, honoring env overrides or TEST_30DAY_MODE."""
+    env_db = (os.environ.get("LEAD_PIPELINE_DB") or os.environ.get("LEAD_PIPELINE_DB_PATH") or "").strip()
     if env_db:
         return env_db
     if os.environ.get("TEST_30DAY_MODE") == "1":
@@ -110,6 +110,182 @@ def get_active_screenshots_dir(cfg: Dict[str, Any]) -> str:
         if t30_shots:
             return str(t30_shots).strip()
     return (cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir") or "data/screenshots").strip()
+
+
+_WORKSPACE_COOKIE_NAME = "active_workspace"
+_VALID_COUNTRY_FILTERS = {"ALL", "US", "IN"}
+
+
+def _safe_next_path(raw_next: Optional[str]) -> str:
+    """Validates a relative redirect target to prevent open-redirect vulnerabilities."""
+    cand = str(raw_next or "/").strip()
+    if not cand.startswith("/") or cand.startswith("//") or "\\" in cand:
+        return "/"
+    return cand
+
+
+def _wants_json(request: Request) -> bool:
+    return "application/json" in str(request.headers.get("accept") or "").lower()
+
+
+def _normalize_country_filter(country: Optional[str]) -> str:
+    raw = str(country or "ALL").strip().upper()
+    return raw if raw in _VALID_COUNTRY_FILTERS else "ALL"
+
+
+def _lead_country_code(lead: Dict[str, Any]) -> str:
+    return str(lead.get("country_code") or lead.get("country") or "").strip().upper()
+
+
+def _country_sql_expr() -> str:
+    return "UPPER(COALESCE(NULLIF(TRIM(country_code), ''), NULLIF(TRIM(country), ''), ''))"
+
+
+def _resolve_legacy_db_override(cfg: Dict[str, Any]) -> Optional[str]:
+    """Detects CLI/test DB overrides when no explicit workspace query/cookie/env is set."""
+    env_db = (os.environ.get("LEAD_PIPELINE_DB") or os.environ.get("LEAD_PIPELINE_DB_PATH") or "").strip()
+    if env_db:
+        return env_db
+
+    mod_db = str(globals().get("DB_PATH") or "").strip()
+    if mod_db and os.path.normcase(mod_db) != os.path.normcase("data/lead_pipeline.db"):
+        return mod_db
+
+    core_db_attr = str(getattr(database, "DB_PATH", "") or "").strip()
+    if core_db_attr and os.path.normcase(core_db_attr) != os.path.normcase("data/lead_pipeline.db"):
+        return core_db_attr
+
+    if os.environ.get("TEST_30DAY_MODE") == "1":
+        return str((cfg.get("test_30day") or {}).get("db_path") or "data/test_30day.db").strip()
+
+    app_db = str((cfg.get("app") or {}).get("db_path") or "").strip()
+    ws_normal_db = str(
+        (((cfg.get("workspaces") or {}).get("named") or {}).get("normal") or {}).get("db_path")
+        or "data/lead_pipeline.db"
+    ).strip()
+    if (
+        app_db
+        and os.path.normcase(app_db) != os.path.normcase("data/lead_pipeline.db")
+        and os.path.normcase(ws_normal_db) == os.path.normcase("data/lead_pipeline.db")
+    ):
+        return app_db
+    return None
+
+
+def resolve_request_workspace(
+    request: Optional[Request] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Single request-scoped workspace resolver:
+    1. ?ws= query param
+    2. active_workspace cookie (with safe fallback if deleted)
+    3. LEAD_PIPELINE_WORKSPACE env var
+    4. Legacy test/CLI DB override (LEAD_PIPELINE_DB_PATH, DB_PATH, app.db_path)
+    5. Default workspace ('normal')
+    """
+    cfg = config if isinstance(config, dict) else load_config()
+
+    if request is not None:
+        ws_param = str(request.query_params.get("ws") or "").strip()
+        if ws_param:
+            try:
+                return workspaces.resolve_workspace(ws_param, cfg)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        cookie_ws = str(request.cookies.get(_WORKSPACE_COOKIE_NAME) or "").strip()
+        if cookie_ws:
+            try:
+                return workspaces.resolve_workspace(cookie_ws, cfg)
+            except Exception:
+                pass
+
+    env_ws = os.environ.get("LEAD_PIPELINE_WORKSPACE", "").strip()
+    if env_ws:
+        try:
+            return workspaces.resolve_workspace(env_ws, cfg)
+        except Exception:
+            pass
+
+    override_db = _resolve_legacy_db_override(cfg)
+    if override_db:
+        if os.environ.get("TEST_30DAY_MODE") == "1":
+            ws_desc = workspaces.resolve_workspace("test_30day", cfg)
+        else:
+            ws_desc = workspaces.resolve_workspace(None, cfg)
+        ws_desc["db_path"] = override_db
+        ws_desc["screenshot_dir"] = get_active_screenshots_dir(cfg)
+        ws_desc["exists"] = os.path.isfile(override_db)
+        return ws_desc
+
+    return workspaces.resolve_workspace(None, cfg)
+
+
+def _apply_workspace_cookie_if_requested(response: Any, request: Request, active_ws: Dict[str, Any]) -> Any:
+    """Persists active_workspace cookie when ?ws= is explicitly passed in the request URL."""
+    ws_param = str(request.query_params.get("ws") or "").strip()
+    if ws_param and response is not None and hasattr(response, "set_cookie"):
+        response.set_cookie(
+            key=_WORKSPACE_COOKIE_NAME,
+            value=active_ws["id"],
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return response
+
+
+def _check_wal_mode(db_path: str) -> bool:
+    conn = None
+    try:
+        conn = database.get_connection(db_path)
+        row = conn.execute("PRAGMA journal_mode;").fetchone()
+        if row:
+            mode = str(row[0] if not isinstance(row, dict) else next(iter(row.values()))).strip().lower()
+            return mode == "wal"
+        return False
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _workspace_template_context(
+    request: Request,
+    cfg: Dict[str, Any],
+    active_ws: Dict[str, Any],
+    extra: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Enriches template context with shared workspace switcher and live badge metadata."""
+    ctx = dict(extra)
+    db_path = active_ws["db_path"]
+    try:
+        fu_count = (
+            v4_operations.count_followups_due_today(db_path=db_path, config=cfg)
+            if v4_operations.should_use_v4_operations(cfg)
+            else 0
+        )
+    except Exception:
+        fu_count = 0
+
+    try:
+        avail_ws = workspaces.list_workspaces(cfg, include_temp=True)
+    except Exception:
+        avail_ws = [active_ws]
+
+    ctx.setdefault("active_workspace", active_ws)
+    ctx.setdefault("available_workspaces", avail_ws)
+    ctx.setdefault("followups_due_today_count", fu_count)
+    ctx.setdefault("sqlite_wal_active", _check_wal_mode(db_path))
+    ctx.setdefault("current_country", "ALL")
+    ctx.setdefault("ws_notice", str(request.query_params.get("notice") or "").strip() or None)
+    ctx.setdefault("ws_error", str(request.query_params.get("error") or "").strip() or None)
+    return ctx
 
 
 def _reclassify_after_contact_edit(lead: Dict[str, Any], cfg: Dict[str, Any], db_path: str) -> Dict[str, Any]:
@@ -454,30 +630,39 @@ def _hydrate_v4_lead_context(
     return out
 
 
-def _query_v4_lane_and_diagnosis_counts(db_path: str) -> Dict[str, Dict[str, int]]:
+def _query_v4_lane_and_diagnosis_counts(
+    db_path: str,
+    country: Optional[str] = "ALL",
+) -> Dict[str, Dict[str, int]]:
     """Queries live lead counts per v4 lane and opportunity_diagnosis."""
     lane_counts: Dict[str, int] = {k: 0 for k in VALID_V4_LANES}
     diag_counts: Dict[str, int] = {}
+    c_filter = _normalize_country_filter(country)
+    country_where = f" AND {_country_sql_expr()} = ?" if c_filter in {"US", "IN"} else ""
+    country_params: Tuple[Any, ...] = (c_filter,) if c_filter in {"US", "IN"} else ()
+
     conn = database.get_connection(db_path)
     try:
         for row in conn.execute(
-            """
+            f"""
             SELECT TRIM(lead_lane) AS lane, COUNT(*) AS cnt
             FROM leads
-            WHERE lead_lane IS NOT NULL AND TRIM(lead_lane) != ''
+            WHERE lead_lane IS NOT NULL AND TRIM(lead_lane) != '' {country_where}
             GROUP BY TRIM(lead_lane)
-            """
+            """,
+            country_params,
         ).fetchall():
             lk = str(row["lane"] or "").strip()
             if lk in lane_counts:
                 lane_counts[lk] = int(row["cnt"] or 0)
         for row in conn.execute(
-            """
+            f"""
             SELECT TRIM(opportunity_diagnosis) AS diag, COUNT(*) AS cnt
             FROM leads
-            WHERE opportunity_diagnosis IS NOT NULL AND TRIM(opportunity_diagnosis) != ''
+            WHERE opportunity_diagnosis IS NOT NULL AND TRIM(opportunity_diagnosis) != '' {country_where}
             GROUP BY TRIM(opportunity_diagnosis)
-            """
+            """,
+            country_params,
         ).fetchall():
             dk = str(row["diag"] or "").strip()
             if dk:
@@ -494,8 +679,9 @@ def _query_v4_queue_leads(
     lane: str,
     diagnosis: str,
     daily_size: int = 80,
+    country: Optional[str] = "ALL",
 ) -> List[Dict[str, Any]]:
-    """Fetches non-contacted leads matching active v4 lane and/or diagnosis filters with smart ordering."""
+    """Fetches non-contacted leads matching active v4 lane, diagnosis, and country filters."""
     where_clauses: List[str] = [f"COALESCE(LOWER(status), '') NOT IN {_V4_TERMINAL_CONTACTED_SQL}"]
     params: List[Any] = []
 
@@ -508,6 +694,11 @@ def _query_v4_queue_leads(
     if diagnosis:
         where_clauses.append("opportunity_diagnosis = ?")
         params.append(diagnosis)
+
+    c_filter = _normalize_country_filter(country)
+    if c_filter in {"US", "IN"}:
+        where_clauses.append(f"{_country_sql_expr()} = ?")
+        params.append(c_filter)
 
     order_sql = (
         _V4_SMART_ORDER_SQL
@@ -745,18 +936,267 @@ def post_real_world_merge(confirm: Optional[str] = Form(None)):
 
 @app.get("/health")
 @app.get("/api/health")
-def get_health_status():
+def get_health_status(request: Request):
     """Lightweight health check reporting whether server and SQLite WAL mode are active."""
-    wal_active = is_sqlite_wal_active()
-    return {"ok": True, "wal_active": wal_active}
+    cfg = load_config()
+    active_ws = resolve_request_workspace(request, cfg)
+    return {"ok": True, "wal_active": _check_wal_mode(active_ws["db_path"])}
 
 
 @app.get("/api/30day/status")
-def get_30day_status():
+def get_30day_status(request: Request):
     """Read-only 30-day test progress: used US/IN cities (Day X/30) and per-industry Top-10 counts."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
-    return test_30day_runner.get_30day_status_summary(db_path=db_path, config=cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    return test_30day_runner.get_30day_status_summary(db_path=active_ws["db_path"], config=cfg)
+
+
+def _count_workspace_leads_safe(db_path: str) -> int:
+    if not db_path or not os.path.isfile(db_path):
+        return 0
+    conn = None
+    try:
+        conn = database.get_connection(db_path)
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM leads").fetchone()
+        return int(row["cnt"] or 0) if row else 0
+    except Exception:
+        return 0
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _build_erase_page_context(
+    request: Request,
+    cfg: Dict[str, Any],
+    active_ws: Dict[str, Any],
+    *,
+    selected_workspace_id: Optional[str] = None,
+    erase_error: Optional[str] = None,
+    erase_result: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    ws_cfg = workspaces.get_workspaces_cfg(cfg)
+    env_name = str(ws_cfg.get("erase_password_env") or "DB_ERASE_PASSWORD").strip()
+    pw_configured = bool(os.environ.get(env_name, "").strip())
+    all_ws = workspaces.list_workspaces(cfg, include_temp=True)
+    ws_rows = [
+        {**ws_item, "lead_count": _count_workspace_leads_safe(ws_item.get("db_path", ""))}
+        for ws_item in all_ws
+    ]
+    target_id = str(selected_workspace_id or active_ws["id"]).strip() or active_ws["id"]
+    daily_size = get_daily_queue_size(cfg)
+    try:
+        stats = database.get_pipeline_stats(db_path=active_ws["db_path"])
+        queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=active_ws["db_path"])
+    except Exception:
+        stats = {}
+        queue_data = {"done_today": 0, "remaining_quota": daily_size}
+    return _workspace_template_context(
+        request,
+        cfg,
+        active_ws,
+        {
+            "active_nav": "workspace_erase",
+            "erase_workspaces": ws_rows,
+            "selected_workspace_id": target_id,
+            "erase_password_env": env_name,
+            "erase_password_configured": pw_configured,
+            "erase_error": erase_error,
+            "erase_result": erase_result,
+            "stats": stats,
+            "done_today": queue_data.get("done_today", 0),
+            "daily_queue_size": daily_size,
+            "remaining_quota": queue_data.get("remaining_quota", daily_size),
+        },
+    )
+
+
+@app.get("/workspace/switch")
+def switch_workspace(
+    request: Request,
+    ws: str,
+    next: Optional[str] = "/",
+):
+    """Switches active_workspace cookie to the requested workspace and redirects cleanly."""
+    cfg = load_config()
+    try:
+        target_ws = workspaces.resolve_workspace(ws, cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    resp = RedirectResponse(url=_safe_next_path(next), status_code=303)
+    resp.set_cookie(
+        key=_WORKSPACE_COOKIE_NAME,
+        value=target_ws["id"],
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.post("/workspace/save-temp")
+def post_save_temp_workspace(
+    request: Request,
+    new_name: str = Form(...),
+    workspace_id: Optional[str] = Form(None),
+):
+    """Converts the active temporary QA sandbox into a permanent named sandbox DB."""
+    cfg = load_config()
+    active_ws = resolve_request_workspace(request, cfg)
+    target_ws_id = str(workspace_id or active_ws["id"]).strip()
+
+    try:
+        saved_ws = workspaces.save_temp_sandbox(target_ws_id, new_name, cfg)
+    except FileExistsError as exc:
+        if _wants_json(request):
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+        return RedirectResponse(
+            url=f"/?ws={quote(target_ws_id, safe='')}&error={quote_plus(str(exc))}",
+            status_code=303,
+        )
+    except ValueError as exc:
+        if _wants_json(request):
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return RedirectResponse(
+            url=f"/?ws={quote(target_ws_id, safe='')}&error={quote_plus(str(exc))}",
+            status_code=303,
+        )
+
+    notice_msg = f"Saved sandbox {saved_ws['label']}"
+    if _wants_json(request):
+        resp: Any = JSONResponse({"ok": True, "workspace": saved_ws, "notice": notice_msg})
+    else:
+        resp = RedirectResponse(
+            url=f"/?ws={quote(saved_ws['id'], safe='')}&notice={quote_plus(notice_msg)}",
+            status_code=303,
+        )
+    resp.set_cookie(
+        key=_WORKSPACE_COOKIE_NAME,
+        value=saved_ws["id"],
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.post("/workspace/merge-to-normal")
+def post_merge_workspace_to_normal(
+    request: Request,
+    workspace_id: Optional[str] = Form(None),
+):
+    """Merges non-duplicate leads and screenshots from active sandbox workspace into Normal DB."""
+    cfg = load_config()
+    active_ws = resolve_request_workspace(request, cfg)
+    target_ws_id = str(workspace_id or active_ws["id"]).strip()
+
+    try:
+        merge_res = workspaces.merge_workspace_into_normal(target_ws_id, cfg)
+    except ValueError as exc:
+        if _wants_json(request):
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return RedirectResponse(
+            url=f"/?ws={quote(target_ws_id, safe='')}&error={quote_plus(str(exc))}",
+            status_code=303,
+        )
+
+    msg = f"Merged {merge_res['merged_count']} leads into Normal DB ({merge_res['skipped_duplicates']} duplicates skipped)"
+    if _wants_json(request):
+        return JSONResponse({"ok": True, **merge_res, "notice": msg})
+    return RedirectResponse(
+        url=f"/?ws={quote(target_ws_id, safe='')}&notice={quote_plus(msg)}",
+        status_code=303,
+    )
+
+
+@app.get("/workspace/erase", response_class=HTMLResponse)
+def get_workspace_erase_page(request: Request):
+    """Renders the password-locked and confirmation-gated workspace DB erase page."""
+    cfg = load_config()
+    active_ws = resolve_request_workspace(request, cfg)
+    ctx = _build_erase_page_context(request, cfg, active_ws)
+    resp = templates.TemplateResponse(request=request, name="workspace_erase.html", context=ctx)
+    return _apply_workspace_cookie_if_requested(resp, request, active_ws)
+
+
+@app.post("/workspace/erase", response_class=HTMLResponse)
+def post_workspace_erase_page(
+    request: Request,
+    workspace_id: str = Form(...),
+    password: str = Form(""),
+    confirmation_text: str = Form(""),
+):
+    """Executes fail-closed password + exact confirmation phrase DB erasure."""
+    cfg = load_config()
+    active_ws = resolve_request_workspace(request, cfg)
+
+    try:
+        result = workspaces.erase_workspace_database(workspace_id, password, confirmation_text, cfg)
+    except ValueError as exc:
+        if _wants_json(request):
+            return JSONResponse({"erased": False, "error": str(exc)}, status_code=400)
+        ctx = _build_erase_page_context(
+            request,
+            cfg,
+            active_ws,
+            selected_workspace_id=workspace_id,
+            erase_error=str(exc),
+        )
+        return templates.TemplateResponse(request=request, name="workspace_erase.html", context=ctx, status_code=400)
+
+    if not result.get("erased"):
+        err_code = str(result.get("error") or "erase_failed")
+        status_code = 400 if err_code == "confirmation_mismatch" else 403
+        err_labels = {
+            "erase_password_not_configured": "Erase is locked: DB_ERASE_PASSWORD is not configured in the environment.",
+            "password_required": "Password is required to erase a workspace database.",
+            "invalid_password": "Invalid erase password. Database was left untouched.",
+            "confirmation_mismatch": f"Confirmation phrase mismatch. Type exact phrase: {result.get('expected_confirmation', f'ERASE {workspace_id}')}",
+        }
+        err_msg = err_labels.get(err_code, err_code)
+        if _wants_json(request):
+            return JSONResponse({"ok": False, **result, "detail": err_msg}, status_code=status_code)
+        ctx = _build_erase_page_context(
+            request,
+            cfg,
+            active_ws,
+            selected_workspace_id=workspace_id,
+            erase_error=err_msg,
+        )
+        return templates.TemplateResponse(request=request, name="workspace_erase.html", context=ctx, status_code=status_code)
+
+    reset_cookie = str(workspace_id).strip().startswith("temp:")
+    if reset_cookie:
+        try:
+            active_ws = workspaces.resolve_workspace("normal", cfg)
+        except Exception:
+            pass
+
+    if _wants_json(request):
+        resp: Any = JSONResponse({"ok": True, **result}, status_code=200)
+    else:
+        ctx = _build_erase_page_context(
+            request,
+            cfg,
+            active_ws,
+            selected_workspace_id="normal" if reset_cookie else workspace_id,
+            erase_result=result,
+        )
+        resp = templates.TemplateResponse(request=request, name="workspace_erase.html", context=ctx, status_code=200)
+
+    if reset_cookie:
+        resp.set_cookie(
+            key=_WORKSPACE_COOKIE_NAME,
+            value="normal",
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return resp
 
 
 def _derive_channel_statuses_from_history(
@@ -974,6 +1414,7 @@ def resolve_lead_screenshot_file(
     lead: Dict[str, Any],
     cfg: Dict[str, Any],
     path_field: str = "screenshot_path",
+    active_screenshot_dir: Optional[str] = None,
 ) -> Optional[Path]:
     """
     Safely resolves a lead's stored screenshot path within active screenshot roots
@@ -991,17 +1432,7 @@ def resolve_lead_screenshot_file(
     if not segments or ".." in segments:
         return None
 
-    env_shots = os.environ.get("LEAD_PIPELINE_SCREENSHOTS_DIR", "").strip()
-    configured_dir = (
-        env_shots
-        or (
-            (cfg.get("test_30day") or {}).get("screenshots_dir")
-            if is_30day_test_mode()
-            else None
-        )
-        or cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
-        or "data/screenshots"
-    ).strip()
+    configured_dir = (active_screenshot_dir or get_active_screenshots_dir(cfg)).strip()
     active_dir = (
         configured_dir
         if os.path.isabs(configured_dir)
@@ -1010,10 +1441,11 @@ def resolve_lead_screenshot_file(
     allowed_active_real = os.path.realpath(active_dir)
     allowed_default_real = os.path.realpath(os.path.join(str(BASE_DIR), "data", "screenshots"))
     allowed_30d_real = os.path.realpath(os.path.join(str(BASE_DIR), "data", "screenshots_30day"))
+    allowed_roots = tuple(dict.fromkeys([allowed_active_real, allowed_default_real, allowed_30d_real]))
 
     if os.path.isabs(stripped) or norm.startswith("/") or ntpath.splitdrive(stripped)[0] or ":" in norm.split("/")[0]:
         abs_candidate_real = os.path.realpath(stripped)
-        for root_real in (allowed_default_real, allowed_active_real, allowed_30d_real):
+        for root_real in allowed_roots:
             try:
                 if os.path.commonpath([root_real, abs_candidate_real]) == root_real:
                     if os.path.isfile(abs_candidate_real):
@@ -1024,7 +1456,7 @@ def resolve_lead_screenshot_file(
 
     # 1. Standard repo-relative path (e.g., data/screenshots/lead_42.jpg)
     repo_candidate_real = os.path.realpath(os.path.join(str(BASE_DIR), *segments))
-    for root_real in (allowed_default_real, allowed_active_real, allowed_30d_real):
+    for root_real in allowed_roots:
         try:
             if os.path.commonpath([root_real, repo_candidate_real]) == root_real:
                 if os.path.isfile(repo_candidate_real):
@@ -1032,7 +1464,7 @@ def resolve_lead_screenshot_file(
         except ValueError:
             continue
 
-    # 2. External temp-dir relative format (e.g., screenshots/lead_42.jpg)
+    # 2. Active workspace screenshot root basename lookup (isolates Lead #1 across sandboxes)
     filename = os.path.basename(norm)
     if filename:
         active_candidate_real = os.path.realpath(os.path.join(allowed_active_real, filename))
@@ -1050,7 +1482,8 @@ def unpack_audit(
     lead: Optional[Dict[str, Any]],
     include_pitches: bool = True,
     include_history: Optional[bool] = None,
-    db_path: Optional[str] = None
+    db_path: Optional[str] = None,
+    screenshot_dir: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Helper to deserialize audit_json into a Python dict for Jinja2 templates."""
     if not lead:
@@ -1147,7 +1580,7 @@ def unpack_audit(
     lead_copy["audit_receipts"] = parse_audit_receipts(lead_copy.get("audit_receipts_json"))
     lead_copy["ad_proof_urls"] = build_ad_proof_urls(lead_copy, default_country=default_country)
     lead_copy["review_highlights"] = parse_review_highlights(lead_copy.get("review_highlights_json"))
-    lead_copy["has_screenshot"] = resolve_lead_screenshot_file(lead_copy, cfg) is not None
+    lead_copy["has_screenshot"] = resolve_lead_screenshot_file(lead_copy, cfg, active_screenshot_dir=screenshot_dir) is not None
     dt_raw = (lead_copy.get("deal_tier") or "").strip().lower()
     lead_copy["deal_tier_label"] = _DEAL_TIER_LABELS.get(dt_raw) if dt_raw else None
     ms_raw = (lead_copy.get("maturity_segment") or "").strip().lower()
@@ -1190,6 +1623,16 @@ def unpack_audit(
 
 
 def _get_30day_industries(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
+    reg = workspaces.get_industries_registry(cfg)
+    if reg:
+        return [
+            {
+                "industry_key": key,
+                "label": str(spec.get("label") or key).strip(),
+                "country_code": str(spec.get("country_code") or "").strip().upper(),
+            }
+            for key, spec in reg.items()
+        ]
     industries = ((cfg or {}).get("test_30day") or {}).get("industries") or []
     out: List[Dict[str, str]] = []
     for entry in industries:
@@ -1216,6 +1659,7 @@ def _get_filtered_30day_leads_master(
     offset: int,
     lane: Optional[str] = "all",
     diagnosis: Optional[str] = None,
+    country: Optional[str] = "ALL",
 ) -> tuple:
     conn = database.get_connection(db_path)
     try:
@@ -1224,13 +1668,18 @@ def _get_filtered_30day_leads_master(
 
         active_lane = _normalize_v4_lane_param(lane)
         diag_clean = str(diagnosis or "").strip()
+        c_filter = _normalize_country_filter(country)
 
         st_norm = (status or "all").strip().lower()
         if st_norm != "all":
             where_clauses.append("status = ?")
             params.append(st_norm)
-        elif active_lane == "all" and not diag_clean:
+        elif active_lane == "all" and not diag_clean and (top10_only or (industry_key and industry_key != "all")):
             where_clauses.append("COALESCE(status, '') NOT IN ('deprioritized_cutoff', 'backup')")
+
+        if c_filter in {"US", "IN"}:
+            where_clauses.append(f"{_country_sql_expr()} = ?")
+            params.append(c_filter)
 
         if active_lane == "active_v4":
             where_clauses.append("lead_lane IN ('lane_prime_rebuild', 'lane_conversion_fix')")
@@ -1311,26 +1760,31 @@ async def get_daily_queue_view(
     search: Optional[str] = None,
     deal_tier: Optional[str] = "all",
     top10: Optional[str] = None,
+    top_n: Optional[str] = None,
     industry: Optional[str] = "all",
     lane: Optional[str] = "all",
     diagnosis: Optional[str] = None,
+    country: Optional[str] = "ALL",
 ):
     """Renders the Daily Verification Cockpit with split-view and all-cards grid support."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
+    shot_dir = active_ws["screenshot_dir"]
     daily_size = get_daily_queue_size(cfg)
     t30_industries = _get_30day_industries(cfg)
     valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
 
     active_lane = _normalize_v4_lane_param(lane)
     active_diagnosis = str(diagnosis or "").strip()
+    active_country = _normalize_country_filter(country)
 
     queue_data = database.get_daily_queue(
         daily_queue_size=daily_size,
         db_path=db_path,
     )
     stats = database.get_pipeline_stats(db_path=db_path)
-    v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path)
+    v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path, country=active_country)
 
     if active_lane != "all" or active_diagnosis:
         raw_leads = _query_v4_queue_leads(
@@ -1338,11 +1792,17 @@ async def get_daily_queue_view(
             lane=active_lane,
             diagnosis=active_diagnosis,
             daily_size=daily_size,
+            country=active_country,
         )
     else:
         raw_leads = queue_data.get("leads", [])
+        if active_country in {"US", "IN"}:
+            raw_leads = [l for l in raw_leads if _lead_country_code(l) == active_country]
 
-    queue_leads = [unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path) for l in raw_leads]
+    queue_leads = [
+        unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        for l in raw_leads
+    ]
 
     tier_norm = (deal_tier or "all").strip().lower()
     active_deal_tier = tier_norm if tier_norm in VALID_DEAL_TIERS else "all"
@@ -1352,7 +1812,10 @@ async def get_daily_queue_view(
             if (l.get("deal_tier") or "").strip().lower() == active_deal_tier
         ]
 
-    top10_only = str(top10 or "").strip().lower() in {"1", "true", "yes"}
+    top10_only = (
+        str(top10 or "").strip().lower() in {"1", "true", "yes"}
+        or str(top_n or "").strip().lower() in {"1", "true", "yes"}
+    )
     if top10_only:
         queue_leads = [l for l in queue_leads if int(l.get("is_top10_selected") or 0) == 1]
 
@@ -1383,12 +1846,13 @@ async def get_daily_queue_view(
         selected_raw = queue_leads[0]
 
     if selected_raw:
-        selected_lead = unpack_audit(selected_raw, include_pitches=True, include_history=True, db_path=db_path)
+        selected_lead = unpack_audit(selected_raw, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=shot_dir)
 
-    return templates.TemplateResponse(
-        request=request,
-        name="queue.html",
-        context={
+    ctx = _workspace_template_context(
+        request,
+        cfg,
+        active_ws,
+        {
             "queue_leads": queue_leads,
             "selected_lead": selected_lead,
             "lead": selected_lead,
@@ -1407,24 +1871,27 @@ async def get_daily_queue_view(
             "v4_diagnosis_counts": v4_counts_data["diagnosis_counts"],
             "active_lane": active_lane,
             "active_diagnosis": active_diagnosis,
-        }
+            "current_country": active_country,
+        },
     )
+    resp = templates.TemplateResponse(request=request, name="queue.html", context=ctx)
+    return _apply_workspace_cookie_if_requested(resp, request, active_ws)
 
 
 @app.get("/api/v4/lanes")
-async def get_v4_lanes_summary():
+async def get_v4_lanes_summary(request: Request, country: Optional[str] = "ALL"):
     """Returns compact per-lane and per-diagnosis counts across leads."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
-    return _query_v4_lane_and_diagnosis_counts(db_path)
+    active_ws = resolve_request_workspace(request, cfg)
+    return _query_v4_lane_and_diagnosis_counts(active_ws["db_path"], country=country)
 
 
 @app.get("/leads/{lead_id}/screenshot")
-async def get_lead_screenshot(lead_id: int, kind: Optional[str] = "mobile"):
+async def get_lead_screenshot(request: Request, lead_id: int, kind: Optional[str] = "mobile"):
     """Serves a lead's captured mobile or desktop JPEG screenshot with strict directory containment."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
-    lead = database.get_lead_by_id(lead_id, db_path=db_path)
+    active_ws = resolve_request_workspace(request, cfg)
+    lead = database.get_lead_by_id(lead_id, db_path=active_ws["db_path"])
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
@@ -1433,7 +1900,12 @@ async def get_lead_screenshot(lead_id: int, kind: Optional[str] = "mobile"):
         if str(kind or "").strip().lower() == "desktop"
         else "screenshot_path"
     )
-    shot_file = resolve_lead_screenshot_file(lead, cfg, path_field=path_field)
+    shot_file = resolve_lead_screenshot_file(
+        lead,
+        cfg,
+        path_field=path_field,
+        active_screenshot_dir=active_ws["screenshot_dir"],
+    )
     if not shot_file:
         raise HTTPException(status_code=404, detail="Screenshot not found")
 
@@ -1441,15 +1913,20 @@ async def get_lead_screenshot(lead_id: int, kind: Optional[str] = "mobile"):
 
 
 @app.get("/leads/{lead_id}/desktop-screenshot")
-async def get_lead_desktop_screenshot(lead_id: int):
+async def get_lead_desktop_screenshot(request: Request, lead_id: int):
     """Serves a lead's captured desktop JPEG screenshot with strict directory containment."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
-    lead = database.get_lead_by_id(lead_id, db_path=db_path)
+    active_ws = resolve_request_workspace(request, cfg)
+    lead = database.get_lead_by_id(lead_id, db_path=active_ws["db_path"])
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    shot_file = resolve_lead_screenshot_file(lead, cfg, path_field="desktop_screenshot_path")
+    shot_file = resolve_lead_screenshot_file(
+        lead,
+        cfg,
+        path_field="desktop_screenshot_path",
+        active_screenshot_dir=active_ws["screenshot_dir"],
+    )
     if not shot_file:
         raise HTTPException(status_code=404, detail="Desktop screenshot not found")
 
@@ -1465,7 +1942,8 @@ async def post_lead_visual_grade(
 ):
     """Saves or toggles 1-click human visual triage grade and returns the updated triage partial."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -1500,7 +1978,8 @@ async def post_lead_reaudit(
 ):
     """Runs a 1-click Path A/B re-audit off the event loop and refreshes card or drawer."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -1512,7 +1991,7 @@ async def post_lead_reaudit(
     contacted_raw = is_contacted_page if is_contacted_page is not None else request.query_params.get("is_contacted_page")
     contacted_page_flag = str(contacted_raw or "").strip().lower() in {"1", "true", "yes"}
 
-    screenshots_dir = get_active_screenshots_dir(cfg)
+    screenshots_dir = active_ws["screenshot_dir"]
     reaudit_error: Optional[str] = None
     status_saved = False
     status_message: Optional[str] = None
@@ -1613,7 +2092,8 @@ def post_generate_ai_pitch(
 ):
     """Manually triggers or serves cached Gemini vision pitch generation for a single lead."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -1926,7 +2406,8 @@ def get_email_confirm_modal(
     are missing (and preset isn't explicitly v2_email/manual), generates them first.
     """
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -2037,7 +2518,8 @@ def post_email_modal_regenerate_ai(
 ):
     """Regenerates Gemini AI pitches from inside the Email Confirm Modal with explicit model/key control."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -2154,7 +2636,8 @@ async def post_send_lead_email(
 ):
     """Sends a 1-click plain-text email (with optional attachments) and auto-logs to outreach_log."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -2253,6 +2736,11 @@ async def post_send_lead_email(
 
     if not sender_cfg.get("enabled", True):
         return _render_send_response(lead, error_msg="Direct email sending is disabled in config.json.")
+    if not active_ws.get("allow_live_send", True) and not dry_run:
+        return _render_send_response(
+            lead,
+            error_msg="Live email sending is disabled in Sandbox workspaces. Merge to Normal DB to send.",
+        )
 
     try:
         clean_to = validate_recipient_email(to_raw, sender_cfg)
@@ -2467,7 +2955,8 @@ async def post_lead_deal_stage(
 ):
     """Updates a lead's v3 deal lifecycle stage, deal_value, follow-up, notes, and status via HTMX."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -2557,7 +3046,8 @@ async def post_lead_channel_status(
 ):
     """Logs or updates status for an individual outreach channel without cross-channel reply bleed."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -2620,7 +3110,8 @@ async def post_lead_channel_status(
 async def get_lead_card_partial(request: Request, lead_id: int):
     """Returns single detailed lead inspection card for interactive selection."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
@@ -2647,7 +3138,8 @@ async def get_lead_card_partial(request: Request, lead_id: int):
 async def get_lead_modal_partial(request: Request, lead_id: int):
     """Returns slide-over inspection card for any lead in master leads archive."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
@@ -2668,12 +3160,14 @@ async def get_lead_modal_partial(request: Request, lead_id: int):
 
 @app.post("/api/leads/{lead_id}/track-pitch")
 async def track_pitch_selection(
+    request: Request,
     lead_id: int,
     pitch_type: str = Form(...)
 ):
     """Tracks the latest copied pitch type across all 8 strategy models."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     pitch_map = {
         "naive_curiosity": "Curiosity",
         "loss_aversion": "Loss Aversion",
@@ -2729,7 +3223,8 @@ async def post_lead_action(
     Tracks and records the exact active 1-of-8 strategy key plus final edited textarea value.
     """
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
     if action == "contacted":
@@ -3037,7 +3532,8 @@ async def post_lead_update(
 ):
     """Updates editable lead information in the SQLite database and refreshes the card or drawer in-place."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
     existing = database.get_lead_by_id(lead_id, db_path=db_path)
@@ -3171,7 +3667,8 @@ async def toggle_whatsapp_channel(
     Returns refreshed lead card or drawer in-place.
     """
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
@@ -3263,7 +3760,8 @@ async def post_add_channel(
 ):
     """Adds a custom digital channel (Facebook, Instagram, LinkedIn, Contact Form, etc.) to a lead."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
@@ -3350,7 +3848,8 @@ async def delete_outreach_entry(
 ):
     """Deletes an erroneous outreach log entry and refreshes the lead drawer."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
@@ -3409,32 +3908,52 @@ async def get_contacted_leads_view(
     channel: Optional[str] = "all",
     search: Optional[str] = None,
     view: Optional[str] = "table",
+    country: Optional[str] = "ALL",
     page: int = 1
 ):
     """Renders the dedicated Contacted Leads view tracking all outreach interactions."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
+    shot_dir = active_ws["screenshot_dir"]
     daily_size = get_daily_queue_size(cfg)
+    active_country = _normalize_country_filter(country)
 
     limit = 50
     offset = max(0, (page - 1) * limit)
 
-    contacted_leads, total_count = database.get_contacted_leads_with_history(
-        search=search,
-        channel=channel,
-        limit=limit,
-        offset=offset,
-        db_path=db_path
-    )
-    unpacked_leads = [unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path) for l in contacted_leads]
+    if active_country in {"US", "IN"}:
+        all_contacted, _ = database.get_contacted_leads_with_history(
+            search=search,
+            channel=channel,
+            limit=5000,
+            offset=0,
+            db_path=db_path,
+        )
+        filtered = [l for l in all_contacted if _lead_country_code(l) == active_country]
+        total_count = len(filtered)
+        contacted_leads = filtered[offset : offset + limit]
+    else:
+        contacted_leads, total_count = database.get_contacted_leads_with_history(
+            search=search,
+            channel=channel,
+            limit=limit,
+            offset=offset,
+            db_path=db_path
+        )
+    unpacked_leads = [
+        unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        for l in contacted_leads
+    ]
     contacted_stats = database.get_contacted_stats(db_path=db_path, cfg=cfg)
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
 
-    return templates.TemplateResponse(
-        request=request,
-        name="contacted.html",
-        context={
+    ctx = _workspace_template_context(
+        request,
+        cfg,
+        active_ws,
+        {
             "contacted_leads": unpacked_leads,
             "total_count": total_count,
             "current_channel": channel or "all",
@@ -3447,9 +3966,12 @@ async def get_contacted_leads_view(
             "done_today": queue_data.get("done_today", 0),
             "daily_queue_size": daily_size,
             "remaining_quota": queue_data.get("remaining_quota", 0),
-            "active_nav": "contacted"
-        }
+            "active_nav": "contacted",
+            "current_country": active_country,
+        },
     )
+    resp = templates.TemplateResponse(request=request, name="contacted.html", context=ctx)
+    return _apply_workspace_cookie_if_requested(resp, request, active_ws)
 
 
 def _parse_analytics_days(days_param: Optional[str]) -> Optional[int]:
@@ -3509,7 +4031,10 @@ def _enrich_v4_analytics_labels(analytics: Dict[str, Any], config: Dict[str, Any
     out["summary"] = dict(src.get("summary") or _empty_v4_analytics()["summary"])
     out["enrichment_yield"] = dict(src.get("enrichment_yield") or _empty_v4_analytics()["enrichment_yield"])
 
-    ind_labels: Dict[str, str] = {}
+    ind_labels: Dict[str, str] = {
+        key: str(spec.get("label") or key).strip()
+        for key, spec in workspaces.get_industries_registry(config).items()
+    }
     raw_industries = ((config or {}).get("test_30day") or {}).get("industries")
     if isinstance(raw_industries, dict):
         for k, v in raw_industries.items():
@@ -3517,14 +4042,14 @@ def _enrich_v4_analytics_labels(analytics: Dict[str, Any], config: Dict[str, Any
             if not key_str:
                 continue
             if isinstance(v, dict):
-                ind_labels[key_str] = str(v.get("label") or key_str).strip()
+                ind_labels.setdefault(key_str, str(v.get("label") or key_str).strip())
             elif isinstance(v, str) and v.strip():
-                ind_labels[key_str] = v.strip()
+                ind_labels.setdefault(key_str, v.strip())
     elif isinstance(raw_industries, list):
         for entry in raw_industries:
             if isinstance(entry, dict) and entry.get("industry_key"):
                 key_str = str(entry["industry_key"]).strip()
-                ind_labels[key_str] = str(entry.get("label") or key_str).strip()
+                ind_labels.setdefault(key_str, str(entry.get("label") or key_str).strip())
 
     enriched_industries: List[Dict[str, Any]] = []
     for row in src.get("by_industry") or []:
@@ -3570,31 +4095,35 @@ def _enrich_v4_analytics_labels(analytics: Dict[str, Any], config: Dict[str, Any
 
 
 @app.get("/api/analytics/replies")
-async def get_reply_analytics_endpoint():
+async def get_reply_analytics_endpoint(request: Request):
     """Returns reply counts grouped by channel and outreach strategy from outreach_log history."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
     reply_outcomes = cfg.get("outreach_channels", {}).get("reply_outcomes", ["replied"])
-    return database.get_reply_analytics(reply_outcomes=reply_outcomes, db_path=db_path)
+    return database.get_reply_analytics(reply_outcomes=reply_outcomes, db_path=active_ws["db_path"])
 
 
 @app.get("/api/v4/health")
-async def get_v4_health_endpoint():
+async def get_v4_health_endpoint(request: Request):
     """Read-only v4 preflight health, schema, dependencies, backups, and key-count endpoint."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
-    payload = v4_preflight.run_v4_preflight(cfg, db_path=db_path)
+    active_ws = resolve_request_workspace(request, cfg)
+    payload = v4_preflight.run_v4_preflight(cfg, db_path=active_ws["db_path"])
+    if isinstance(payload, dict):
+        payload.setdefault("workspace_id", active_ws["id"])
     return JSONResponse(payload)
 
 
 @app.get("/api/v4/analytics")
 async def get_v4_analytics_endpoint(
+    request: Request,
     days: Optional[str] = None,
     ref_date: Optional[str] = None,
 ):
     """Read-only v4 conversion, industry, lane, diagnosis, and enrichment yield endpoint."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     parsed_days = _parse_analytics_days(days)
     raw = v4_operations.compute_v4_analytics(
         db_path=db_path,
@@ -3605,6 +4134,7 @@ async def get_v4_analytics_endpoint(
     enriched = _enrich_v4_analytics_labels(raw, cfg)
     return JSONResponse(
         {
+            "workspace_id": active_ws["id"],
             "days": parsed_days,
             "summary": enriched.get("summary", {}),
             "by_industry": enriched.get("by_industry", []),
@@ -3621,9 +4151,10 @@ async def get_v3_analytics_view(
     days: Optional[str] = None,
     ref_date: Optional[str] = None,
 ):
-    """Renders the v3 Deal Pipeline, Strategy Attribution, and v4 30-Day Conversion analytics page."""
+    """Renders the v3 Deal Pipeline, Strategy Attribution, and v4 Conversion analytics page."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
     analytics = database.get_v3_analytics_summary(db_path=db_path, cfg=cfg)
@@ -3643,10 +4174,11 @@ async def get_v3_analytics_view(
         logging.warning(f"Failed computing v4 analytics: {exc}")
         v4_analytics = _enrich_v4_analytics_labels(_empty_v4_analytics(), cfg)
 
-    return templates.TemplateResponse(
-        request=request,
-        name="analytics.html",
-        context={
+    ctx = _workspace_template_context(
+        request,
+        cfg,
+        active_ws,
+        {
             "analytics": analytics,
             "v4_analytics": v4_analytics,
             "active_days": parsed_days,
@@ -3661,6 +4193,8 @@ async def get_v3_analytics_view(
             "active_nav": "analytics",
         },
     )
+    resp = templates.TemplateResponse(request=request, name="analytics.html", context=ctx)
+    return _apply_workspace_cookie_if_requested(resp, request, active_ws)
 
 
 @app.get("/leads", response_class=HTMLResponse)
@@ -3673,15 +4207,19 @@ async def get_master_leads_view(
     min_rating: Optional[float] = None,
     deal_tier: Optional[str] = "all",
     top10: Optional[str] = None,
+    top_n: Optional[str] = None,
     industry: Optional[str] = "all",
     lane: Optional[str] = "all",
     diagnosis: Optional[str] = None,
+    country: Optional[str] = "ALL",
     view: Optional[str] = "table",
     page: int = 1
 ):
     """Renders the Master Leads Archive table view with omni-search, status filters and cards grid mode."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
+    shot_dir = active_ws["screenshot_dir"]
     daily_size = get_daily_queue_size(cfg)
     t30_industries = _get_30day_industries(cfg)
     valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
@@ -3690,13 +4228,17 @@ async def get_master_leads_view(
     offset = max(0, (page - 1) * limit)
     tier_norm = (deal_tier or "all").strip().lower()
     active_deal_tier = tier_norm if tier_norm in VALID_DEAL_TIERS else "all"
-    top10_only = str(top10 or "").strip().lower() in {"1", "true", "yes"}
+    top10_only = (
+        str(top10 or "").strip().lower() in {"1", "true", "yes"}
+        or str(top_n or "").strip().lower() in {"1", "true", "yes"}
+    )
     ind_norm = (industry or "all").strip()
     active_industry = ind_norm if ind_norm in valid_industry_keys else "all"
     active_lane = _normalize_v4_lane_param(lane)
     active_diagnosis = str(diagnosis or "").strip()
+    active_country = _normalize_country_filter(country)
 
-    if top10_only or active_industry != "all" or active_lane != "all" or active_diagnosis:
+    if top10_only or active_industry != "all" or active_lane != "all" or active_diagnosis or active_country != "ALL":
         leads, total_count = _get_filtered_30day_leads_master(
             db_path=db_path,
             status=status,
@@ -3711,6 +4253,7 @@ async def get_master_leads_view(
             offset=offset,
             lane=active_lane,
             diagnosis=active_diagnosis,
+            country=active_country,
         )
     else:
         leads, total_count = database.get_leads_master(
@@ -3724,15 +4267,19 @@ async def get_master_leads_view(
             offset=offset,
             db_path=db_path
         )
-    unpacked_leads = [unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path) for l in leads]
+    unpacked_leads = [
+        unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        for l in leads
+    ]
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path)
+    v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path, country=active_country)
 
-    return templates.TemplateResponse(
-        request=request,
-        name="leads_table.html",
-        context={
+    ctx = _workspace_template_context(
+        request,
+        cfg,
+        active_ws,
+        {
             "leads": unpacked_leads,
             "total_count": total_count,
             "current_status": status,
@@ -3747,15 +4294,18 @@ async def get_master_leads_view(
             "v4_lane_counts": v4_counts_data["lane_counts"],
             "active_lane": active_lane,
             "active_diagnosis": active_diagnosis,
+            "current_country": active_country,
             "view_mode": view or "table",
             "page": page,
             "stats": stats,
             "done_today": queue_data.get("done_today", 0),
             "daily_queue_size": daily_size,
             "remaining_quota": queue_data.get("remaining_quota", 0),
-            "active_nav": "leads"
-        }
+            "active_nav": "leads",
+        },
     )
+    resp = templates.TemplateResponse(request=request, name="leads_table.html", context=ctx)
+    return _apply_workspace_cookie_if_requested(resp, request, active_ws)
 
 
 _ALLOWED_V4_FOLLOWUP_EVENTS = {"followup_1_sent", "followup_2_sent", "replied", "bounced", "opted_out"}
@@ -3768,18 +4318,23 @@ def _build_followups_page_context(
     channel: Optional[str] = "all",
     lead_id: Optional[int] = None,
     ref_date: Optional[str] = None,
+    country: Optional[str] = "ALL",
     notice_msg: Optional[str] = None,
+    screenshot_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     daily_size = get_daily_queue_size(cfg)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
     stats = database.get_pipeline_stats(db_path=db_path)
     today_str = v4_operations._resolve_iso_date(ref_date).isoformat()
+    active_country = _normalize_country_filter(country)
 
     all_due_raw = v4_operations.get_followups_due_today(
         db_path=db_path,
         reference_date=ref_date,
         config=cfg,
     )
+    if active_country in {"US", "IN"}:
+        all_due_raw = [row for row in all_due_raw if _lead_country_code(row) == active_country]
 
     ch_norm = str(channel or "all").strip().lower() or "all"
     channel_counts: Dict[str, int] = {"all": len(all_due_raw), "email": 0, "whatsapp": 0, "fb": 0, "linkedin": 0, "other": 0}
@@ -3807,7 +4362,7 @@ def _build_followups_page_context(
             filtered_raw.append(row)
 
     due_leads = [
-        unpack_audit(row, include_pitches=True, include_history=True, db_path=db_path)
+        unpack_audit(row, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=screenshot_dir)
         for row in filtered_raw
     ]
 
@@ -3833,6 +4388,7 @@ def _build_followups_page_context(
         "is_followups_page": True,
         "active_nav": "followups",
         "active_channel": ch_norm,
+        "current_country": active_country,
         "ref_date": ref_date or "",
         "today_date": today_str,
         "followups_due_today_count": len(all_due_raw),
@@ -3851,37 +4407,47 @@ async def get_followups_today_page(
     channel: Optional[str] = "all",
     lead_id: Optional[int] = None,
     ref_date: Optional[str] = None,
+    country: Optional[str] = "ALL",
 ):
     """Renders the dedicated strictly today-only Follow-Ups Cockpit workspace."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
     ctx = _build_followups_page_context(
         cfg,
-        db_path,
+        active_ws["db_path"],
         channel=channel,
         lead_id=lead_id,
         ref_date=ref_date,
+        country=country,
+        screenshot_dir=active_ws["screenshot_dir"],
     )
-    return templates.TemplateResponse(request=request, name="followups.html", context=ctx)
+    ctx = _workspace_template_context(request, cfg, active_ws, ctx)
+    resp = templates.TemplateResponse(request=request, name="followups.html", context=ctx)
+    return _apply_workspace_cookie_if_requested(resp, request, active_ws)
 
 
 @app.get("/api/v4/followups/today")
 async def get_api_v4_followups_today(
+    request: Request,
     channel: Optional[str] = None,
     ref_date: Optional[str] = None,
+    country: Optional[str] = None,
 ):
     """Returns strictly today-only follow-up leads in JSON."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
     today_str = v4_operations._resolve_iso_date(ref_date).isoformat()
     ch_arg = channel if (channel and str(channel).strip().lower() != "all") else None
     rows = v4_operations.get_followups_due_today(
-        db_path=db_path,
+        db_path=active_ws["db_path"],
         reference_date=ref_date,
         channel=ch_arg,
         config=cfg,
     )
-    return JSONResponse({"date": today_str, "count": len(rows), "leads": rows})
+    c_filter = _normalize_country_filter(country)
+    if c_filter in {"US", "IN"}:
+        rows = [row for row in rows if _lead_country_code(row) == c_filter]
+    return JSONResponse({"workspace_id": active_ws["id"], "date": today_str, "count": len(rows), "leads": rows})
 
 
 @app.post("/leads/{lead_id}/followup-event", response_class=HTMLResponse)
@@ -3896,7 +4462,8 @@ async def post_lead_followup_event(
 ):
     """Logs follow-up 1/2 completion or terminal suppression (replied, bounced, opted_out)."""
     cfg = load_config()
-    db_path = get_db_path(cfg)
+    active_ws = resolve_request_workspace(request, cfg)
+    db_path = active_ws["db_path"]
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
@@ -3941,11 +4508,13 @@ async def post_lead_followup_event(
             channel=raw_filter_ch,
             ref_date=(raw_ref_date or None),
             notice_msg=msg,
+            screenshot_dir=active_ws["screenshot_dir"],
         )
+        ctx = _workspace_template_context(request, cfg, active_ws, ctx)
         return templates.TemplateResponse(request=request, name="followups.html", context=ctx)
 
     updated = database.get_lead_by_id(lead_id, db_path=db_path) or lead
-    unpacked = unpack_audit(updated, include_pitches=True, include_history=True, db_path=db_path)
+    unpacked = unpack_audit(updated, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=active_ws["screenshot_dir"])
     daily_size = get_daily_queue_size(cfg)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
     stats = database.get_pipeline_stats(db_path=db_path)

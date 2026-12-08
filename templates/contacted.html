@@ -83,12 +83,27 @@
 
   <!-- Toolbar: Search + View Mode Switcher (Top KPI cards above serve as Channel Filters) -->
   <div class="table-card">
+    {% set country_qs = ('&country=' ~ current_country) if (current_country and current_country != 'ALL') else '' %}
     <div class="table-filter-bar">
       <!-- Search Form & Active Channel Reset -->
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <div class="ws-country-pills" role="group" aria-label="Filter contacted leads by country">
+          <a href="/contacted?channel={{ current_channel | default('all') }}&country=ALL{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+             class="q-filter-pill v4-compact-control {% if not current_country or current_country == 'ALL' %}active{% endif %}"
+             style="text-decoration: none;">All</a>
+          <a href="/contacted?channel={{ current_channel | default('all') }}&country=US{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+             class="q-filter-pill v4-compact-control {% if current_country == 'US' %}active{% endif %}"
+             style="text-decoration: none;">US</a>
+          <a href="/contacted?channel={{ current_channel | default('all') }}&country=IN{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+             class="q-filter-pill v4-compact-control {% if current_country == 'IN' %}active{% endif %}"
+             style="text-decoration: none;">India</a>
+        </div>
         <form method="GET" action="/contacted" style="display: flex; gap: 8px; align-items: center;">
           {% if current_channel %}
           <input type="hidden" name="channel" value="{{ current_channel }}">
+          {% endif %}
+          {% if current_country and current_country != 'ALL' %}
+          <input type="hidden" name="country" value="{{ current_country }}">
           {% endif %}
           {% if view_mode %}
           <input type="hidden" name="view" value="{{ view_mode }}">
@@ -100,7 +115,7 @@
             Filter
           </button>
           {% if search %}
-          <a href="/contacted?channel={{ current_channel | default('all') }}&view={{ view_mode | default('table') }}"
+          <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}&view={{ view_mode | default('table') }}"
             class="btn-action"
             style="text-decoration: none; background: transparent; border: 1px solid var(--border-color); color: var(--text-muted);">
             Clear
@@ -109,7 +124,7 @@
         </form>
 
         {% if active_ch and active_ch != 'all' %}
-        <a href="/contacted?channel=all{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/contacted?channel=all{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
           class="active-channel-reset" title="Clear channel filter and show all contacted leads">
           <span>{{ (CHANNEL_EMOJIS or {}).get(active_ch, '📣') }} {{ (CHANNEL_LABELS or {}).get(active_ch, active_ch |
             title) }}</span>
@@ -120,11 +135,11 @@
 
       <!-- View Switcher (Individual Cards Grid vs Table View) -->
       <div class="view-toggle-bar">
-        <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
+        <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
           class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}" title="Switch to compact tabular view">
           <span>☰</span> Table View
         </a>
-        <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
+        <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
           class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}"
           title="Switch to detailed cards grid view">
           <span>▦</span> Cards Grid

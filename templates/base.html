@@ -42,6 +42,34 @@
         </button>
       </div>
 
+      {% if active_workspace is defined and active_workspace %}
+      <div class="ws-sidebar-switcher">
+        <form method="GET" action="/workspace/switch" class="ws-switch-form">
+          <input type="hidden" name="next" value="{{ request.url.path if request is defined else '/' }}">
+          <label for="ws-select" class="ws-switch-label">Workspace</label>
+          <select id="ws-select"
+                  name="ws"
+                  class="ws-switch-select"
+                  onchange="this.form.submit()"
+                  aria-label="Active workspace database">
+            {% for ws_item in available_workspaces | default([]) %}
+            <option value="{{ ws_item.id }}" {% if ws_item.id == active_workspace.id %}selected{% endif %}>
+              {% if ws_item.kind == 'saved_sandbox' %}Sandbox: {{ ws_item.label }}{% elif ws_item.kind == 'temp_sandbox' %}Temp QA: {{ ws_item.label }}{% else %}{{ ws_item.label }}{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+        </form>
+        {% if active_workspace.kind == 'saved_sandbox' %}
+        <form method="POST" action="/workspace/merge-to-normal" class="ws-sidebar-merge-form">
+          <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+          <button type="submit" class="ws-sidebar-merge-btn" title="Merge non-duplicate leads into Normal DB">
+            Merge to Normal
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+
       <nav class="nav-menu">
         <a href="/" class="nav-item {% if active_nav == 'queue' %}active{% endif %}">
           <span>🎯</span> Daily Queue
@@ -70,11 +98,50 @@
         </div>
         {% endblock %}
       </div>
+
+      <div class="ws-sidebar-footer">
+        <a href="/workspace/erase"
+           class="ws-erase-link {% if active_nav == 'workspace_erase' %}active{% endif %}"
+           title="Password-locked database erase">
+          <span>🔒</span> Erase DB...
+        </a>
+      </div>
     </aside>
     <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
 
     <!-- Main Wrapper -->
     <main class="main-wrapper">
+      {% if active_workspace is defined and active_workspace and active_workspace.is_temp %}
+      <div class="ws-temp-banner" role="region" aria-label="Temporary Real-World QA Sandbox">
+        <div class="ws-temp-info">
+          <span class="ws-temp-pill">TEMP QA SANDBOX</span>
+          <span class="ws-temp-text">
+            Temporary Real-World QA DB — unsaved data deletes automatically when this session ends.
+          </span>
+        </div>
+        <div class="ws-temp-actions">
+          <form method="POST" action="/workspace/save-temp" class="ws-inline-form">
+            <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+            <input type="text"
+                   name="new_name"
+                   class="ws-inline-input"
+                   placeholder="e.g. austin_medspa_qa"
+                   required
+                   aria-label="Saved sandbox name">
+            <button type="submit" class="ws-btn ws-btn-save">Save DB</button>
+          </form>
+          <form method="POST" action="/workspace/merge-to-normal" class="ws-inline-form">
+            <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+            <button type="submit" class="ws-btn ws-btn-merge">Merge to Normal</button>
+          </form>
+        </div>
+      </div>
+      {% endif %}
+      {% if ws_notice %}
+      <div class="ws-feedback-banner is-ok" role="status">{{ ws_notice }}</div>
+      {% elif ws_error %}
+      <div class="ws-feedback-banner is-err" role="alert">{{ ws_error }}</div>
+      {% endif %}
       {% if is_30day_test_mode() %}
       <div class="rw-mode-banner" role="region" aria-label="30-Day Test Database Banner">
         <div class="rw-mode-info">
@@ -159,7 +226,7 @@
 
         <div id="progress-tracker">
           {% block progress %}
-          {% set wal_ok = is_sqlite_wal_active() %}
+          {% set wal_ok = sqlite_wal_active if sqlite_wal_active is defined else is_sqlite_wal_active() %}
           <div class="progress-widget">
             <div class="progress-title">
               <span id="wal-status-dot"

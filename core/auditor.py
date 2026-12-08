@@ -1247,6 +1247,8 @@ async def run_site_auditor(
     re_audit: bool = False,
     lead_id: Optional[int] = None,
     screenshots_dir: Optional[str] = None,
+    context_refresh_every: Optional[int] = None,
+    vision_enabled: Optional[bool] = None,
 ) -> None:
     """Main executor to run parallel site audits on pending leads or re-audit existing leads."""
     if isinstance(config, str):
@@ -1282,7 +1284,8 @@ async def run_site_auditor(
     semaphore = asyncio.Semaphore(concurrency)
 
     cap_cfg = _get_v4_capture_cfg(config)
-    recycle_interval = max(1, int(cap_cfg.get("context_recycle_interval", 25)))
+    raw_refresh = context_refresh_every if context_refresh_every is not None else cap_cfg.get("context_recycle_interval", 25)
+    recycle_interval = max(1, int(raw_refresh))
     launch_kwargs = _build_chromium_launch_kwargs(config)
     context_kwargs = _build_mobile_context_kwargs(config)
 
@@ -1307,7 +1310,10 @@ async def run_site_auditor(
         finally:
             await browser.close()
 
-    if audited_ids and _should_run_v4_visual_hook(config, "run_on_single_search"):
+    should_run_vision = _should_run_v4_visual_hook(config, "run_on_single_search")
+    if vision_enabled is not None:
+        should_run_vision = bool(vision_enabled) and should_run_vision
+    if audited_ids and should_run_vision:
         try:
             from core import visual_auditor
 

@@ -377,9 +377,9 @@ def get_sender_daily_stats(
         where = [
             "LOWER(channel) = 'email'",
             "LOWER(COALESCE(outcome, 'sent')) != 'replied'",
-            "substr(COALESCE(sent_at, ''), 1, 10) = ?",
+            "(date(sent_at, 'localtime') = ? OR substr(COALESCE(sent_at, ''), 1, 10) = ?)",
         ]
-        params: List[Any] = [today_str]
+        params: List[Any] = [today_str, today_str]
         if norm_sender:
             where.append("LOWER(TRIM(COALESCE(sender_account, ''))) = ?")
             params.append(norm_sender)

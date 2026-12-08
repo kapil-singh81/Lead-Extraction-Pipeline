@@ -24,19 +24,21 @@ from core import database, v4_preflight
 DEFAULT_WORKSPACES_CFG: Dict[str, Any] = {
     "default_workspace": "normal",
     "sandbox_dir": "data/sandboxes",
-    "screenshot_root": "static/screenshots",
+    "screenshot_root": "data/screenshots",
     "erase_password_env": "DB_ERASE_PASSWORD",
     "pre_erase_backup": True,
     "named": {
         "normal": {
             "label": "Normal Extraction",
             "db_path": "data/lead_pipeline.db",
+            "screenshot_dir": "data/screenshots",
             "screenshot_subdir": "normal",
             "allow_live_send": True,
         },
         "test_30day": {
             "label": "30-Day Test",
             "db_path": "data/test_30day.db",
+            "screenshot_dir": "data/screenshots_30day",
             "screenshot_subdir": "test_30day",
             "allow_live_send": True,
         },
@@ -349,8 +351,16 @@ def _build_descriptor(
 def _workspace_dirs(config: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], str, str]:
     ws_cfg = get_workspaces_cfg(config)
     sandbox_dir = _resolve_repo_path(ws_cfg.get("sandbox_dir"), "data/sandboxes")
-    screenshot_root = _resolve_repo_path(ws_cfg.get("screenshot_root"), "static/screenshots")
+    screenshot_root = _resolve_repo_path(ws_cfg.get("screenshot_root"), "data/screenshots")
     return ws_cfg, sandbox_dir, screenshot_root
+
+
+def _resolve_named_screenshot_dir(ws_id: str, spec: Dict[str, Any], screenshot_root: str) -> str:
+    explicit = str(spec.get("screenshot_dir") or "").strip()
+    if explicit:
+        return _resolve_repo_path(explicit, screenshot_root)
+    subdir = str(spec.get("screenshot_subdir") or ws_id).strip()
+    return os.path.realpath(os.path.join(screenshot_root, subdir))
 
 
 def list_workspaces(
@@ -365,9 +375,8 @@ def list_workspaces(
     for ws_id, spec in named.items():
         if not isinstance(spec, dict):
             continue
-        subdir = str(spec.get("screenshot_subdir") or ws_id).strip()
         db_path = _resolve_repo_path(spec.get("db_path"), f"data/{ws_id}.db")
-        shot_dir = os.path.realpath(os.path.join(screenshot_root, subdir))
+        shot_dir = _resolve_named_screenshot_dir(str(ws_id), spec, screenshot_root)
         results.append(
             _build_descriptor(
                 ws_id=str(ws_id),
@@ -443,9 +452,8 @@ def resolve_workspace(
     named = ws_cfg.get("named") if isinstance(ws_cfg.get("named"), dict) else {}
     if raw_id in named and isinstance(named[raw_id], dict):
         spec = named[raw_id]
-        subdir = str(spec.get("screenshot_subdir") or raw_id).strip()
         db_path = _resolve_repo_path(spec.get("db_path"), f"data/{raw_id}.db")
-        shot_dir = os.path.realpath(os.path.join(screenshot_root, subdir))
+        shot_dir = _resolve_named_screenshot_dir(raw_id, spec, screenshot_root)
         return _build_descriptor(
             ws_id=raw_id,
             label=str(spec.get("label") or raw_id),

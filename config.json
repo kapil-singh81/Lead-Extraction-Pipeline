@@ -1900,19 +1900,21 @@
   "workspaces": {
     "default_workspace": "normal",
     "sandbox_dir": "data/sandboxes",
-    "screenshot_root": "static/screenshots",
+    "screenshot_root": "data/screenshots",
     "erase_password_env": "DB_ERASE_PASSWORD",
     "pre_erase_backup": true,
     "named": {
       "normal": {
         "label": "Normal Extraction",
         "db_path": "data/lead_pipeline.db",
+        "screenshot_dir": "data/screenshots",
         "screenshot_subdir": "normal",
         "allow_live_send": true
       },
       "test_30day": {
         "label": "30-Day Test",
         "db_path": "data/test_30day.db",
+        "screenshot_dir": "data/screenshots_30day",
         "screenshot_subdir": "test_30day",
         "allow_live_send": true
       }

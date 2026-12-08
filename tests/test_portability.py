@@ -33,6 +33,8 @@ def test_batch_scripts_portability_and_crlf():
     for line in text.splitlines():
         if line.strip().lower().startswith("title "):
             assert " & " not in line, f"run.bat has unescaped '&' in title line: {line}"
+        if '-c "' in line:
+            assert r'\"' not in line, f"run.bat has invalid cmd.exe backslash-quote inside -c string: {line}"
 
     for removed in ["setup.bat", "dashboard.bat", "start.bat", "setup.sh", "run.sh"]:
         assert not (PROJECT_ROOT / removed).exists(), f"{removed} should have been removed"

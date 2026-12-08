@@ -669,7 +669,17 @@
       "satisfaction",
       "family-owned",
       "locally-owned",
-      "years"
+      "years",
+      "reseña",
+      "reseñas",
+      "testimonio",
+      "testimonios",
+      "calificación",
+      "estrellas",
+      "licencia",
+      "garantía",
+      "asegurado",
+      "acreditado"
     ],
     "social_stop_tokens": [
       "llc",
@@ -1071,7 +1081,18 @@
         "years of experience",
         "bbb",
         "google reviews",
-        "rated"
+        "rated",
+        "reseña",
+        "reseñas",
+        "testimonio",
+        "testimonios",
+        "calificación",
+        "estrellas",
+        "licencia",
+        "garantía",
+        "asegurado",
+        "acreditado",
+        "años de experiencia"
       ]
     },
     "seo": {
@@ -1222,7 +1243,12 @@
         "case evaluation",
         "request appointment",
         "contact us",
-        "get started"
+        "get started",
+        "consulta gratis",
+        "evaluación gratis",
+        "contáctenos",
+        "llámenos",
+        "agenda una cita"
       ],
       "cta_keywords_in": [
         "enquire now",
@@ -1419,17 +1445,17 @@
         {
           "key": "case_results",
           "label": "Case results, verdicts, or settlements missing",
-          "keywords": ["case results", "verdicts", "settlements", "recovered", "million", "notable cases"]
+          "keywords": ["case results", "verdicts", "settlements", "recovered", "million", "notable cases", "resultados", "casos ganados", "veredictos", "acuerdos"]
         },
         {
           "key": "attorney_profiles",
           "label": "Attorney credentials & bar profiles missing",
-          "keywords": ["attorney", "partner", "esq", "j.d.", "bar association", "super lawyers", "avvo", "our team", "meet our attorneys"]
+          "keywords": ["attorney", "partner", "esq", "j.d.", "bar association", "super lawyers", "avvo", "our team", "meet our attorneys", "abogado", "abogada", "abogados", "nuestro equipo"]
         },
         {
           "key": "practice_focus",
           "label": "Clear practice focus missing",
-          "keywords": ["practice areas", "personal injury", "family law", "estate planning", "divorce", "criminal defense", "litigation"]
+          "keywords": ["practice areas", "personal injury", "family law", "estate planning", "divorce", "criminal defense", "litigation", "immigration", "inmigración", "áreas de práctica"]
         }
       ],
       "in_luxury_interiors": [

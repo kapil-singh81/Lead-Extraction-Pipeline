@@ -165,6 +165,51 @@ def test_p4_m02_seed_prefixes_force_flag_and_skip(tmp_path: Path):
     assert row[0] == "Mobile"
 
 
+def test_nanpa_public_reports_format_and_failure_return(tmp_path: Path):
+    """
+    Verify modern reports.nanpa.com CoCodeAssignment_Utilized_AllStates_Public.txt format
+    (where Use is AS/UA) infers carrier type from Company while preserving explicit Use priority,
+    and seed_prefixes() returns False on download/archive failures.
+    """
+    sample_public = (
+        "State\tNPA-NXX\tOCN \tCompany\tRateCenter\tEffectiveDate\tUse\tAssignDate\n"
+        "CA\t415-200\t6529\t\"CELLCO PARTNERSHIP DBA VERIZON WIRELESS - CA\"\tSAN FRANSCO\t\tAS \t01/01/2020\n"
+        "TX\t214-201\t9999\t\"ONVOY, LLC - TX\"\tDALLAS\t\tAS \t01/01/2020\n"
+        "TX\t214-202\t8888\t\"SPOK, INC.\"\tDALLAS\t\tAS \t01/01/2020\n"
+        "TX\t214-203\t7777\t\"SOUTHWESTERN BELL\"\tDALLAS\t\tAS \t01/01/2020\n"
+        "AL\t205-204\t1111\t\"Mobile Telecom\"\tMOBILE\t\tWIRELINE\t01/01/2020\n"
+    )
+    recs = parse_nanpa_stream(sample_public)
+    assert recs == [
+        ("415", "200", "Mobile"),
+        ("214", "201", "VoIP"),
+        ("214", "202", "Paging"),
+        ("214", "203", "Landline"),
+        ("205", "204", "Landline"),
+    ]
+
+    fail_db = str(tmp_path / "fail_nanpa.db")
+    with patch("urllib.request.urlopen", side_effect=OSError("DNS failure")):
+        assert seed_prefixes(db_path=fail_db, force=True) is False
+
+    bad_zip = MagicMock()
+    bad_zip.read.return_value = b"not a zip"
+    bad_zip.__enter__.return_value = bad_zip
+    with patch("urllib.request.urlopen", return_value=bad_zip):
+        assert seed_prefixes(db_path=fail_db, force=True) is False
+
+
+def test_run_bat_includes_nanpa_in_option1_with_failure_handling():
+    bat_text = (Path(__file__).resolve().parent.parent / "run.bat").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert ":menu_nanpa" not in bat_text
+    assert ":run_nanpa_cli" not in bat_text
+    menu_setup_block = bat_text.split("\n:menu_setup\n", 1)[1].split("goto menu", 1)[0]
+    assert 'set "SEED_NANPA=1"' in menu_setup_block
+    do_setup_block = bat_text.split("\n:do_setup\n", 1)[1].split("\n:probe_python\n", 1)[0]
+    assert r"scripts\seed_nanpa.py" in do_setup_block
+    assert "NANPA phone prefix seeding FAILED" in do_setup_block
+
+
 def test_p4_m01_inspect_db_clean_import_and_guards(tmp_path: Path, capsys):
     """
     P4-m01:

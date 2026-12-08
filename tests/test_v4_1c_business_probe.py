@@ -416,3 +416,29 @@ async def test_audit_single_site_persists_v4_1c_on_clean_and_none_on_quarantine(
     assert saved_waf["tech_stack"] is None
     assert saved_waf["conversion_probe_json"] is None
     assert saved_waf["business_faults_json"] is None
+
+
+def test_spanish_trust_and_reputation_cues_prevent_false_zero_trust():
+    cfg = _load_config()
+    es_body = "Abogados de inmigración en Austin. Lea nuestros testimonios y reseñas de clientes."
+    es_html = "<html lang='es'><body><section><h2>Testimonios y Reseñas</h2></section></body></html>"
+
+    cross = auditor.cross_check_maps_vs_site(
+        {"business_name": "Lisinski Law Firm", "website_url": "https://lisinskifirm.com", "rating": 4.9, "review_count": 427},
+        title="Lisinski Law",
+        h1_text="Unimos Familias",
+        body_text=es_body,
+        html=es_html,
+        site_phones=[],
+        whatsapp_links=[],
+    )
+    assert cross["reputation_silence"] is False
+
+    pillars = auditor.evaluate_six_pillars(
+        dom_signals={"body_text": es_body, "has_tel_link": 1, "has_lead_capture": 1, "has_above_fold_cta": 1},
+        perf_metrics={"load_time_sec": 2.0, "ttfb_ms": 200, "page_weight_mb": 1.0, "dom_nodes": 500},
+        page_url="https://lisinskifirm.com",
+        pillar_cfg=cfg["v3_audit_pillars"],
+        perf_thresholds=cfg["auditor"]["thresholds"],
+    )
+    assert "zero_trust_signals" not in pillars["trust"]["issues"]

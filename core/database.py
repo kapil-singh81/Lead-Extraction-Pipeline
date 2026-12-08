@@ -769,6 +769,7 @@ def update_lead_audit(
                 "audit_confidence",
                 "desktop_screenshot_path",
                 "tech_stack",
+                "industry_key",
                 "conversion_probe_json",
                 "business_faults_json",
                 "lead_lane",

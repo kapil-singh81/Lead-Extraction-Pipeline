@@ -147,6 +147,20 @@
         </div>
         {% endfor %}
       </div>
+      {% elif lead.v4_top_faults and lead.v4_top_faults | length > 0 %}
+      <div class="flaws-grid">
+        {% for flaw in lead.v4_top_faults %}
+        <div class="flaw-pill">
+          <span class="flaw-icon">🚩</span>
+          <span>{{ flaw }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% elif lead.lead_lane in ['lane_prime_rebuild', 'lane_conversion_fix'] and lead.v4_diagnosis_label %}
+      <div class="flaw-pill">
+        <span class="flaw-icon">🚩</span>
+        <span>{{ lead.v4_diagnosis_label }}</span>
+      </div>
       {% elif lead.status_reason %}
       <div class="flaw-pill">
         <span class="flaw-icon">ℹ️</span>

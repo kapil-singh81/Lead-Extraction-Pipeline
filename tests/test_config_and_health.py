@@ -265,9 +265,58 @@ def test_wizard_modify_mode_keeps_existing_values_on_enter(tmp_path: Path, monke
     assert parsed_env["SMTP_USER"] == "existing@gmail.com"
 
 
-def test_run_bat_wires_option6_wizard_and_option7_health():
+def test_run_bat_wires_option5_wizard_and_option6_health():
     bat_text = Path("run.bat").read_text(encoding="utf-8")
     assert ":explain_config" not in bat_text
-    assert 'if "%RUN_CHOICE%"=="6" goto menu_config_wizard' in bat_text
+    assert ":menu_nanpa" not in bat_text
+    assert 'if "%RUN_CHOICE%"=="5" goto menu_config_wizard' in bat_text
+    assert 'if "%RUN_CHOICE%"=="6" goto menu_health' in bat_text
     assert r'"%VENV_PY%" scripts\config_and_health.py --wizard' in bat_text
     assert r'"%VENV_PY%" scripts\config_and_health.py --health' in bat_text
+
+
+def test_health_check_reports_nanpa_missing_and_loaded(tmp_path: Path, monkeypatch, capsys):
+    _clear_provider_env(monkeypatch)
+    db_path = tmp_path / "pipeline.db"
+    shots_dir = tmp_path / "screenshots"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    database.init_db(str(db_path))
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps(_make_minimal_config(db_path, shots_dir)), encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text("", encoding="utf-8")
+
+    # 1. Empty NANPA table -> reports nanpa_ok=False with Option [1] repair hint
+    summary_empty = config_and_health.run_health_checks(
+        config_path=str(cfg_path),
+        env_path=str(env_path),
+        gemini_checker=lambda k: {"status": "ok", "detail": "ok"},
+        smtp_checker=lambda a: {"status": "ok", "detail": "ok"},
+    )
+    out_empty = capsys.readouterr().out
+    assert summary_empty["nanpa_ok"] is False
+    assert summary_empty["nanpa_count"] == 0
+    assert "[NANPA]" in out_empty
+    assert "Option [1]" in out_empty
+
+    # 2. Seeded (>50k rows with Mobile) -> reports nanpa_ok=True
+    conn = database.get_connection(str(db_path))
+    with conn:
+        rows = [
+            (f"{200 + i // 1000}", f"{i % 1000:03d}", "Mobile" if i % 5 == 0 else "Landline")
+            for i in range(50005)
+        ]
+        conn.executemany("INSERT INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?);", rows)
+    conn.close()
+
+    summary_ok = config_and_health.run_health_checks(
+        config_path=str(cfg_path),
+        env_path=str(env_path),
+        gemini_checker=lambda k: {"status": "ok", "detail": "ok"},
+        smtp_checker=lambda a: {"status": "ok", "detail": "ok"},
+    )
+    out_ok = capsys.readouterr().out
+    assert summary_ok["nanpa_ok"] is True
+    assert summary_ok["nanpa_count"] == 50005
+    assert "50,005 prefixes" in out_ok

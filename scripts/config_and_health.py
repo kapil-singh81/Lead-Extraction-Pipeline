@@ -274,11 +274,19 @@ def run_health_checks(
             print(f"[PW]   Playwright Chromium check                   : WARN ({exc})")
 
     # 2. Database & Directories
-    print(f"[ENV]  .env file                                   : {'OK' if env_file.is_file() else 'Missing (run Option [6])'}")
-    print(f"[DIR]  Screenshots directory                       : {'OK' if shots_dir.is_dir() else 'Missing'} ({shots_raw})")
+    data_dir = db_file.parent
+    backups_dir = data_dir / "backups"
+    nanpa_script_ok = (PROJECT_ROOT / "scripts" / "seed_nanpa.py").is_file()
+    print(f"[ENV]  .env file                                   : {'OK' if env_file.is_file() else 'Missing (run Option [1] or Option [5])'}")
+    print(f"[DIR]  Data directory                              : {'OK' if data_dir.is_dir() else 'Missing (run Option [1])'} ({data_dir})")
+    print(f"[DIR]  Screenshots directory                       : {'OK' if shots_dir.is_dir() else 'Missing (run Option [1])'} ({shots_raw})")
+    print(f"[DIR]  Backups directory                           : {'OK' if backups_dir.is_dir() else 'WARN / Missing (run Option [1])'}")
 
     db_ok = False
     wal_ok = False
+    nanpa_ok = False
+    nanpa_n = 0
+    nanpa_mobile_n = 0
     if db_file.is_file():
         conn = None
         try:
@@ -287,13 +295,23 @@ def run_health_checks(
             wal_ok = bool(j_row and str(j_row[0]).strip().lower() == "wal")
             leads_n = conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
             nanpa_n = conn.execute("SELECT COUNT(*) FROM phone_prefixes").fetchone()[0]
+            nanpa_mobile_n = conn.execute("SELECT COUNT(*) FROM phone_prefixes WHERE line_type = 'Mobile'").fetchone()[0]
             cols = {r[1] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
             req_cols = ("screenshot_path", "audit_receipts_json", "deal_tier", "deal_stage", "ai_pitches_json", "maps_sponsored")
             v3_ok = all(c in cols for c in req_cols)
             missing_v4 = [c for c in v4_preflight.REQUIRED_V4_COLUMNS if c not in cols]
             v4_ok = len(missing_v4) == 0
             db_ok = v3_ok and v4_ok
+            nanpa_ok = nanpa_script_ok and nanpa_n > 50000 and nanpa_mobile_n > 0
             print(f"[DB]   SQLite WAL ({db_raw})    : {'OK' if wal_ok else 'WARN (not WAL)'} | Leads: {leads_n} | NANPA: {nanpa_n}")
+            if not nanpa_script_ok:
+                print("[NANPA] Offline Phone Prefix Directory             : FAIL (scripts/seed_nanpa.py missing)")
+            elif nanpa_ok:
+                print(f"[NANPA] Offline Phone Prefix Directory             : OK ({nanpa_n:,} prefixes; Mobile={nanpa_mobile_n:,})")
+            elif nanpa_n > 0:
+                print(f"[NANPA] Offline Phone Prefix Directory             : WARN / Incomplete ({nanpa_n:,} rows, Mobile={nanpa_mobile_n:,} — run Option [1] to repair)")
+            else:
+                print("[NANPA] Offline Phone Prefix Directory             : Missing / Not Downloaded (0 rows — run Option [1] to install)")
             print(f"[DB]   v3 Schema Columns                           : {'OK' if v3_ok else 'Missing'}")
             print(f"[DB]   v4 Schema Columns                           : {'OK' if v4_ok else 'Missing (' + ', '.join(missing_v4[:4]) + ')'}")
             if any(m in str(db_file.resolve()).lower() for m in ("onedrive", "dropbox", "google drive", "icloud")):
@@ -308,6 +326,7 @@ def run_health_checks(
                 conn.close()
     else:
         print(f"[DB]   {db_raw} : Not initialized yet (run Setup [1])")
+        print("[NANPA] Offline Phone Prefix Directory             : Missing (DB not initialized — run Option [1] to install)")
 
     # 3. ALL Gemini API Keys Check
     print()
@@ -316,7 +335,7 @@ def run_health_checks(
     check_g = gemini_checker or check_single_gemini_key
     gemini_results: List[Dict[str, Any]] = []
     if not keys:
-        print("[WARN] No Gemini API keys configured in .env (Option [6] -> configure GEMINI_API_KEYS).")
+        print("[WARN] No Gemini API keys configured in .env (Option [5] -> configure GEMINI_API_KEYS).")
     else:
         for idx, raw_key in enumerate(keys, 1):
             res = check_g(raw_key)
@@ -334,7 +353,7 @@ def run_health_checks(
     check_s = smtp_checker or check_single_smtp_account
     smtp_results: List[Dict[str, Any]] = []
     if not accounts:
-        print("[WARN] No Gmail / SMTP accounts configured in .env (Option [6] -> configure SMTP_*).")
+        print("[WARN] No Gmail / SMTP accounts configured in .env (Option [5] -> configure SMTP_*).")
     else:
         for idx, acct in enumerate(accounts, 1):
             res = check_s(acct)
@@ -346,6 +365,10 @@ def run_health_checks(
                 critical_failures += 1
 
     print()
+    if not pw_ok or not db_ok or not nanpa_ok or not shots_dir.is_dir() or not env_file.is_file():
+        print("[FIX]  Missing or incomplete setup components detected (Playwright / DB / NANPA / dirs).")
+        print("       Run Option [1] (Setup / Repair Environment) to install or repair everything cleanly.")
+        print()
     print("=" * 78)
     if critical_failures == 0:
         print("  HEALTH SUMMARY: ALL CHECKS PASSED (or unconfigured placeholders warned)")
@@ -359,13 +382,15 @@ def run_health_checks(
         "playwright_ok": pw_ok,
         "db_ok": db_ok,
         "wal_ok": wal_ok,
+        "nanpa_ok": nanpa_ok,
+        "nanpa_count": nanpa_n,
         "gemini_results": gemini_results,
         "smtp_results": smtp_results,
     }
 
 
 # ==============================================================================
-# INTERACTIVE BASIC SETUP / MODIFY WIZARD (OPTION 6)
+# INTERACTIVE BASIC SETUP / MODIFY WIZARD (OPTION 5)
 # ==============================================================================
 
 def _prompt_with_default(label: str, current_display: str) -> str:

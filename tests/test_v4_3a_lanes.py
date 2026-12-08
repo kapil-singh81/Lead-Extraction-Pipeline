@@ -340,3 +340,76 @@ def test_contact_eligibility_surfacing_does_not_corrupt_lane():
     assert in_mobile_only["lead_lane"] == "lane_prime_rebuild"
     assert in_mobile_only["contact_eligible"] is True
     assert in_mobile_only["contact_channel"] == "mobile_whatsapp"
+
+
+def test_healthy_legacy_builder_and_nonvisual_redesign_not_in_prime_rebuild():
+    cfg = _load_config()
+
+    # 1. Clean GoDaddy Builder site with 0 audit flaws, 0 hygiene faults, 0 conversion leaks -> NOT Prime Rebuild
+    clean_godaddy = v4_classifier.route_lead_lane(
+        {
+            "business_name": "Clean Law Group",
+            "website_url": "https://cleanlaw.example.com",
+            "audit_confidence": "clean",
+            "tech_stack": "GoDaddy Builder",
+            "redesign_score": 0,
+            "audit_json": json.dumps({"failed_major_test": 0, "flaw_codes": []}),
+            "conversion_probe_json": json.dumps({"after_hours_capture_present": True, "primary_cta_found": True}),
+            "business_faults_json": json.dumps({
+                "visual_hygiene": {
+                    "broken_images_count": 0,
+                    "broken_logo_or_hero": False,
+                    "widget_clutter_excessive": False,
+                    "has_horizontal_overflow": False,
+                    "unreadable_body_font": False,
+                    "stale_copyright_year": False,
+                    "placeholder_text_found": [],
+                },
+                "maps_cross_check": {"reputation_silence": False, "phone_mismatch": False, "malformed_whatsapp_links": []},
+            }),
+        },
+        cfg,
+    )
+    assert clean_godaddy["lead_lane"] == "lane_skip_modern_or_locked"
+
+    # 2. Modern WordPress site with 0 hygiene faults but high non-visual redesign_score -> Conversion Fix (not Prime Rebuild)
+    wp_conv_only = v4_classifier.route_lead_lane(
+        {
+            "business_name": "Gonzales Law Office",
+            "website_url": "https://gonzales.example.com",
+            "audit_confidence": "clean",
+            "tech_stack": "WordPress",
+            "redesign_score": 55,
+            "conversion_probe_json": json.dumps({"primary_cta_found": False, "after_hours_capture_present": True}),
+            "business_faults_json": json.dumps({
+                "visual_hygiene": {
+                    "broken_images_count": 0,
+                    "broken_logo_or_hero": False,
+                    "widget_clutter_excessive": False,
+                    "has_horizontal_overflow": False,
+                    "unreadable_body_font": False,
+                    "stale_copyright_year": False,
+                    "placeholder_text_found": [],
+                },
+                "industry_proof": {"missing_proofs": [{"key": "case_results", "label": "Missing"}]},
+            }),
+        },
+        cfg,
+    )
+    assert wp_conv_only["lead_lane"] == "lane_conversion_fix"
+
+    # 3. Single-search lead without explicit industry_key infers us_boutique_law weights from search_query
+    inferred_res = v4_classifier.evaluate_v4_classification(
+        {
+            "business_name": "Austin Law Firm",
+            "search_query": "immigration lawyer austin TX",
+            "country": "US",
+            "website_url": "https://austinlaw.example.com",
+            "audit_confidence": "clean",
+            "tech_stack": "WordPress",
+            "conversion_probe_json": json.dumps({"after_hours_capture_present": False}),
+        },
+        cfg,
+    )
+    assert inferred_res["v4_score_breakdown"]["industry_key"] == "us_boutique_law"
+    assert inferred_res["v4_score_breakdown"]["weights_used"] == {"visual": 0.25, "conversion": 0.45, "trust": 0.3}

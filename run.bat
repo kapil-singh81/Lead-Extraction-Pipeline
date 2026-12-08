@@ -12,7 +12,7 @@ if errorlevel 1 (
 set "VENV_DIR=%CD%\venv"
 set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
 set "NON_INTERACTIVE=0"
-set "SEED_NANPA=0"
+set "SEED_NANPA=1"
 
 :: Fast CLI dispatch for setup
 if /i "%~1"=="setup" goto cli_setup
@@ -29,6 +29,8 @@ if /i "%~1"=="--non-interactive" set "NON_INTERACTIVE=1"
 if /i "%~1"=="--ci" set "NON_INTERACTIVE=1"
 if /i "%~1"=="-y" set "NON_INTERACTIVE=1"
 if /i "%~1"=="--seed-nanpa" set "SEED_NANPA=1"
+if /i "%~1"=="--skip-nanpa" set "SEED_NANPA=0"
+if /i "%~1"=="--no-nanpa" set "SEED_NANPA=0"
 shift
 goto parse_setup_flags
 
@@ -39,6 +41,9 @@ if "%NON_INTERACTIVE%"=="0" (
     if "!EXIT_CODE!"=="0" (
         echo.
         echo Setup is complete! Run 'run.bat' anytime to launch the pipeline, dashboard, or tests.
+    ) else (
+        echo.
+        echo [ERROR] Setup failed or completed with errors ^(exit code !EXIT_CODE!^). Review the errors above.
     )
     pause
 )
@@ -59,7 +64,6 @@ call "venv\Scripts\activate.bat"
 if /i "%~1"=="dashboard" goto launch_dashboard_cli
 if /i "%~1"=="test" goto run_tests_cli
 if /i "%~1"=="tests" goto run_tests_cli
-if /i "%~1"=="nanpa" goto run_nanpa_cli
 if /i "%~1"=="inspect" goto run_inspect_cli
 if /i "%~1"=="config" goto run_config_wizard_cli
 if /i "%~1"=="configure" goto run_config_wizard_cli
@@ -129,7 +133,7 @@ exit /b !EXIT_CODE!
 :menu
 call :check_venv
 if errorlevel 1 (
-    set "ENV_STATUS_LINE=[WARN] Environment Status: NOT SET UP (select [1] to install venv, Playwright, and DB)"
+    set "ENV_STATUS_LINE=[WARN] Environment Status: NOT SET UP (select [1] to install venv, Playwright, DB, and NANPA)"
 ) else (
     set "ENV_STATUS_LINE=[+] Environment Status: READY (local venv and dependencies verified)"
 )
@@ -142,33 +146,31 @@ echo [i] Project directory: %CD%
 echo !ENV_STATUS_LINE!
 echo.
 echo Select an option:
-echo   [1] Setup / Repair Environment ^(Python, venv, Playwright, DB^)
+echo   [1] Setup / Repair Environment ^(Python, venv, Playwright, DB, NANPA^)
 echo   [2] Run Lead Scraper ^& Auditor ^(interactive query prompt^)
 echo   [3] Open Verification Cockpit Dashboard ^(http://127.0.0.1:8000^)
 echo   [4] Real-World Test ^(Temp Session, Load / Save / Merge DBs^)
-echo   [5] Seed Offline FCC/NANPA Phone Prefix Database ^(requires internet^)
-echo   [6] Setup / Modify Basic Settings ^(config.json ^& .env^)
-echo   [7] Test System, DB, API Keys, Gmail ^& Playwright Health
-echo   [8] Run Automated Test Suite ^(pytest^)
-echo   [9] Re-Audit / Upgrade Existing Leads to Latest Auditor
-echo  [10] Run 30-Day Test ^(Daily US + IN 8-Industry Batch^)
-echo  [11] Exit
+echo   [5] Setup / Modify Basic Settings ^(config.json ^& .env^)
+echo   [6] Test System, DB, NANPA, API Keys, Gmail ^& Playwright Health
+echo   [7] Run Automated Test Suite ^(pytest^)
+echo   [8] Re-Audit / Upgrade Existing Leads to Latest Auditor
+echo   [9] Run 30-Day Test ^(Daily US + IN 8-Industry Batch^)
+echo  [10] Exit
 echo.
 set "RUN_CHOICE="
-set /p "RUN_CHOICE=Enter your choice (1-11): "
+set /p "RUN_CHOICE=Enter your choice (1-10): "
 if defined RUN_CHOICE set "RUN_CHOICE=!RUN_CHOICE: =!"
 
 if "%RUN_CHOICE%"=="1" goto menu_setup
 if "%RUN_CHOICE%"=="2" goto menu_scraper
 if "%RUN_CHOICE%"=="3" goto menu_dashboard
 if "%RUN_CHOICE%"=="4" goto menu_real_world_test
-if "%RUN_CHOICE%"=="5" goto menu_nanpa
-if "%RUN_CHOICE%"=="6" goto menu_config_wizard
-if "%RUN_CHOICE%"=="7" goto menu_health
-if "%RUN_CHOICE%"=="8" goto menu_tests
-if "%RUN_CHOICE%"=="9" goto menu_reaudit
-if "%RUN_CHOICE%"=="10" goto menu_30day_test
-if "%RUN_CHOICE%"=="11" goto exit_clean
+if "%RUN_CHOICE%"=="5" goto menu_config_wizard
+if "%RUN_CHOICE%"=="6" goto menu_health
+if "%RUN_CHOICE%"=="7" goto menu_tests
+if "%RUN_CHOICE%"=="8" goto menu_reaudit
+if "%RUN_CHOICE%"=="9" goto menu_30day_test
+if "%RUN_CHOICE%"=="10" goto exit_clean
 goto menu
 
 :exit_clean
@@ -177,8 +179,12 @@ exit /b 0
 
 :menu_setup
 set "NON_INTERACTIVE=0"
-set "SEED_NANPA=0"
+set "SEED_NANPA=1"
 call :do_setup
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Option [1] setup failed. Review the error messages above before continuing.
+)
 echo.
 pause
 goto menu
@@ -203,17 +209,6 @@ if errorlevel 1 goto menu
 call "venv\Scripts\activate.bat"
 cls
 "%VENV_PY%" scripts\real_world_test.py
-echo.
-pause
-goto menu
-
-:menu_nanpa
-call :ensure_venv_for_menu
-if errorlevel 1 goto menu
-call "venv\Scripts\activate.bat"
-echo.
-echo [*] Downloading and seeding FCC/NANPA phone prefix table...
-"%VENV_PY%" scripts\seed_nanpa.py
 echo.
 pause
 goto menu
@@ -251,7 +246,10 @@ echo   - Eligible  : outreach_ready, missing_info, and deferred leads
 echo   - No-Website: upgraded straight in DB ^(no Playwright audit needed^)
 echo   - Untouched : disqualified and all contacted / CRM leads
 echo.
-"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); db=cfg.get('app',{}).get('db_path','data/lead_pipeline.db'); c=database.get_version_upgrade_counts(db); print(f\"  Current DB Preview -> Outreach Ready: {c['outreach_ready']} | Missing Info: {c['missing_info']} | Deferred: {c['deferred']} (Total Eligible: {c['total_eligible']})\"); print(f\"  Protected/Untouched -> Disqualified: {c['disqualified_skipped']} | Contacted/CRM: {c['contacted_protected']}\")"
+"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); db=cfg.get('app',{}).get('db_path','data/lead_pipeline.db'); c=database.get_version_upgrade_counts(db); print('  Current DB Preview -> Outreach Ready:', c['outreach_ready'], '| Missing Info:', c['missing_info'], '| Deferred:', c['deferred'], '| Total Eligible:', c['total_eligible']); print('  Protected/Untouched -> Disqualified:', c['disqualified_skipped'], '| Contacted/CRM:', c['contacted_protected'])"
+if errorlevel 1 (
+    echo [WARN] Could not load DB preview counts.
+)
 echo.
 set "REAUDIT_LIMIT="
 set /p "REAUDIT_LIMIT=Max leads to upgrade (press Enter for ALL eligible leads): "
@@ -271,6 +269,10 @@ if defined REAUDIT_LIMIT (
 echo.
 echo [*] Running: python -m core.auditor !REAUDIT_ARGS!
 "%VENV_PY%" -m core.auditor !REAUDIT_ARGS!
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Re-audit exited with code !errorlevel!. Check logs above for details.
+)
 echo.
 pause
 goto menu
@@ -295,13 +297,6 @@ goto prompt_query
 :launch_dashboard_cli
 set "FROM_MENU=0"
 goto do_launch_dashboard
-
-:run_nanpa_cli
-echo [*] Seeding FCC/NANPA phone prefixes...
-"%VENV_PY%" scripts\seed_nanpa.py
-set "EXIT_CODE=!errorlevel!"
-popd
-exit /b !EXIT_CODE!
 
 :run_inspect_cli
 "%VENV_PY%" scripts\inspect_db.py
@@ -445,7 +440,7 @@ goto menu
 
 :do_health_check
 echo.
-echo [*] Running system, database, v4 schema, API key, SMTP, and Playwright health checks...
+echo [*] Running system, database, NANPA, v4 schema, API key, SMTP, and Playwright health checks...
 "%VENV_PY%" scripts\config_and_health.py --health
 set "HEALTH_ERR=!errorlevel!"
 echo.
@@ -605,6 +600,10 @@ if not exist "data\screenshots" (
     mkdir "data\screenshots" >nul 2>&1
     echo [+] Created screenshots directory: data\screenshots
 )
+if not exist "data\backups" (
+    mkdir "data\backups" >nul 2>&1
+    echo [+] Created backups directory: data\backups
+)
 
 if not exist ".env" (
     if exist ".env.example" (
@@ -622,14 +621,30 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "NANPA_FAILED=0"
 if "%SEED_NANPA%"=="1" (
     echo [*] Seeding offline FCC/NANPA phone prefix table...
     "%VENV_PY%" scripts\seed_nanpa.py
+    if errorlevel 1 (
+        set "NANPA_FAILED=1"
+        echo.
+        echo [ERROR] NANPA phone prefix seeding FAILED!
+        echo         Offline US Mobile/Landline detection was NOT updated/seeded.
+        echo         Check your internet connection or firewall and re-run option [1].
+    )
 )
 
-"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); conn=database.get_connection(cfg.get('app', {}).get('db_path')); n=conn.execute('SELECT COUNT(*) FROM phone_prefixes').fetchone()[0]; conn.close(); print('[i] Offline NANPA phone prefix table is empty (0 rows).\n    You can seed Mobile/Landline detection anytime via option [5] in run.bat or run.bat nanpa.' if n == 0 else f'[+] Offline NANPA phone prefix table loaded ({n} prefixes).')"
+"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); conn=database.get_connection(cfg.get('app', {}).get('db_path')); n=conn.execute('SELECT COUNT(*) FROM phone_prefixes').fetchone()[0]; conn.close(); print('[WARN] Offline NANPA phone prefix table is empty (0 rows). Re-run option [1] to download & install.' if n == 0 else f'[+] Offline NANPA phone prefix table loaded ({n} prefixes).')"
 
 echo.
+if "!NANPA_FAILED!"=="1" (
+    echo ==============================================================================
+    echo              SETUP FAILED: NANPA PHONE PREFIX SEEDING FAILED
+    echo ==============================================================================
+    echo [ERROR] Core setup finished, but NANPA database seeding failed above.
+    echo         Re-run option [1] ^(Setup / Repair Environment^) once resolved.
+    exit /b 1
+)
 echo ==============================================================================
 echo                         SETUP COMPLETED SUCCESSFULLY
 echo ==============================================================================

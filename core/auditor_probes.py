@@ -425,6 +425,8 @@ DEFAULT_V3_AUDIT_PILLARS: Dict[str, Any] = {
         "trust_keywords": [
             "review", "testimonial", "licensed", "insured", "certified",
             "warranty", "guarantee", "years of experience", "bbb", "google reviews", "rated",
+            "reseña", "reseñas", "testimonio", "testimonios", "calificación", "estrellas",
+            "licencia", "garantía", "asegurado", "acreditado", "años de experiencia",
         ],
     },
     "seo": {
@@ -1268,7 +1270,8 @@ _BRAND_STOP_WORDS: Set[str] = {
 _REPUTATION_CUES: Tuple[str, ...] = (
     "reviews", "testimonials", "client stories", "patient stories",
     "what our clients say", "google-reviews", "elfsight", "trustindex",
-    "birdeye", "podium", "feefo",
+    "birdeye", "podium", "feefo", "trustpilot",
+    "reseña", "reseñas", "testimonio", "testimonios", "opiniones", "calificaciones",
 )
 
 
@@ -1752,21 +1755,41 @@ V4_BUSINESS_HYGIENE_JS = r"""() => {
     }
 
     const vpArea = Math.max(1, (window.innerWidth || 390) * (window.innerHeight || 844));
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
     let fixedArea = 0;
+    const fixedNodes = [];
     for (const el of Array.from(document.querySelectorAll('*'))) {
         const st = window.getComputedStyle(el);
         if (!st || st.position !== 'fixed' || st.display === 'none' || st.visibility === 'hidden') continue;
+        if (parseFloat(st.opacity || '1') === 0 || st.pointerEvents === 'none') continue;
+        if (el.getAttribute('aria-hidden') === 'true') continue;
         const r = el.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) continue;
         if (r.top <= 10 && r.height <= 110 && el.closest('header, nav')) continue;
-        const overlapW = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
-        const overlapH = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+        if (r.width >= vw * 0.85 && r.height >= vh * 0.85) continue;
+        fixedNodes.push({ el, r });
+    }
+    const topFixed = fixedNodes.filter(
+        item => !fixedNodes.some(other => other.el !== item.el && other.el.contains(item.el))
+    );
+    for (const { r } of topFixed) {
+        const overlapW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+        const overlapH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
         fixedArea += (overlapW * overlapH);
     }
-    const floating_widget_coverage_pct = Math.round((fixedArea / vpArea) * 1000) / 10;
+    const floating_widget_coverage_pct = Math.min(100.0, Math.round((fixedArea / vpArea) * 1000) / 10);
 
     const has_horizontal_overflow = document.documentElement.scrollWidth > (window.innerWidth + 4);
-    const body_font_px = parseFloat((document.body && window.getComputedStyle(document.body).fontSize) || '16') || 16;
+    let body_font_px = parseFloat((document.body && window.getComputedStyle(document.body).fontSize) || '16') || 16;
+    const readablePara = Array.from(document.querySelectorAll('p')).find(p => {
+        const st = window.getComputedStyle(p);
+        return st.display !== 'none' && st.visibility !== 'hidden' && (p.innerText || '').trim().length >= 20;
+    });
+    if (readablePara) {
+        const pPx = parseFloat(window.getComputedStyle(readablePara).fontSize);
+        if (!Number.isNaN(pPx) && pPx > 0) body_font_px = pPx;
+    }
 
     const footerEl = document.querySelector('footer');
     const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';

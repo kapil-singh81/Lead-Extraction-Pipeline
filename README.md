@@ -83,16 +83,15 @@ lead_extraction_pipeline/
 
 Double-click `run.bat` to open the unified launcher menu:
 
-1. **Setup / Repair Environment** (`[1]`) — detects Python 3.10+, validates/rebuilds `venv/`, installs dependencies (`requirements.txt`), installs Playwright Chromium, initializes SQLite WAL DB, and preserves `.env`.
+1. **Setup / Repair Environment** (`[1]`) — detects Python 3.10+, validates/rebuilds `venv/`, installs dependencies (`requirements.txt`), installs Playwright Chromium, creates `data/` directories, initializes SQLite WAL DB, downloads/seeds the offline NANPA phone prefix table, and preserves `.env`.
 2. **Run Lead Scraper & Auditor** (`[2]`) — interactive query & country prompt saving to `data/lead_pipeline.db`.
 3. **Open Verification Cockpit** (`[3]`) — launches `http://127.0.0.1:8000` (Daily Queue, `/followups`, `/contacted`, `/leads`, `/analytics`, `/api/v4/health`, `/api/v4/analytics`).
 4. **Real-World Test** (`[4]`) — runs an isolated scrape + audit session with Geo-Grid (`auto`/`on`/`off`) and `--no-profile` options.
-5. **Seed NANPA Prefixes** (`[5]`) — populates offline mobile/landline prefix lookup table.
-6. **Basic Settings Wizard** (`[6]`) — updates `.env` (Gemini API keys, Gmail/SMTP) and core `config.json` settings.
-7. **Health Check** (`[7]`) — checks Python packages (`Playwright`, `FastAPI`, `Pillow`, `dnspython`), Chromium binary, v3 + v4 SQLite WAL schema, Gemini API keys, and SMTP logins.
-8. **Run Automated Tests** (`[8]`) — runs `pytest tests/ -v`.
-9. **Re-Audit / Upgrade Leads** (`[9]`) — upgrades eligible uncontacted leads to the latest auditor.
-10. **Run 30-Day Batch** (`[10]`) — executes daily US + India 8-industry extraction/audit/vision/top-10 cohort batch with automatic rolling WAL backup & preflight logging.
+5. **Basic Settings Wizard** (`[5]`) — updates `.env` (Gemini API keys, Gmail/SMTP) and core `config.json` settings.
+6. **Health Check** (`[6]`) — checks Python packages (`Playwright`, `FastAPI`, `Pillow`, `dnspython`), Chromium binary, directories, v3 + v4 SQLite WAL schema, NANPA phone prefix table, Gemini API keys, and SMTP logins.
+7. **Run Automated Tests** (`[7]`) — runs `pytest tests/ -v`.
+8. **Re-Audit / Upgrade Leads** (`[8]`) — upgrades eligible uncontacted leads to the latest auditor.
+9. **Run 30-Day Batch** (`[9]`) — executes daily US + India 8-industry extraction/audit/vision/top-10 cohort batch with automatic rolling WAL backup & preflight logging.
 
 ### Direct CLI Shortcuts
 
@@ -105,8 +104,7 @@ run.bat 30day         # Run daily US + IN 8-industry 30-day cohort batch
 run.bat real-test     # Ephemeral test session (--query, --location, --grid, --max-results)
 run.bat reaudit       # Upgrade eligible existing leads to latest auditor
 run.bat inspect       # Inspect DB table & outreach counts
-run.bat nanpa         # Seed offline FCC/NANPA phone prefix table
-run.bat health        # Verify packages, v4 schema, Gemini keys, SMTP, and Playwright
+run.bat health        # Verify packages, v4 schema, NANPA, Gemini keys, SMTP, and Playwright
 run.bat test          # Run automated pytest suite
 ```
 

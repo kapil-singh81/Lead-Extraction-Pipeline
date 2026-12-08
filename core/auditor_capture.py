@@ -425,6 +425,7 @@ async def _capture_desktop_capped_screenshot(
     desktop_timeout_ms = int(cap_cfg.get("desktop_timeout_ms", 15000))
 
     created_context = None
+    fallback_browser = None
     desktop_page = None
     try:
         if desktop_context is None:
@@ -435,7 +436,62 @@ async def _capture_desktop_capped_screenshot(
 
         desktop_page = await ctx.new_page()
         t_nav = time.perf_counter()
-        await desktop_page.goto(url, timeout=desktop_timeout_ms, wait_until="domcontentloaded")
+        try:
+            await desktop_page.goto(url, timeout=desktop_timeout_ms, wait_until="domcontentloaded")
+        except Exception as nav_exc:
+            if "ERR_HTTP2_PROTOCOL_ERROR" in str(nav_exc) and desktop_context is None:
+                try:
+                    await desktop_page.close()
+                except Exception:
+                    pass
+                try:
+                    await created_context.close()
+                except Exception:
+                    pass
+                created_context = None
+                desktop_page = None
+                async with async_playwright() as p_h2:
+                    h2_kwargs = _build_chromium_launch_kwargs(config)
+                    h2_kwargs["args"] = list(h2_kwargs.get("args") or []) + ["--disable-http2"]
+                    fallback_browser = await p_h2.chromium.launch(**h2_kwargs)
+                    try:
+                        created_context = await fallback_browser.new_context(**_build_desktop_context_kwargs(config))
+                        desktop_page = await created_context.new_page()
+                        t_nav = time.perf_counter()
+                        await desktop_page.goto(url, timeout=desktop_timeout_ms, wait_until="domcontentloaded")
+                        nav_elapsed_ms = (time.perf_counter() - t_nav) * 1000.0
+                        await _settle_page_after_navigation(desktop_page, config, nav_elapsed_ms)
+                        await _dismiss_common_overlays(desktop_page, config)
+                        raw_h2 = await desktop_page.screenshot(type="jpeg", quality=desktop_quality, full_page=True, animations="disabled")
+                        if isinstance(raw_h2, (bytes, bytearray)):
+                            final_h2 = _crop_image_bytes_to_max_height(bytes(raw_h2), max_height_px=max_height_px, quality=desktop_quality)
+                            if not _is_blank_image_bytes(final_h2, config).get("is_blank"):
+                                abs_out = os.path.abspath(output_path)
+                                os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+                                with open(abs_out, "wb") as f:
+                                    f.write(final_h2)
+                                return output_path
+                    finally:
+                        if desktop_page is not None:
+                            try:
+                                await desktop_page.close()
+                            except Exception:
+                                pass
+                            desktop_page = None
+                        if created_context is not None:
+                            try:
+                                await created_context.close()
+                            except Exception:
+                                pass
+                            created_context = None
+                        if fallback_browser is not None:
+                            try:
+                                await fallback_browser.close()
+                            except Exception:
+                                pass
+                            fallback_browser = None
+                    return None
+            raise
         nav_elapsed_ms = (time.perf_counter() - t_nav) * 1000.0
 
         await _settle_page_after_navigation(desktop_page, config, nav_elapsed_ms)
@@ -462,20 +518,29 @@ async def _capture_desktop_capped_screenshot(
         await desktop_page.wait_for_timeout(250)
 
         await desktop_page.evaluate("""() => {
+            const vh = window.innerHeight || 800;
+            const mutated = [];
             for (const el of Array.from(document.querySelectorAll('*'))) {
                 const st = window.getComputedStyle(el);
                 if (!st) continue;
+                const rect = el.getBoundingClientRect();
                 if (st.position === 'sticky') {
-                    el.style.setProperty('position', 'static', 'important');
+                    // Only unstick compact headers/bars; never break full-section/parallax wrappers (e.g. Wix WOW-IMAGE)
+                    if (rect.height > 0 && rect.height <= 200 && rect.top <= 160) {
+                        mutated.push([el, 'position', el.style.getPropertyValue('position'), el.style.getPropertyPriority('position')]);
+                        el.style.setProperty('position', 'static', 'important');
+                    }
                 } else if (st.position === 'fixed') {
-                    const rect = el.getBoundingClientRect();
                     if (rect.top <= 40 && rect.height <= 160) {
+                        mutated.push([el, 'position', el.style.getPropertyValue('position'), el.style.getPropertyPriority('position')]);
                         el.style.setProperty('position', 'absolute', 'important');
-                    } else {
+                    } else if (rect.height > 0 && rect.height < vh * 0.7) {
+                        mutated.push([el, 'display', el.style.getPropertyValue('display'), el.style.getPropertyPriority('display')]);
                         el.style.setProperty('display', 'none', 'important');
                     }
                 }
             }
+            window.__v4CaptureMutated = mutated;
         }""")
 
         if scroll_height > clamp_above_px:
@@ -503,6 +568,34 @@ async def _capture_desktop_capped_screenshot(
             quality=desktop_quality,
         )
         blank_info = _is_blank_image_bytes(final_bytes, config)
+        if blank_info.get("is_blank"):
+            try:
+                await desktop_page.evaluate("""() => {
+                    const mutated = window.__v4CaptureMutated || [];
+                    for (const [el, prop, prevVal, prevPrio] of mutated) {
+                        if (prevVal) el.style.setProperty(prop, prevVal, prevPrio || '');
+                        else el.style.removeProperty(prop);
+                    }
+                    window.__v4CaptureMutated = [];
+                }""")
+                retry_raw = await desktop_page.screenshot(
+                    type="jpeg",
+                    quality=desktop_quality,
+                    full_page=True,
+                    animations="disabled",
+                )
+                if isinstance(retry_raw, (bytes, bytearray)):
+                    retry_final = _crop_image_bytes_to_max_height(
+                        bytes(retry_raw),
+                        max_height_px=max_height_px,
+                        quality=desktop_quality,
+                    )
+                    retry_blank = _is_blank_image_bytes(retry_final, config)
+                    if not retry_blank.get("is_blank"):
+                        final_bytes = retry_final
+                        blank_info = retry_blank
+            except Exception:
+                pass
         if blank_info.get("is_blank"):
             logging.info(f"Desktop capture skipped (blank: {blank_info.get('reason')}) for {url}")
             return None

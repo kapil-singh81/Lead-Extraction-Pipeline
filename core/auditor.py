@@ -1007,6 +1007,7 @@ async def audit_single_site(
                 "audit_confidence": "clean",
                 "is_branch_subpage": is_branch_subpage,
                 "tech_stack": tech_stack_val,
+                "industry_key": resolved_industry_key if resolved_industry_key and resolved_industry_key != "other" else lead.get("industry_key"),
                 "conversion_probe_json": conversion_probe_json_val,
                 "business_faults_json": business_faults_json_val,
                 "ad_signals_json": ad_signals_json,
@@ -1027,7 +1028,8 @@ async def audit_single_site(
                 "instagram_url": socials.get("instagram_url") or lead.get("instagram_url"),
                 "whatsapp_url": verified_wa_url,
                 "form_url": metrics.get("form_url") or lead.get("form_url"),
-                "line_type": phone_line_type or lead.get("line_type")
+                "line_type": phone_line_type or lead.get("line_type"),
+                "industry_key": resolved_industry_key if resolved_industry_key and resolved_industry_key != "other" else lead.get("industry_key"),
             }
 
             if (

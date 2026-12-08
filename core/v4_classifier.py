@@ -256,10 +256,35 @@ def route_lead_lane(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = Non
             redesign_score = int(raw_redesign or 0)
         except (TypeError, ValueError):
             redesign_score = 0
+
+        # Do not dump a completely clean site (0 audit flaws, 0 hygiene faults, 0 conversion leaks) into Prime Rebuild
+        has_audit_evidence = bool(audit_dict) or bool(biz_faults_blob)
+        has_zero_detected_pain = (
+            has_audit_evidence
+            and not bool(audit_dict.get("failed_major_test"))
+            and not bool(audit_dict.get("flaw_codes"))
+            and hygiene_fault_count == 0
+            and not has_high_severity_conversion_leak
+            and not bool(
+                maps_cross_check.get("reputation_silence")
+                or maps_cross_check.get("phone_mismatch")
+                or maps_cross_check.get("malformed_whatsapp_links")
+            )
+        )
+        is_legacy_builder = bool(tech_stack) and tech_stack in legacy_builders
+        # When visual_hygiene is available, require visual/design-age evidence before treating redesign_score as a full visual rebuild
+        receipts_dict = _safe_parse_json_dict(lead_dict.get("audit_receipts_json") or audit_dict.get("audit_receipts_json"))
+        design_age_issues = ((receipts_dict.get("pillars") or {}).get("design_age") or {}).get("issues") or []
+        has_visual_evidence = (
+            is_legacy_builder
+            or hygiene_fault_count >= 1
+            or bool(design_age_issues)
+            or not bool(visual_hygiene)
+        )
         has_visual_rebuild_gap = (
-            (bool(tech_stack) and tech_stack in legacy_builders)
+            (is_legacy_builder and not has_zero_detected_pain)
             or hygiene_fault_count >= int(v4_cfg.get("deterministic_rebuild_min_hygiene_faults", 2))
-            or redesign_score >= int(v4_cfg.get("deterministic_rebuild_min_redesign_score", 40))
+            or (redesign_score >= int(v4_cfg.get("deterministic_rebuild_min_redesign_score", 40)) and has_visual_evidence)
         )
 
     has_minor_trust_or_conversion_gap = bool(
@@ -670,7 +695,17 @@ def evaluate_v4_classification(
         "industry_trust_gap": industry_trust_gap,
     }
 
-    industry_key = str(lead_dict.get("industry_key") or "").strip() or "default"
+    industry_key = str(lead_dict.get("industry_key") or "").strip()
+    if not industry_key:
+        from core import classifier as _classifier
+
+        inferred = _classifier.classify_target_industry(
+            str(lead_dict.get("niche") or lead_dict.get("search_query") or ""),
+            str(lead_dict.get("business_name") or ""),
+            str(lead_dict.get("country_code") or lead_dict.get("country") or ((config or {}).get("app") or {}).get("target_country") or ""),
+            config or {},
+        )
+        industry_key = inferred if inferred and inferred != "other" else "default"
     weights_used = _get_industry_weights(industry_key, cfg)
     weighted_business_pain = _clamp_score(
         weights_used["visual"] * visual_luxury_gap

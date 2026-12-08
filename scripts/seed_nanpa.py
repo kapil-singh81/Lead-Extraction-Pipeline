@@ -21,7 +21,7 @@ from core import database
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-NANPA_URL = "https://www.nationalnanpa.com/nanp1/allutlzd.zip"
+NANPA_URL = "https://reports.nanpa.com/public/CoCodeAssignment_Utilized_AllStates_Public.zip"
 
 
 def classify_line_type(use_val: str) -> str:
@@ -39,6 +39,33 @@ def classify_line_type(use_val: str) -> str:
     if any(k in u for k in ("WIRELINE", "LANDLINE", "LOCAL", "CLEC", "ILEC", "UA", "AS")):
         return "Landline"
     return "Other"
+
+
+def classify_company_line_type(company_val: str) -> Optional[str]:
+    """
+    Infers line type from the NANPA Company/Carrier column ONLY when the Use column
+    merely reports an administrative assignment status ('AS', 'UA', or blank).
+    """
+    c = (company_val or "").strip().upper()
+    if not c:
+        return None
+    if any(k in c for k in ("PAGING", "PAGER", "SPOK, INC", "USA MOBILITY")):
+        return "Paging"
+    if any(k in c for k in (
+        "WIRELESS", "CELLULAR", "PCS", "MOBILITY", "T-MOBILE", "TMOBILE",
+        "METROPCS", "METRO PCS", "SPRINT SPECTRUM", "CRICKET", "US CELLULAR",
+        "U.S. CELLULAR", "TRACFONE", "BOOST MOBILE", "CINGULAR", "NEXTEL",
+        "AERIAL COMMUNICATIONS", "OMNIPOINT", "POWERTEL", "VOICESTREAM",
+        "CLEARWIRE", "DISH WIRELESS", "VISIBLE", "MINT MOBILE",
+    )):
+        return "Mobile"
+    if any(k in c for k in (
+        "VOIP", "IP PHONE", "IP ENABLED", "BANDWIDTH", "VONAGE", "RINGCENTRAL",
+        "TWILIO", "ONVOY", "FRACTEL", "PEERLESS", "8X8", "DIALPAD", "NEXTIVA",
+        "MAGICJACK", "OOMA", "SKYPE", "GOOGLE VOICE",
+    )):
+        return "VoIP"
+    return None
 
 
 def parse_nanpa_stream(text_stream) -> List[Tuple[str, str, str]]:
@@ -87,6 +114,7 @@ def parse_nanpa_stream(text_stream) -> List[Tuple[str, str, str]]:
     nxx_idx: Optional[int] = None
     npa_nxx_idx: Optional[int] = None
     use_idx: Optional[int] = None
+    company_idx: Optional[int] = None
 
     for idx, col in enumerate(first_row_lower):
         if col in ("npa-nxx", "npa_nxx", "npanxx", "npa/nxx", "prefix"):
@@ -97,6 +125,8 @@ def parse_nanpa_stream(text_stream) -> List[Tuple[str, str, str]]:
             nxx_idx = idx
         elif col in ("use", "line_type", "linetype", "line type", "type", "use_type", "usetype", "use type", "service", "service_type"):
             use_idx = idx
+        elif col in ("company", "carrier", "ocn_name", "provider", "service_provider", "assignee"):
+            company_idx = idx
 
     has_header = False
     if npa_nxx_idx is not None or (npa_idx is not None and nxx_idx is not None):
@@ -164,12 +194,17 @@ def parse_nanpa_stream(text_stream) -> List[Tuple[str, str, str]]:
                     use_val = row[4].strip()
 
         cat = classify_line_type(use_val)
+        if has_header and company_idx is not None and len(row) > company_idx:
+            if use_val.strip().upper() in ("", "AS", "UA"):
+                company_cat = classify_company_line_type(row[company_idx])
+                if company_cat is not None:
+                    cat = company_cat
         records.append((npa, nxx, cat))
 
     return records
 
 
-def seed_prefixes(db_path: Optional[str] = None, force: bool = False):
+def seed_prefixes(db_path: Optional[str] = None, force: bool = False) -> bool:
     if db_path is None:
         cfg = database.get_default_config()
         db_path = cfg.get("app", {}).get("db_path", "data/lead_pipeline.db")
@@ -178,18 +213,21 @@ def seed_prefixes(db_path: Optional[str] = None, force: bool = False):
         db_path = os.path.normpath(os.path.join(PROJECT_ROOT, db_path))
 
     logging.info(f"Connecting to database '{db_path}'...")
-    database.init_db(db_path)
-
-    conn = database.get_connection(db_path)
     try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM phone_prefixes;")
-        existing_count = cursor.fetchone()[0]
-        if existing_count > 50000 and not force:
-            logging.info(f"phone_prefixes table already seeded ({existing_count:,} records). Skipping download.")
-            return
-    finally:
-        conn.close()
+        database.init_db(db_path)
+        conn = database.get_connection(db_path)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM phone_prefixes;")
+            existing_count = cursor.fetchone()[0]
+            if existing_count > 50000 and not force:
+                logging.info(f"phone_prefixes table already seeded ({existing_count:,} records). Skipping download.")
+                return True
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.error(f"Failed to initialize or query database '{db_path}': {e}")
+        return False
 
     logging.info(f"Downloading official NANPA prefix data from {NANPA_URL}...")
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -199,36 +237,45 @@ def seed_prefixes(db_path: Optional[str] = None, force: bool = False):
         with urllib.request.urlopen(req, timeout=30) as resp:
             zip_bytes = io.BytesIO(resp.read())
     except Exception as e:
-        logging.error(f"Failed to download NANPA dataset: {e}")
-        return
+        logging.error(f"Failed to download NANPA dataset from {NANPA_URL}: {e}")
+        return False
 
     logging.info("Extracting and parsing prefix records in memory...")
-    records = []
-    with zipfile.ZipFile(zip_bytes) as z:
-        for filename in z.namelist():
-            if filename.endswith(".txt") or filename.endswith(".csv"):
-                with z.open(filename) as f:
-                    stream = io.TextIOWrapper(f, encoding="latin-1")
-                    file_records = parse_nanpa_stream(stream)
-                    records.extend(file_records)
+    records: List[Tuple[str, str, str]] = []
+    try:
+        with zipfile.ZipFile(zip_bytes) as z:
+            for filename in z.namelist():
+                if filename.endswith(".txt") or filename.endswith(".csv"):
+                    with z.open(filename) as f:
+                        stream = io.TextIOWrapper(f, encoding="latin-1")
+                        file_records = parse_nanpa_stream(stream)
+                        records.extend(file_records)
+    except Exception as e:
+        logging.error(f"Failed to extract or parse NANPA archive: {e}")
+        return False
 
     if not records:
-        logging.warning("No valid records found in extracted archive.")
-        return
+        logging.error("NANPA seeding failed: no valid records found in extracted archive.")
+        return False
 
     logging.info(f"Inserting {len(records):,} prefix mappings into SQLite...")
-    conn = database.get_connection(db_path)
     try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.executemany(
-                "INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?);",
-                records
-            )
-    finally:
-        conn.close()
+        conn = database.get_connection(db_path)
+        try:
+            with conn:
+                cursor = conn.cursor()
+                cursor.executemany(
+                    "INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?);",
+                    records
+                )
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.error(f"Failed to insert NANPA prefix mappings into SQLite: {e}")
+        return False
 
     logging.info("NANPA prefix seeding complete. Offline phone line-type classification is active.")
+    return True
 
 
 if __name__ == "__main__":
@@ -236,4 +283,5 @@ if __name__ == "__main__":
     parser.add_argument("--db-path", dest="db_path", default=None, help="Path to SQLite database file.")
     parser.add_argument("--force", action="store_true", help="Force re-download and re-seed even if table has >50k records.")
     args = parser.parse_args()
-    seed_prefixes(db_path=args.db_path, force=args.force)
+    success = seed_prefixes(db_path=args.db_path, force=args.force)
+    sys.exit(0 if success else 1)

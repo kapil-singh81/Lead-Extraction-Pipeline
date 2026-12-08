@@ -598,9 +598,18 @@ def classify_target_industry(
     country_code: str,
     config: Dict[str, Any],
 ) -> str:
-    """Classifies a lead into one of the configured test_30day industry keys or 'other'."""
-    industries = ((config or {}).get("test_30day") or {}).get("industries") or []
-    if not isinstance(industries, list) or not industries:
+    """Classifies a lead into one of the configured industry keys (from config['industries']) or 'other'."""
+    industries: List[Dict[str, Any]] = []
+    unified = (config or {}).get("industries")
+    if isinstance(unified, dict) and unified:
+        for ikey, spec in unified.items():
+            if isinstance(spec, dict):
+                industries.append({"industry_key": ikey, **spec})
+    else:
+        legacy = ((config or {}).get("test_30day") or {}).get("industries") or []
+        if isinstance(legacy, list):
+            industries = legacy
+    if not industries:
         return "other"
 
     cc = (sanitize_text(country_code) or "").upper()

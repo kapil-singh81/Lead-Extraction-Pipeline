@@ -1821,11 +1821,16 @@ def _build_visual_breakdown_prompt(lead: Dict[str, Any], config: Dict[str, Any],
     industry_key = str(lead.get("industry_key") or "other").strip()
     industry_label = industry_key
     niche_angle = ""
-    for entry in ((config or {}).get("test_30day") or {}).get("industries") or []:
-        if isinstance(entry, dict) and entry.get("industry_key") == industry_key:
-            industry_label = str(entry.get("label") or industry_key)
-            niche_angle = str(entry.get("niche_angle") or "")
-            break
+    unified = ((config or {}).get("industries") or {}).get(industry_key)
+    if isinstance(unified, dict):
+        industry_label = str(unified.get("label") or industry_key)
+        niche_angle = str(unified.get("niche_angle") or "")
+    else:
+        for entry in ((config or {}).get("test_30day") or {}).get("industries") or []:
+            if isinstance(entry, dict) and entry.get("industry_key") == industry_key:
+                industry_label = str(entry.get("label") or industry_key)
+                niche_angle = str(entry.get("niche_angle") or "")
+                break
 
     view_note = "mobile first-screen and whole-page desktop screenshots" if has_desktop else "mobile screenshot"
     angle_line = f"Industry redesign lens: {niche_angle}\n" if niche_angle else ""

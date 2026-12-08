@@ -35,11 +35,11 @@ def test_config_test_30day_structure():
     }
     assert expected_prefixes.issubset(set(t30["non_bot_email_blocklist_prefixes"]))
 
-    industries = t30["industries"]
+    industries = cfg["industries"]
     assert len(industries) == 8
 
-    us_keys = {i["industry_key"] for i in industries if i["country_code"] == "US"}
-    in_keys = {i["industry_key"] for i in industries if i["country_code"] == "IN"}
+    us_keys = {k for k, v in industries.items() if v["country_code"] == "US"}
+    in_keys = {k for k, v in industries.items() if v["country_code"] == "IN"}
     assert us_keys == {
         "us_home_services",
         "us_med_spas",
@@ -53,12 +53,13 @@ def test_config_test_30day_structure():
         "in_boutique_resorts",
     }
 
-    for entry in industries:
+    for entry in industries.values():
         assert entry["label"].strip()
         assert 2 <= len(entry["search_queries"]) <= 3
         assert all("{city}" in q for q in entry["search_queries"])
         assert len(entry["classifier_keywords"]) >= 3
         assert entry["niche_angle"].strip()
+        assert isinstance(entry["scoring_weights"], dict)
 
 
 def test_idempotent_migration_on_existing_v3_db(tmp_path: Path):

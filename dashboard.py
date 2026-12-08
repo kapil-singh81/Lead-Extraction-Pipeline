@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from core import auditor, database, classifier, real_world_db, test_30day_runner, v4_outreach, v4_operations, v4_preflight, workspaces
+from core import auditor, database, classifier, test_30day_runner, v4_outreach, v4_operations, v4_preflight, workspaces
 from core.email_sender import (
     DEFAULT_V3_EMAIL_SENDER,
     EmailSendError,
@@ -79,21 +79,15 @@ def load_config(config_path: Optional[Union[str, Path]] = None) -> Dict[str, Any
 
 
 def get_db_path(cfg: Dict[str, Any]) -> str:
-    """Returns configured SQLite database path, honoring env overrides or TEST_30DAY_MODE."""
+    """Returns configured SQLite database path, honoring env overrides or app.db_path."""
     env_db = (os.environ.get("LEAD_PIPELINE_DB") or os.environ.get("LEAD_PIPELINE_DB_PATH") or "").strip()
     if env_db:
         return env_db
-    if os.environ.get("TEST_30DAY_MODE") == "1":
-        return (cfg.get("test_30day") or {}).get("db_path", "data/test_30day.db")
-    return cfg.get("app", {}).get("db_path", "data/lead_pipeline.db")
+    return (cfg.get("app") or {}).get("db_path", "data/lead_pipeline.db")
 
 
 def get_daily_queue_size(cfg: Dict[str, Any]) -> int:
-    """Returns configured daily queue quota (base default 80 across all modes)."""
-    if os.environ.get("TEST_30DAY_MODE") == "1":
-        t30_cfg = cfg.get("test_30day") or {}
-        if "daily_queue_size" in t30_cfg:
-            return int(t30_cfg["daily_queue_size"])
+    """Returns configured daily queue quota (base default 80 across all workspaces)."""
     q_cfg = cfg.get("queue") or {}
     if "daily_queue_size" in q_cfg:
         return int(q_cfg["daily_queue_size"])
@@ -101,14 +95,10 @@ def get_daily_queue_size(cfg: Dict[str, Any]) -> int:
 
 
 def get_active_screenshots_dir(cfg: Dict[str, Any]) -> str:
-    """Returns active screenshots directory honoring LEAD_PIPELINE_SCREENSHOTS_DIR and TEST_30DAY_MODE."""
+    """Returns configured screenshots directory, honoring LEAD_PIPELINE_SCREENSHOTS_DIR."""
     env_shots = os.environ.get("LEAD_PIPELINE_SCREENSHOTS_DIR", "").strip()
     if env_shots:
         return env_shots
-    if os.environ.get("TEST_30DAY_MODE") == "1":
-        t30_shots = (cfg.get("test_30day") or {}).get("screenshots_dir")
-        if t30_shots:
-            return str(t30_shots).strip()
     return (cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir") or "data/screenshots").strip()
 
 
@@ -154,9 +144,6 @@ def _resolve_legacy_db_override(cfg: Dict[str, Any]) -> Optional[str]:
     core_db_attr = str(getattr(database, "DB_PATH", "") or "").strip()
     if core_db_attr and os.path.normcase(core_db_attr) != os.path.normcase("data/lead_pipeline.db"):
         return core_db_attr
-
-    if os.environ.get("TEST_30DAY_MODE") == "1":
-        return str((cfg.get("test_30day") or {}).get("db_path") or "data/test_30day.db").strip()
 
     app_db = str((cfg.get("app") or {}).get("db_path") or "").strip()
     ws_normal_db = str(
@@ -210,10 +197,7 @@ def resolve_request_workspace(
 
     override_db = _resolve_legacy_db_override(cfg)
     if override_db:
-        if os.environ.get("TEST_30DAY_MODE") == "1":
-            ws_desc = workspaces.resolve_workspace("test_30day", cfg)
-        else:
-            ws_desc = workspaces.resolve_workspace(None, cfg)
+        ws_desc = workspaces.resolve_workspace(None, cfg)
         ws_desc["db_path"] = override_db
         ws_desc["screenshot_dir"] = get_active_screenshots_dir(cfg)
         ws_desc["exists"] = os.path.isfile(override_db)
@@ -791,149 +775,6 @@ def is_sqlite_wal_active() -> bool:
 templates.env.globals["is_sqlite_wal_active"] = is_sqlite_wal_active
 
 
-def is_real_world_test_mode() -> bool:
-    """Returns True only when the dashboard is running inside an isolated Real-World Test session."""
-    return os.environ.get("REAL_WORLD_TEST_MODE") == "1"
-
-
-def is_30day_test_mode() -> bool:
-    """Returns True when the dashboard is serving the isolated 30-Day Test database."""
-    return os.environ.get("TEST_30DAY_MODE") == "1"
-
-
-templates.env.globals["is_real_world_test_mode"] = is_real_world_test_mode
-templates.env.globals["get_real_world_loaded_name"] = lambda: os.environ.get("REAL_WORLD_LOADED_NAME", "")
-templates.env.globals["is_30day_test_mode"] = is_30day_test_mode
-templates.env.globals["get_30day_db_label"] = lambda: os.environ.get("LEAD_PIPELINE_DB", "data/test_30day.db")
-
-
-def _resolve_real_world_paths() -> Dict[str, Any]:
-    if not is_real_world_test_mode():
-        raise HTTPException(
-            status_code=403,
-            detail="Real-World Test DB tools are only available in Real-World Test Mode.",
-        )
-    cfg = load_config()
-    session_db_path = get_db_path(cfg)
-    session_shots_dir = (
-        cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
-        or "data/screenshots"
-    )
-    prod_db_raw = os.environ.get("REAL_WORLD_PROD_DB_PATH") or real_world_db.DEFAULT_OPERATIONAL_DB
-    prod_shots_raw = os.environ.get("REAL_WORLD_PROD_SCREENSHOTS_DIR") or real_world_db.DEFAULT_OPERATIONAL_SCREENSHOTS
-    saved_dir_raw = os.environ.get("REAL_WORLD_SAVED_DIR") or real_world_db.DEFAULT_SAVED_RW_DIR
-    saved_dir = real_world_db.resolve_project_path(saved_dir_raw)
-
-    session_real = real_world_db.resolve_project_path(session_db_path)
-    prod_real = real_world_db.resolve_project_path(prod_db_raw)
-    if os.path.normcase(str(session_real)) == os.path.normcase(str(prod_real)):
-        raise HTTPException(
-            status_code=403,
-            detail="Operational database cannot be used as a Real-World Test session database.",
-        )
-    return {
-        "session_db_path": str(session_real),
-        "session_shots_dir": str(real_world_db.resolve_project_path(session_shots_dir)),
-        "prod_db_path": str(prod_real),
-        "prod_shots_dir": str(real_world_db.resolve_project_path(prod_shots_raw)),
-        "saved_dir": saved_dir,
-    }
-
-
-@app.get("/api/real-world/saved-dbs")
-def get_real_world_saved_dbs():
-    """Lists saved real-world test DBs (never exposing the operational DB)."""
-    paths = _resolve_real_world_paths()
-    items = real_world_db.list_saved_real_world_dbs(
-        allowed_dir=paths["saved_dir"],
-        operational_db_path=paths["prod_db_path"],
-    )
-    return {"saved_dbs": items}
-
-
-@app.post("/api/real-world/save")
-def post_real_world_save(
-    name: str = Form(...),
-    confirm: Optional[str] = Form(None),
-    overwrite: Optional[str] = Form(None),
-):
-    """Saves the active real-world session DB + screenshots into data/real_world_dbs/ after explicit confirmation."""
-    paths = _resolve_real_world_paths()
-    if str(confirm or "").strip().lower() not in {"1", "true", "yes"}:
-        raise HTTPException(status_code=400, detail="Explicit confirmation is required before saving.")
-    overwrite_flag = str(overwrite or "").strip().lower() in {"1", "true", "yes", "on"}
-    try:
-        res = real_world_db.save_real_world_db(
-            source_db_path=paths["session_db_path"],
-            name=name,
-            source_screenshots_dir=paths["session_shots_dir"],
-            allowed_dir=paths["saved_dir"],
-            operational_db_path=paths["prod_db_path"],
-            overwrite=overwrite_flag,
-        )
-    except FileExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (ValueError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    os.environ["REAL_WORLD_LOADED_NAME"] = res["name"]
-    return res
-
-
-@app.post("/api/real-world/load")
-def post_real_world_load(
-    name: str = Form(...),
-    confirm: Optional[str] = Form(None),
-):
-    """Loads a saved real-world DB into the active session (strictly blocks the operational DB)."""
-    paths = _resolve_real_world_paths()
-    if str(confirm or "").strip().lower() not in {"1", "true", "yes"}:
-        raise HTTPException(status_code=400, detail="Explicit confirmation is required before loading.")
-    try:
-        res = real_world_db.load_real_world_db_into_session(
-            candidate=name,
-            target_session_db_path=paths["session_db_path"],
-            target_screenshots_dir=paths["session_shots_dir"],
-            allowed_dir=paths["saved_dir"],
-            operational_db_path=paths["prod_db_path"],
-        )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    os.environ["REAL_WORLD_LOADED_NAME"] = res["loaded_name"]
-    return res
-
-
-@app.get("/api/real-world/merge-preview")
-def get_real_world_merge_preview():
-    """Returns dry-run counts before merging real-world test leads into the operational DB."""
-    paths = _resolve_real_world_paths()
-    return real_world_db.preview_merge_to_operational_db(
-        source_db_path=paths["session_db_path"],
-        operational_db_path=paths["prod_db_path"],
-        source_screenshots_dir=paths["session_shots_dir"],
-    )
-
-
-@app.post("/api/real-world/merge")
-def post_real_world_merge(confirm: Optional[str] = Form(None)):
-    """Merges brand-new leads (by unique place_id) into the operational DB after explicit confirmation."""
-    paths = _resolve_real_world_paths()
-    if str(confirm or "").strip().lower() not in {"1", "true", "yes"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Explicit confirmation is required before merging into the operational database.",
-        )
-    return real_world_db.merge_leads_to_operational_db(
-        source_db_path=paths["session_db_path"],
-        operational_db_path=paths["prod_db_path"],
-        source_screenshots_dir=paths["session_shots_dir"],
-        operational_screenshots_dir=paths["prod_shots_dir"],
-    )
-
-
 @app.get("/health")
 @app.get("/api/health")
 def get_health_status(request: Request):
@@ -941,14 +782,6 @@ def get_health_status(request: Request):
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     return {"ok": True, "wal_active": _check_wal_mode(active_ws["db_path"])}
-
-
-@app.get("/api/30day/status")
-def get_30day_status(request: Request):
-    """Read-only 30-day test progress: used US/IN cities (Day X/30) and per-industry Top-10 counts."""
-    cfg = load_config()
-    active_ws = resolve_request_workspace(request, cfg)
-    return test_30day_runner.get_30day_status_summary(db_path=active_ws["db_path"], config=cfg)
 
 
 def _count_workspace_leads_safe(db_path: str) -> int:

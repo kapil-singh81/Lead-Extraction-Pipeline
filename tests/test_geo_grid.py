@@ -13,8 +13,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import c1_scraper, database
-from scripts.real_world_test import RealWorldTestSession
+from core import c1_scraper, database, pipeline_core, workspaces
 import main
 
 
@@ -289,51 +288,72 @@ def test_run_maps_scraper_grid_on_skips_tiles_for_small_area(tmp_path):
     assert mock_scrape.call_args.kwargs.get("geo_coord") is None
 
 
-def test_real_world_session_persists_grid_mode_and_location(tmp_path):
-    base_cfg_path = os.path.join(PROJECT_ROOT, "config.json")
-    with RealWorldTestSession(
-        base_config_path=base_cfg_path,
-        max_results=180,
-        use_profile=False,
-        grid_mode="on",
-        niche="dentist",
-        city="Delhi India",
-    ) as session:
-        cfg = json.loads(Path(session.temp_cfg_path).read_text(encoding="utf-8"))
-        assert cfg["scraper_c1"]["geo_grid"]["enabled"] == "on"
-        assert cfg["scraper_c1"]["max_results_per_query"] == 180
-        assert cfg["scraper_c1"]["target_niche"] == "dentist"
-        assert cfg["scraper_c1"]["target_city"] == "Delhi India"
-        assert cfg["scraper_c1"]["use_profile"] is False
-        assert session.effective_grid_mode == "on"
+def test_temp_sandbox_and_job_config_preserve_grid_and_limit(tmp_path):
+    base_cfg = json.loads(Path(os.path.join(PROJECT_ROOT, "config.json")).read_text(encoding="utf-8"))
+    base_cfg.setdefault("workspaces", {})["sandbox_dir"] = str(tmp_path / "sandboxes")
+    base_cfg["workspaces"]["screenshots_root"] = str(tmp_path / "shots")
+    base_cfg.setdefault("scraper_c1", {}).setdefault("geo_grid", {})["enabled"] = "on"
+    temp_ws = workspaces.create_temp_sandbox(base_cfg, tag="qa_grid")
+    try:
+        spec = pipeline_core.JobSpec(
+            workspace_id=temp_ws["id"],
+            query="dentist in Delhi India",
+            extract_limit=180,
+            country_code="IN",
+            orchestrator_mode="real_world_qa",
+        )
+        effective_cfg, ws = pipeline_core.build_job_effective_config(spec, base_cfg)
+        assert ws["id"] == temp_ws["id"]
+        assert effective_cfg["scraper_c1"]["geo_grid"]["enabled"] == "on"
+        assert effective_cfg["scraper_c1"]["max_results_per_query"] == 180
+        assert effective_cfg["app"]["target_country"] == "IN"
+        assert effective_cfg["app"]["allow_live_send"] is False
+    finally:
+        workspaces.cleanup_temp_sandbox(temp_ws["id"], base_cfg)
 
 
-def test_main_run_pipeline_applies_grid_location_and_max_results(tmp_path):
+def test_main_applies_grid_location_and_max_results(tmp_path, monkeypatch):
     base_cfg = json.loads(Path(os.path.join(PROJECT_ROOT, "config.json")).read_text(encoding="utf-8"))
     cfg_path = tmp_path / "cfg.json"
     db_path = tmp_path / "pipe.db"
     base_cfg["app"]["db_path"] = str(db_path)
+    base_cfg.setdefault("workspaces", {}).setdefault("named", {}).setdefault("normal", {})["db_path"] = str(db_path)
     cfg_path.write_text(json.dumps(base_cfg), encoding="utf-8")
 
-    args = SimpleNamespace(
-        skip_scrape=False,
-        skip_audit=True,
-        re_audit=False,
-        location="Delhi India",
-        grid="on",
-        max_results=200,
+    captured = {}
+
+    def capture_runner(job_spec, cfg):
+        effective_cfg, _ = pipeline_core.build_job_effective_config(job_spec, cfg)
+        captured.update(effective_cfg)
+        return {"status": "completed", "workspace_id": job_spec.workspace_id}
+
+    monkeypatch.setattr(main.pipeline_core, "run_extraction_job", capture_runner)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "main.py",
+            "--config",
+            str(cfg_path),
+            "--query",
+            "dentist",
+            "--country",
+            "IN",
+            "--location",
+            "Delhi India",
+            "--grid",
+            "on",
+            "--max-results",
+            "200",
+            "--skip-audit",
+        ],
     )
+    main.main()
 
-    with patch("main.c1_scraper.run_maps_scraper", new=AsyncMock(return_value=0)) as mock_run:
-        asyncio.run(main.run_pipeline(config_path=str(cfg_path), query="dentist", country="IN", args=args))
-
-    passed_cfg = mock_run.call_args.args[0]
-    assert passed_cfg["app"]["target_country"] == "IN"
-    assert passed_cfg["scraper_c1"]["target_queries"] == ["dentist in Delhi India"]
-    assert passed_cfg["scraper_c1"]["target_niche"] == "dentist"
-    assert passed_cfg["scraper_c1"]["target_city"] == "Delhi India"
-    assert passed_cfg["scraper_c1"]["geo_grid"]["enabled"] == "on"
-    assert passed_cfg["scraper_c1"]["max_results_per_query"] == 200
+    assert captured["app"]["target_country"] == "IN"
+    assert captured["scraper_c1"]["target_queries"] == ["dentist in Delhi India"]
+    assert captured["scraper_c1"]["geo_grid"]["enabled"] == "on"
+    assert captured["scraper_c1"]["max_results_per_query"] == 200
 
 
 def test_classify_social_or_website_url_preserves_social_links():

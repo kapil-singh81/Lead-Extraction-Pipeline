@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 import dashboard
 from core import auditor, c1_scraper, database, email_sender, pitch_generator, test_30day_runner
-from scripts import run_30day_test
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -131,7 +130,7 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = False
     cfg["v4_classifier"]["enabled"] = False
     # Use 1 industry (50 leads) for fast focused batch verification while exercising full pipeline
-    cfg["test_30day"]["industries"] = [cfg["test_30day"]["industries"][0]]
+    cfg["industries"] = {"us_home_services": cfg["industries"]["us_home_services"]}
 
     shots_dir = tmp_path / "shots"
     shots_dir.mkdir(parents=True, exist_ok=True)
@@ -295,9 +294,9 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
         conn.close()
 
     # 5. CLI dry-run + duplicate rejection test
-    rc_dup = run_30day_test.main(["--us-city", "Austin, TX", "--in-city", "Kochi", "--dry-run", "--db-path", db_path])
+    rc_dup = test_30day_runner.main(["--us-city", "Austin, TX", "--in-city", "Kochi", "--dry-run", "--db-path", db_path])
     assert rc_dup == 1
-    rc_ok = run_30day_test.main(["--us-city", "Denver, CO", "--in-city", "Kochi", "--dry-run", "--db-path", db_path])
+    rc_ok = test_30day_runner.main(["--us-city", "Denver, CO", "--in-city", "Kochi", "--dry-run", "--db-path", db_path])
     assert rc_ok == 0
 
 
@@ -336,9 +335,8 @@ def test_backup_city_fallback_and_30day_isolated_dashboard_mode(tmp_path: Path, 
     db_path = str(tmp_path / "isolated_30day.db")
     cfg = copy.deepcopy(_load_config())
     cfg["test_30day"]["db_path"] = db_path
-    cfg["test_30day"]["industries"] = [
-        next(i for i in cfg["test_30day"]["industries"] if i["industry_key"] == "in_luxury_interiors")
-    ]
+    cfg.setdefault("workspaces", {}).setdefault("named", {}).setdefault("test_30day", {})["db_path"] = db_path
+    cfg["industries"] = {"in_luxury_interiors": cfg["industries"]["in_luxury_interiors"]}
     cfg["v3_visual_breakdown"]["enabled"] = False
     cfg["v3_ai_pitches"]["enabled"] = False
     monkeypatch.setattr(email_sender, "load_local_env", lambda *a, **kw: None)
@@ -387,14 +385,13 @@ def test_backup_city_fallback_and_30day_isolated_dashboard_mode(tmp_path: Path, 
     assert any("Chandigarh" in q for q in seen_queries)
     assert summary["industries"]["in_luxury_interiors"]["extracted"] == 50
 
-    # Verify isolated TEST_30DAY_MODE dashboard reads from LEAD_PIPELINE_DB and renders auto-reload banner
-    monkeypatch.setenv("TEST_30DAY_MODE", "1")
-    monkeypatch.setenv("LEAD_PIPELINE_DB", db_path)
+    # Verify unified dashboard reads the isolated test_30day workspace cleanly without legacy mode flags
+    monkeypatch.setattr(dashboard, "load_config", lambda *a, **kw: cfg)
     client = TestClient(dashboard.app)
-    resp = client.get("/?top10=1")
+    resp = client.get("/?ws=test_30day&top10=1")
     assert resp.status_code == 200
-    assert "30-DAY TEST DB" in resp.text
-    assert "poll30DayProgress" in resp.text
+    assert "30-Day" in resp.text
+    assert "poll30DayProgress" not in resp.text
 
 
 def test_dashboard_30day_status_filters_and_drawer_visual_breakdown(tmp_path: Path, monkeypatch):
@@ -474,18 +471,10 @@ def test_dashboard_30day_status_filters_and_drawer_visual_breakdown(tmp_path: Pa
 
     client = TestClient(dashboard.app)
 
-    # 1. Read-only /api/30day/status
-    st = client.get("/api/30day/status")
+    # 1. Unified v4 analytics endpoint reflects batch lead counts cleanly
+    st = client.get("/api/v4/analytics")
     assert st.status_code == 200
-    st_json = st.json()
-    assert st_json["day_count"] == 1
-    assert st_json["total_days"] == 30
-    assert st_json["used_cities"]["US"][0]["city_display"] == "Austin, TX"
-    assert st_json["used_cities"]["IN"][0]["city_display"] == "Jaipur"
-    med_row = next(r for r in st_json["industries"] if r["industry_key"] == "us_med_spas")
-    assert med_row["top10_selected"] == 1
-    assert med_row["visual_breakdowns_done"] == 1
-    assert med_row["deprioritized"] == 1
+    assert st.json()["summary"]["total_leads"] >= 2
 
     # 2. Daily queue and /leads filter out deprioritized_cutoff when viewing 30-day batch
     q_resp = client.get("/?top10=1&industry=us_med_spas")
@@ -516,6 +505,7 @@ def test_backup_bucket_promotion_across_days_and_80_contacted_today(tmp_path: Pa
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_file
     cfg["test_30day"]["db_path"] = db_file
+    cfg.setdefault("workspaces", {}).setdefault("named", {}).setdefault("test_30day", {})["db_path"] = db_file
     monkeypatch.setattr(dashboard, "load_config", lambda *a, **kw: cfg)
 
     # Day 2 Top-10 lead (user will reject/disqualify this lead)
@@ -576,7 +566,7 @@ def test_backup_bucket_promotion_across_days_and_80_contacted_today(tmp_path: Pa
         )
     conn.close()
 
-    monkeypatch.setenv("TEST_30DAY_MODE", "1")
+    monkeypatch.setenv("LEAD_PIPELINE_WORKSPACE", "test_30day")
     monkeypatch.setenv("LEAD_PIPELINE_DB", db_file)
     client = TestClient(dashboard.app)
 

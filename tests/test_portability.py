@@ -28,7 +28,8 @@ def test_batch_scripts_portability_and_crlf():
     )
     assert "VENV_PY=" in text, "run.bat must resolve venv Python explicitly"
     assert ":do_setup" in text, "run.bat must include integrated setup logic"
-    assert "real_world_test.py" in text, "run.bat option 4 must invoke real_world_test.py"
+    assert "core.qa_runner" in text, "run.bat must invoke core.qa_runner for Real-World QA"
+    assert "core.test_30day_runner" in text, "run.bat must invoke core.test_30day_runner for 30-day batches"
     assert "menu_pipeline_then_dashboard" not in text, "Legacy option 4 should be replaced"
     for line in text.splitlines():
         if line.strip().lower().startswith("title "):
@@ -123,7 +124,7 @@ def test_run_bat_shifted_cli_args_preserve_quotes_and_never_use_pct_star(tmp_pat
 
     text = (PROJECT_ROOT / "run.bat").read_text(encoding="utf-8")
     assert "%REST_ARGS%" in text
-    for label in (":run_real_test_cli", ":run_pipeline_args", ":run_reaudit_cli"):
+    for label in (":run_qa_cli", ":run_30day_test_cli", ":run_pipeline_args", ":run_reaudit_cli"):
         section = text.split(label, 1)[1].split("exit /b", 1)[0]
         assert "%REST_ARGS%" in section, f"{label} must pass %REST_ARGS%"
         assert "%*" not in section, f"{label} must not pass unshifted %*"

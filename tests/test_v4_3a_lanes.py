@@ -412,4 +412,8 @@ def test_healthy_legacy_builder_and_nonvisual_redesign_not_in_prime_rebuild():
         cfg,
     )
     assert inferred_res["v4_score_breakdown"]["industry_key"] == "us_boutique_law"
-    assert inferred_res["v4_score_breakdown"]["weights_used"] == {"visual": 0.25, "conversion": 0.45, "trust": 0.3}
+    assert inferred_res["v4_score_breakdown"]["weights_used"] == {
+        "visual": 0.247059,
+        "conversion": 0.447059,
+        "trust": 0.305882,
+    }

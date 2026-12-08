@@ -55,21 +55,49 @@ DEFAULT_V4_CLASSIFIER: Dict[str, Any] = {
 }
 
 
+def _scoring_weights_to_pain_map(raw_weights: Dict[str, Any]) -> Dict[str, float]:
+    def _pick(*keys: str, default: float) -> float:
+        for k in keys:
+            if k in raw_weights and raw_weights[k] is not None:
+                try:
+                    val = float(raw_weights[k])
+                    return val if val >= 0.0 else 0.0
+                except (TypeError, ValueError):
+                    return default
+        return default
+
+    return {
+        "visual": _pick("visual", "visual_design", default=0.35),
+        "conversion": _pick("conversion", "conversion_leak", default=0.35),
+        "trust": _pick("trust", "trust_proof", default=0.30),
+    }
+
+
 def get_v4_classifier_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Safely merges config['v4_classifier'] over DEFAULT_V4_CLASSIFIER including nested industry_weights."""
+    """
+    Safely merges config['v4_classifier'] over DEFAULT_V4_CLASSIFIER, prioritizing
+    config['industries'][key]['scoring_weights'] as the single source of truth.
+    """
     merged = copy.deepcopy(DEFAULT_V4_CLASSIFIER)
-    raw = (config or {}).get("v4_classifier")
-    if not isinstance(raw, dict):
-        return merged
-    for k, v in raw.items():
-        if k == "industry_weights" and isinstance(v, dict):
-            weights = dict(merged["industry_weights"])
-            for ikey, wdict in v.items():
-                if isinstance(wdict, dict):
-                    weights[ikey] = dict(wdict)
-            merged["industry_weights"] = weights
-        elif v is not None:
-            merged[k] = v
+    cfg_dict = config if isinstance(config, dict) else {}
+    raw = cfg_dict.get("v4_classifier")
+    weights = dict(merged["industry_weights"])
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if k == "industry_weights" and isinstance(v, dict):
+                for ikey, wdict in v.items():
+                    if isinstance(wdict, dict):
+                        weights[ikey] = dict(wdict)
+            elif v is not None:
+                merged[k] = v
+
+    unified_inds = cfg_dict.get("industries")
+    if isinstance(unified_inds, dict):
+        for ikey, spec in unified_inds.items():
+            if isinstance(spec, dict) and isinstance(spec.get("scoring_weights"), dict) and spec["scoring_weights"]:
+                weights[str(ikey).strip()] = _scoring_weights_to_pain_map(spec["scoring_weights"])
+
+    merged["industry_weights"] = weights
     return merged
 
 

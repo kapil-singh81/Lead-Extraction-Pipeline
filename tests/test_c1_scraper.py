@@ -129,7 +129,7 @@ def test_user_data_dir_resolution_under_project_root(tmp_path):
 def test_main_applies_log_level_from_config(tmp_path, monkeypatch):
     import json
     import logging
-    import asyncio
+    import sys
     import main
 
     test_db = str(tmp_path / "test_log_level.db")
@@ -143,17 +143,10 @@ def test_main_applies_log_level_from_config(tmp_path, monkeypatch):
     with open(test_cfg, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
 
-    async def mock_scraper(config, run_id=None):
-        return 0
+    monkeypatch.setattr(main, "run_normal_extraction", lambda *a, **kw: {"status": "completed"})
+    monkeypatch.setattr(sys, "argv", ["main.py", "--config", test_cfg, "--skip-audit"])
 
-    monkeypatch.setattr(main.c1_scraper, "run_maps_scraper", mock_scraper)
-
-    class Args:
-        skip_scrape = False
-        skip_audit = True
-        re_audit = False
-
-    asyncio.run(main.run_pipeline(config_path=test_cfg, args=Args()))
+    main.main()
     assert logging.getLogger().level == logging.DEBUG
 
 

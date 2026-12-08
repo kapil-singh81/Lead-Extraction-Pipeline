@@ -113,14 +113,15 @@ def _resolve_config_and_db(
     email_sender.load_local_env()
     base_cfg = copy.deepcopy(config) if isinstance(config, dict) else copy.deepcopy(database.get_default_config())
     t30_cfg = base_cfg.get("test_30day") or {}
+    ws_30d = workspaces.resolve_workspace("test_30day", base_cfg)
     general_db_path = (base_cfg.get("app") or {}).get("db_path") or "data/lead_pipeline.db"
-    resolved_db = db_path or t30_cfg.get("db_path") or "data/test_30day.db"
+    resolved_db = db_path or t30_cfg.get("db_path") or ws_30d["db_path"]
     base_cfg.setdefault("app", {})["db_path"] = resolved_db
 
     ev_shots = base_cfg.setdefault("v3_evidence", {}).setdefault("screenshots", {})
     cur_shots = str(ev_shots.get("dir") or "").strip()
     if not cur_shots or cur_shots == "data/screenshots":
-        ev_shots["dir"] = t30_cfg.get("screenshots_dir") or "data/screenshots_30day"
+        ev_shots["dir"] = t30_cfg.get("screenshots_dir") or ws_30d["screenshot_dir"]
 
     database.init_db(resolved_db)
     if str(resolved_db) != ":memory:" and os.path.abspath(resolved_db) != os.path.abspath(general_db_path):
@@ -268,64 +269,6 @@ def validate_daily_cities(db_path: str, us_city: str, in_city: str) -> Tuple[str
         conn.close()
 
     return us_spec["display"], in_spec["display"]
-
-
-def get_30day_status_summary(
-    db_path: Optional[str] = None,
-    config: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Builds a read-only summary of used 30-day cities and per-industry Top-10 counts."""
-    cfg, resolved_db = _resolve_config_and_db(config, db_path)
-    used_cities = list_used_30day_cities(resolved_db, config=cfg)
-    industries_cfg = ((cfg.get("test_30day") or {}).get("industries")) or []
-
-    conn = database.get_connection(resolved_db)
-    try:
-        rows = conn.execute(
-            """
-            SELECT
-                industry_key,
-                COUNT(*) AS total_leads,
-                SUM(CASE WHEN COALESCE(is_top10_selected, 0) = 1 THEN 1 ELSE 0 END) AS top10_selected,
-                SUM(CASE WHEN visual_breakdown_json IS NOT NULL AND TRIM(visual_breakdown_json) != '' THEN 1 ELSE 0 END) AS visual_breakdowns_done,
-                SUM(CASE WHEN ai_pitches_json IS NOT NULL AND TRIM(ai_pitches_json) != '' THEN 1 ELSE 0 END) AS pitches_generated,
-                SUM(CASE WHEN status = 'backup' THEN 1 ELSE 0 END) AS backup_count,
-                SUM(CASE WHEN status IN ('deprioritized_cutoff', 'disqualified') THEN 1 ELSE 0 END) AS deprioritized
-            FROM leads
-            WHERE test_30day_batch_id IS NOT NULL AND TRIM(test_30day_batch_id) != ''
-            GROUP BY industry_key
-            """
-        ).fetchall()
-    finally:
-        conn.close()
-
-    by_key = {str(r["industry_key"] or ""): dict(r) for r in rows}
-    industry_rows: List[Dict[str, Any]] = []
-    for entry in industries_cfg:
-        ikey = str(entry.get("industry_key") or "").strip()
-        counts = by_key.get(ikey) or {}
-        industry_rows.append(
-            {
-                "industry_key": ikey,
-                "label": entry.get("label") or ikey,
-                "country_code": entry.get("country_code") or "",
-                "total_leads": int(counts.get("total_leads") or 0),
-                "top10_selected": int(counts.get("top10_selected") or 0),
-                "visual_breakdowns_done": int(counts.get("visual_breakdowns_done") or 0),
-                "pitches_generated": int(counts.get("pitches_generated") or 0),
-                "backup": int(counts.get("backup_count") or 0),
-                "deprioritized": int(counts.get("deprioritized") or 0),
-            }
-        )
-
-    day_count = max(len(used_cities.get("US") or []), len(used_cities.get("IN") or []))
-    return {
-        "db_path": resolved_db,
-        "day_count": day_count,
-        "total_days": 30,
-        "used_cities": used_cities,
-        "industries": industry_rows,
-    }
 
 
 def _has_valid_non_bot_email(lead: Dict[str, Any], cfg: Dict[str, Any]) -> bool:
@@ -796,7 +739,11 @@ def _resolve_active_30day_industries(cfg: Dict[str, Any]) -> List[Tuple[str, Dic
         resolved: List[Tuple[str, Dict[str, Any]]] = []
         for ikey, spec in enabled:
             entry = dict(spec)
-            entry["search_queries"] = legacy_templates.get(ikey) or [f"{spec.get('search_term', ikey)} {{city}}"]
+            entry["search_queries"] = (
+                legacy_templates.get(ikey)
+                or list(spec.get("search_queries") or [])
+                or [f"{spec.get('search_term', ikey)} {{city}}"]
+            )
             resolved.append((ikey, entry))
         return resolved
 
@@ -833,6 +780,7 @@ def run_30day_batch(
     dry_run: bool = False,
     on_industry_complete: Optional[Callable[[str, Dict[str, Any], Dict[str, int]], None]] = None,
     job_runner: Optional[Callable[..., Any]] = None,
+    country_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes or resumes a daily 30-day batch across all enabled configured US + IN industries,
@@ -875,6 +823,11 @@ def run_30day_batch(
         else (orch_cfg.get("top_n_cutoff") or 10)
     )
     active_industries = _resolve_active_30day_industries(cfg)
+    cc_filter = str(country_filter or "").strip().upper()
+    if cc_filter in {"US", "IN"}:
+        active_industries = [
+            (k, e) for k, e in active_industries if str(e.get("country_code") or "").strip().upper() == cc_filter
+        ]
 
     if resume_batch_id:
         batch_id = str(resume_batch_id).strip()
@@ -1171,3 +1124,63 @@ def run_30day_batch(
         "industries": industry_summary,
         "totals": totals,
     }
+
+
+def _pick_cities_for_day(cfg: Dict[str, Any], day_index: int) -> Tuple[str, str]:
+    """Derives default US and IN city strings from configured industries using day-based rotation."""
+    us_cities = [c for _, s in workspaces.get_enabled_industries(cfg, "US") for c in (s.get("cities") or [])]
+    in_cities = [c for _, s in workspaces.get_enabled_industries(cfg, "IN") for c in (s.get("cities") or [])]
+    idx = max(0, int(day_index) - 1)
+    us_city = us_cities[idx % len(us_cities)] if us_cities else "Austin, TX"
+    in_city = in_cities[idx % len(in_cities)] if in_cities else "Jaipur"
+    return us_city, in_city
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Direct CLI entry point for running the 30-Day Test Batch across enabled industries."""
+    import argparse
+
+    email_sender.load_local_env()
+    parser = argparse.ArgumentParser(description="30-Day Test Batch Orchestrator")
+    parser.add_argument("--us-city", type=str, default=None, help="US city specification")
+    parser.add_argument("--in-city", type=str, default=None, help="India city specification")
+    parser.add_argument("--day", type=int, default=1, help="1-based day index for default city rotation")
+    parser.add_argument("--country", type=str, default="ALL", help="Country filter (ALL, US, IN)")
+    parser.add_argument("--resume-batch", type=str, default=None, help="Resume an interrupted batch ID")
+    parser.add_argument("--dry-run", action="store_true", help="Validate plan without scraping")
+    parser.add_argument("--config", type=str, default="config.json", help="Path to config.json")
+    parser.add_argument("--db-path", type=str, default=None, help="Override target SQLite DB path")
+    args = parser.parse_args(argv)
+
+    cfg_path = args.config if os.path.isabs(args.config) or os.path.exists(args.config) else os.path.join(PROJECT_ROOT, args.config)
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    default_us, default_in = _pick_cities_for_day(cfg, args.day)
+    us_city = (args.us_city or "").strip() or (input(f"Enter US city [{default_us}]: ").strip() if not args.dry_run and args.us_city is None else default_us)
+    in_city = (args.in_city or "").strip() or (input(f"Enter India city [{default_in}]: ").strip() if not args.dry_run and args.in_city is None else default_in)
+
+    try:
+        summary = run_30day_batch(
+            us_city=us_city or default_us,
+            in_city=in_city or default_in,
+            config=cfg,
+            db_path=args.db_path,
+            resume_batch_id=args.resume_batch,
+            dry_run=bool(args.dry_run),
+            country_filter=args.country,
+        )
+    except ValueError as exc:
+        print(f"[ERROR] {exc}")
+        return 1
+
+    totals = summary.get("totals") or {}
+    print(
+        f"Batch {summary.get('batch_id')} complete | extracted={totals.get('extracted', 0)} "
+        f"audited={totals.get('audited', 0)} top10={totals.get('top10_selected', 0)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

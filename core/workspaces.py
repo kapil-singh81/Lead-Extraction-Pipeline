@@ -213,7 +213,7 @@ def _normalize_industry_spec(key: str, raw: Dict[str, Any]) -> Dict[str, Any]:
         search_term = str(queries[0]).replace("{city}", "").strip()
     raw_weights = spec.get("scoring_weights")
     weights = _normalize_weights_from_legacy(raw_weights)
-    return {
+    out = {
         "enabled": bool(spec.get("enabled", True)),
         "label": str(spec.get("label") or key).strip(),
         "country_code": str(spec.get("country_code") or "US").strip().upper(),
@@ -223,6 +223,10 @@ def _normalize_industry_spec(key: str, raw: Dict[str, Any]) -> Dict[str, Any]:
         "top_n_cutoff": int(spec.get("top_n_cutoff") if spec.get("top_n_cutoff") is not None else 10),
         "scoring_weights": weights,
     }
+    for extra_key in ("search_queries", "classifier_keywords", "niche_angle"):
+        if extra_key in spec:
+            out[extra_key] = spec[extra_key]
+    return out
 
 
 def get_industries_registry(config: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:

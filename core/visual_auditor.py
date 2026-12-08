@@ -177,7 +177,7 @@ def _resolve_industry_meta(
     config: Optional[Dict[str, Any]],
     country_code: str,
 ) -> Tuple[str, str, str]:
-    """Resolves (industry_key, label, niche_angle) from lead and config.test_30day.industries."""
+    """Resolves (industry_key, label, niche_angle) from config['industries'] with test_30day.industries fallback."""
     cfg = config or {}
     industry_key = str(lead.get("industry_key") or "").strip()
     if not industry_key:
@@ -186,6 +186,15 @@ def _resolve_industry_meta(
             str(lead.get("business_name") or ""),
             country_code,
             cfg,
+        )
+
+    unified = cfg.get("industries")
+    if isinstance(unified, dict) and isinstance(unified.get(industry_key), dict):
+        spec = unified[industry_key]
+        return (
+            industry_key,
+            str(spec.get("label") or industry_key),
+            str(spec.get("niche_angle") or ""),
         )
 
     industries = ((cfg.get("test_30day") or {}).get("industries") or [])

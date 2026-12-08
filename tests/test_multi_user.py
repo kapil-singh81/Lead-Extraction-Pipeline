@@ -167,45 +167,43 @@ def test_multi_user_cfg_reads_tailscale_host_and_port():
     assert mu["send_lock_ttl_sec"] == 90
 
 
-def test_only_30day_dashboard_binds_tailscale_and_isolates_other_dbs(tmp_path: Path, monkeypatch):
-    from scripts import run_30day_test
+def test_only_30day_dashboard_binds_tailscale_and_sandbox_disables_live_send(tmp_path: Path, monkeypatch):
+    import copy
+    from core import qa_runner, workspaces
 
     real_cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
     assert real_cfg["multi_user"]["host"] == "127.0.0.1"
-    assert real_cfg["test_30day"]["dashboard_host"] == "0.0.0.0"
-    assert int(real_cfg["test_30day"]["dashboard_port"]) == 8001
 
-    assert run_30day_test._is_port_free("0.0.0.0", 59987) is True
-
-    db_file = str(tmp_path / "t30.db")
     captured = {}
+
+    class DummyProc:
+        def wait(self):
+            return 0
 
     def fake_popen(cmd, cwd=None, env=None):
         captured["cmd"] = cmd
         captured["env"] = env
-        return object()
+        return DummyProc()
 
-    with patch.object(run_30day_test, "pick_30day_dashboard_port", return_value=8001), patch(
-        "scripts.run_30day_test.subprocess.Popen", side_effect=fake_popen
-    ):
-        _, port = run_30day_test.start_30day_dashboard(
-            db_path=db_file,
-            screenshots_dir=str(tmp_path / "shots"),
+    with patch("core.qa_runner.subprocess.Popen", side_effect=fake_popen):
+        rc = qa_runner.launch_dashboard_for_workspace(
+            "test_30day",
+            config=real_cfg,
+            host="0.0.0.0",
+            port=8001,
             open_browser=False,
         )
 
-    assert port == 8001
+    assert rc == 0
     assert "--host" in captured["cmd"]
     host_idx = captured["cmd"].index("--host")
     assert captured["cmd"][host_idx + 1] == "0.0.0.0"
-    assert captured["env"]["TEST_30DAY_MODE"] == "1"
-    assert captured["env"]["LEAD_PIPELINE_DB"] == db_file
+    assert captured["env"]["LEAD_PIPELINE_WORKSPACE"] == "test_30day"
 
-    # Other DB tools remain locked out (403) in 30-day mode
-    t30_cfg = _load_cfg(db_file)
-    monkeypatch.setattr(dashboard, "load_config", lambda *a, **kw: t30_cfg)
-    monkeypatch.setenv("TEST_30DAY_MODE", "1")
-    monkeypatch.delenv("REAL_WORLD_TEST_MODE", raising=False)
-    client = TestClient(dashboard.app)
-    assert client.get("/api/real-world/saved-dbs").status_code == 403
-    assert client.post("/api/real-world/load", data={"name": "anything", "confirm": "1"}).status_code == 403
+    # Non-live sandboxes block /workspace/save-temp or live sends when not configured
+    sandbox_cfg = copy.deepcopy(real_cfg)
+    sandbox_cfg.setdefault("workspaces", {})["sandbox_dir"] = str(tmp_path / "sandboxes")
+    sandbox_cfg["workspaces"]["screenshots_root"] = str(tmp_path / "shots")
+    temp_ws = workspaces.create_temp_sandbox(sandbox_cfg, tag="multi_test")
+    assert temp_ws["allow_live_send"] is False
+    workspaces.cleanup_temp_sandbox(temp_ws["id"], sandbox_cfg)

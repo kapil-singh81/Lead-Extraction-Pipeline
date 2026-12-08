@@ -5,8 +5,7 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-from core import auditor, database
-from scripts.real_world_test import RealWorldTestSession
+from core import auditor, database, qa_runner
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -268,22 +267,37 @@ def test_screenshot_relative_path_formatting_and_timeout_handling(tmp_path):
     asyncio.run(run_timeout_check())
 
 
-def test_real_world_session_isolates_and_cleans_screenshots(tmp_path):
-    """RealWorldTestSession routes v3_evidence.screenshots.dir into temp_dir and wipes it on exit."""
-    base_cfg_file = tmp_path / "base_config.json"
+def test_qa_sandbox_session_isolates_and_cleans_screenshots(tmp_path):
+    """qa_runner isolates temp sandbox screenshots under screenshots_root and wipes them on exit."""
     real_cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
-    real_cfg["app"]["db_path"] = str(tmp_path / "prod.db")
-    base_cfg_file.write_text(json.dumps(real_cfg), encoding="utf-8")
+    real_cfg.setdefault("workspaces", {})["sandbox_dir"] = str(tmp_path / "sandboxes")
+    real_cfg["workspaces"]["screenshots_root"] = str(tmp_path / "shots_root")
 
     remembered_shots_dir = None
-    with RealWorldTestSession(base_config_path=str(base_cfg_file)) as session:
-        cfg_data = json.loads(Path(session.temp_cfg_path).read_text(encoding="utf-8"))
-        shots_dir = Path(cfg_data["v3_evidence"]["screenshots"]["dir"])
+
+    def fake_job_runner(job_spec, cfg):
+        nonlocal remembered_shots_dir
+        ws = cfg["workspaces"]
+        _ = ws
+        from core import workspaces
+
+        resolved = workspaces.resolve_workspace(job_spec.workspace_id, cfg)
+        shots_dir = Path(resolved["screenshot_dir"])
         remembered_shots_dir = shots_dir
-        assert shots_dir.parent == Path(session.temp_dir)
         shots_dir.mkdir(parents=True, exist_ok=True)
         (shots_dir / "lead_1.jpg").write_bytes(b"fakejpeg")
         assert (shots_dir / "lead_1.jpg").exists()
+        return {"status": "completed"}
 
+    res = qa_runner.run_qa_scrape_session(
+        query="roofers in Austin TX",
+        extract_limit=5,
+        vision_enabled=False,
+        config=real_cfg,
+        job_runner=fake_job_runner,
+        dashboard_launcher=lambda ws_id, cfg: 0,
+    )
+
+    assert res["temp_cleaned_up"] is True
     assert remembered_shots_dir is not None
     assert not remembered_shots_dir.exists()

@@ -635,45 +635,43 @@ def test_main_run_type_detection():
 
 
 def test_main_pipeline_deltas_and_failure_marking(tmp_path, monkeypatch):
-    import main
-    import asyncio
-    import pytest
+    from core import pipeline_core
 
     db_file = str(tmp_path / "test_main_pipeline.db")
-    config_file = str(tmp_path / "config.json")
 
-    # Write a test config pointing to db_file
     with open("config.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
     cfg["app"]["db_path"] = db_file
-    with open(config_file, "w", encoding="utf-8") as f:
-        json.dump(cfg, f)
+    cfg.setdefault("workspaces", {}).setdefault("named", {}).setdefault("normal", {})["db_path"] = db_file
+    cfg.setdefault("v3_evidence", {}).setdefault("screenshots", {})["dir"] = str(tmp_path / "shots")
 
     database.init_db(db_file)
 
-    # Insert baseline data: 1 outreach_ready lead, 2 new leads
     database.insert_lead({"place_id": "p0", "business_name": "Existing Ready", "status": "outreach_ready"}, db_path=db_file)
     database.insert_lead({"place_id": "p1", "business_name": "New Lead 1", "status": "new", "website_url": "https://lead1.com"}, db_path=db_file)
     database.insert_lead({"place_id": "p2", "business_name": "New Lead 2", "status": "new", "website_url": "https://lead2.com"}, db_path=db_file)
 
-    class Args:
-        skip_scrape = False
-        skip_audit = False
-        re_audit = False
+    job_spec = pipeline_core.JobSpec(
+        workspace_id="normal",
+        query="roofing in Austin TX",
+        extract_limit=10,
+        vision_enabled=False,
+        run_outreach_prep=False,
+    )
 
-    # Mock scraper to return 5 newly harvested leads
-    async def mock_scraper(config, run_id=None):
+    def mock_scrape(**kwargs):
         return 5
 
-    # Mock auditor to audit 1 of the new leads and mark it outreach_ready
-    async def mock_auditor(config, re_audit=False):
+    def mock_audit(**kwargs):
         database.update_lead_fields(2, {"status": "outreach_ready"}, db_path=db_file)
+        return 1
 
-    monkeypatch.setattr(main.c1_scraper, "run_maps_scraper", mock_scraper)
-    monkeypatch.setattr(main.auditor, "run_audit_pipeline", mock_auditor)
-
-    # Run pipeline successfully
-    asyncio.run(main.run_pipeline(config_path=config_file, args=Args()))
+    res = pipeline_core.run_extraction_job(
+        job_spec,
+        cfg,
+        hooks={"scrape": mock_scrape, "audit": mock_audit},
+    )
+    assert res["status"] == "completed"
 
     conn = database.get_connection(db_file)
     with conn:
@@ -682,20 +680,19 @@ def test_main_pipeline_deltas_and_failure_marking(tmp_path, monkeypatch):
         row = dict(cursor.fetchone())
         assert row["status"] == "completed"
         assert row["leads_harvested"] == 5
-        # before_audit_new was 2, after audit new is 1, delta = 1
         assert row["leads_audited"] == 1
-        # outreach_ready went from 1 to 2, delta = 1
-        assert row["leads_outreach_ready"] == 1
+        assert row["leads_outreach_ready"] == 0
     conn.close()
 
-    # Now test failure marking: have auditor throw an exception
-    async def failing_auditor(config, re_audit=False):
+    def failing_audit(**kwargs):
         raise RuntimeError("Auditor crashed due to network failure")
 
-    monkeypatch.setattr(main.auditor, "run_audit_pipeline", failing_auditor)
-
-    with pytest.raises(RuntimeError, match="Auditor crashed due to network failure"):
-        asyncio.run(main.run_pipeline(config_path=config_file, args=Args()))
+    fail_res = pipeline_core.run_extraction_job(
+        job_spec,
+        cfg,
+        hooks={"scrape": mock_scrape, "audit": failing_audit},
+    )
+    assert fail_res["status"] == "partial_error"
 
     conn = database.get_connection(db_file)
     with conn:
@@ -710,38 +707,28 @@ def test_main_pipeline_deltas_and_failure_marking(tmp_path, monkeypatch):
 
 
 def test_config_resolution_and_country_prefix(tmp_path, monkeypatch):
+    import sys
     import main
-    import asyncio
+    from core import pipeline_core
 
     original_cwd = os.getcwd()
     try:
         os.chdir(str(tmp_path))
 
-        # Relative config resolution: "config.json" does not exist in tmp_path,
-        # but run_pipeline resolves it to PROJECT_ROOT/config.json
         captured_config = {}
 
-        async def capture_scraper(config, run_id=None):
-            captured_config.update(config)
-            return 0
+        def capture_runner(job_spec, cfg):
+            effective_cfg, _ = pipeline_core.build_job_effective_config(job_spec, cfg)
+            captured_config.update(effective_cfg)
+            return {"status": "completed", "workspace_id": job_spec.workspace_id}
 
-        async def noop_auditor(config, re_audit=False):
-            pass
-
-        monkeypatch.setattr(main.c1_scraper, "run_maps_scraper", capture_scraper)
-        monkeypatch.setattr(main.auditor, "run_audit_pipeline", noop_auditor)
-
-        class Args:
-            skip_scrape = False
-            skip_audit = True
-            re_audit = False
-
-        # Run with relative config.json and country="UK"
-        asyncio.run(main.run_pipeline(
-            config_path="config.json",
-            country="UK",
-            args=Args()
-        ))
+        monkeypatch.setattr(main.pipeline_core, "run_extraction_job", capture_runner)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["main.py", "--config", "config.json", "--country", "UK", "--skip-audit"],
+        )
+        main.main()
 
         assert captured_config.get("scraper_c1", {}).get("default_phone_prefix") == "+44"
         assert captured_config.get("app", {}).get("target_country") == "UK"

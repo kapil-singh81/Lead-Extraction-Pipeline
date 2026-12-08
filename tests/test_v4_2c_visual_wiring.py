@@ -103,7 +103,7 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
     cfg["v3_visual_breakdown"]["capture_desktop_for_gated"] = False
     cfg["v3_ai_pitches"]["enabled"] = False
-    cfg["test_30day"]["industries"] = [cfg["test_30day"]["industries"][0]]
+    cfg["industries"] = {"us_home_services": cfg["industries"]["us_home_services"]}
     cfg["test_30day"]["leads_per_industry"] = 3
     cfg["test_30day"]["top_n_per_industry"] = 2
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = pre_cutoff_enabled

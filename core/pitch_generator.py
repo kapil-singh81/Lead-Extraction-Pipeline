@@ -947,7 +947,7 @@ def validate_ai_pitch_payload(
 
 
 def _lookup_industry_angle(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> str:
-    """Returns a 1-line industry angle from test_30day.industries when industry_key matches."""
+    """Returns a 1-line industry angle from config['industries'] (with test_30day.industries fallback)."""
     industry_key = str((lead or {}).get("industry_key") or "").strip()
     if not industry_key or industry_key == "other":
         return ""
@@ -955,6 +955,11 @@ def _lookup_industry_angle(lead: Dict[str, Any], config: Optional[Dict[str, Any]
     if cfg is None:
         from core import database
         cfg = database.get_default_config()
+    unified = (cfg or {}).get("industries")
+    if isinstance(unified, dict) and isinstance(unified.get(industry_key), dict):
+        angle = str(unified[industry_key].get("niche_angle") or "").strip()
+        if angle:
+            return _scrub_raw_jargon(angle)
     industries = ((cfg or {}).get("test_30day") or {}).get("industries") or []
     for entry in industries:
         if isinstance(entry, dict) and str(entry.get("industry_key") or "").strip() == industry_key:

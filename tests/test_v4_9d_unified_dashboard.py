@@ -91,8 +91,6 @@ def _seed_queue_lead(
 @pytest.fixture
 def unified_dash_env(tmp_path: Path, monkeypatch):
     cfg = _make_isolated_dashboard_cfg(tmp_path)
-    monkeypatch.delenv("TEST_30DAY_MODE", raising=False)
-    monkeypatch.delenv("REAL_WORLD_TEST_MODE", raising=False)
     monkeypatch.delenv("LEAD_PIPELINE_WORKSPACE", raising=False)
     monkeypatch.delenv("LEAD_PIPELINE_DB", raising=False)
     monkeypatch.delenv("LEAD_PIPELINE_DB_PATH", raising=False)

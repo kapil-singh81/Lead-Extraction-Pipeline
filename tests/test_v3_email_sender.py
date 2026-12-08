@@ -6,8 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import dashboard
-from core import database, email_sender
-from scripts.real_world_test import RealWorldTestSession
+from core import database, email_sender, pipeline_core, workspaces
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -340,13 +339,16 @@ def test_dry_run_without_credentials_and_real_world_session_guard(tmp_path, monk
     assert history[0]["sender_account"] == "dry-run@localhost"
     assert history[0]["recipient_email"] == "hello@dryrunhvac.example"
 
-    # RealWorldTestSession must force v3_email_sender.dry_run = True in generated temp config
-    session = RealWorldTestSession(base_config_path=str(PROJECT_ROOT / "config.json"), use_profile=False)
+    # Temporary QA sandboxes must disable live sending in effective workspace config
+    base_cfg = _load_real_config()
+    temp_ws = workspaces.create_temp_sandbox(base_cfg, tag="email_dry_test")
     try:
-        sess_cfg = json.loads(Path(session.temp_cfg_path).read_text(encoding="utf-8"))
-        assert sess_cfg["v3_email_sender"]["dry_run"] is True
+        assert temp_ws["allow_live_send"] is False
+        spec = pipeline_core.JobSpec(workspace_id=temp_ws["id"], query="hvac in Austin TX")
+        sess_cfg, _ = pipeline_core.build_job_effective_config(spec, base_cfg)
+        assert sess_cfg["app"]["allow_live_send"] is False
     finally:
-        session.cleanup()
+        workspaces.cleanup_temp_sandbox(temp_ws["id"], base_cfg)
 
 
 def test_load_local_env_from_tmp_path_and_pytest_skip_guard(tmp_path, monkeypatch):

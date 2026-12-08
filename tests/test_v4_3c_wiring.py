@@ -73,9 +73,7 @@ def test_run_30day_batch_executes_vision_then_reclassify_then_top_n_and_updates_
     cfg["test_30day"]["db_path"] = db_path
     cfg["test_30day"]["leads_per_industry"] = 3
     cfg["test_30day"]["top_n_per_industry"] = 2
-    cfg["test_30day"]["industries"] = [
-        next(i for i in cfg["test_30day"]["industries"] if i["industry_key"] == "us_home_services")
-    ]
+    cfg["industries"] = {"us_home_services": cfg["industries"]["us_home_services"]}
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = True
     cfg["v4_classifier"]["enabled"] = True
 

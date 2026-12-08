@@ -73,9 +73,6 @@ set "CLI_CMD=%~1"
 if /i "%CLI_CMD%"=="qa" goto prep_shifted_args
 if /i "%CLI_CMD%"=="start" goto prep_shifted_args
 if /i "%CLI_CMD%"=="pipeline" goto prep_shifted_args
-if /i "%CLI_CMD%"=="real-test" goto prep_shifted_args
-if /i "%CLI_CMD%"=="live-test" goto prep_shifted_args
-if /i "%CLI_CMD%"=="test-query" goto prep_shifted_args
 if /i "%CLI_CMD%"=="reaudit" goto prep_shifted_args
 if /i "%CLI_CMD%"=="30day" goto prep_shifted_args
 if /i "%CLI_CMD%"=="test-30day" goto prep_shifted_args
@@ -103,28 +100,18 @@ goto collect_rest_args
 if /i "%CLI_CMD%"=="qa" goto run_qa_cli
 if /i "%CLI_CMD%"=="start" goto run_pipeline_args
 if /i "%CLI_CMD%"=="pipeline" goto run_pipeline_args
-if /i "%CLI_CMD%"=="real-test" goto run_real_test_cli
-if /i "%CLI_CMD%"=="live-test" goto run_real_test_cli
-if /i "%CLI_CMD%"=="test-query" goto run_real_test_cli
 if /i "%CLI_CMD%"=="reaudit" goto run_reaudit_cli
 if /i "%CLI_CMD%"=="30day" goto run_30day_test_cli
 if /i "%CLI_CMD%"=="test-30day" goto run_30day_test_cli
 
 :run_30day_test_cli
-:: Invokes core.test_30day_runner via scripts\run_30day_test.py
-"%VENV_PY%" scripts\run_30day_test.py %REST_ARGS%
+"%VENV_PY%" -m core.test_30day_runner %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
 
 :run_qa_cli
 "%VENV_PY%" -m core.qa_runner %REST_ARGS%
-set "EXIT_CODE=!errorlevel!"
-popd
-exit /b !EXIT_CODE!
-
-:run_real_test_cli
-"%VENV_PY%" scripts\real_world_test.py %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!
@@ -291,7 +278,7 @@ call :ensure_venv_for_menu
 if errorlevel 1 goto menu
 call "venv\Scripts\activate.bat"
 cls
-"%VENV_PY%" scripts\run_30day_test.py
+"%VENV_PY%" -m core.test_30day_runner
 echo.
 pause
 goto menu

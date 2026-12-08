@@ -1774,5 +1774,173 @@
     "backup_keep_last": 7,
     "backup_min_interval_hours": 20,
     "warn_cloud_sync_path": true
+  },
+  "industries": {
+    "us_home_services": {
+      "enabled": true,
+      "label": "US Home Services",
+      "country_code": "US",
+      "search_term": "roofing contractor",
+      "cities": ["Dallas, TX", "Austin, TX", "Phoenix, AZ", "Denver, CO"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.21,
+        "conversion_leak": 0.38,
+        "trust_proof": 0.26,
+        "commercial_viability": 0.15
+      }
+    },
+    "us_med_spas": {
+      "enabled": true,
+      "label": "US Med Spas",
+      "country_code": "US",
+      "search_term": "med spa",
+      "cities": ["Miami, FL", "Scottsdale, AZ", "Austin, TX", "Nashville, TN"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.30,
+        "conversion_leak": 0.30,
+        "trust_proof": 0.25,
+        "commercial_viability": 0.15
+      }
+    },
+    "us_cosmetic_dentistry": {
+      "enabled": true,
+      "label": "US Cosmetic Dentistry",
+      "country_code": "US",
+      "search_term": "cosmetic dentist",
+      "cities": ["Houston, TX", "Charlotte, NC", "San Diego, CA", "Tampa, FL"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.30,
+        "conversion_leak": 0.30,
+        "trust_proof": 0.25,
+        "commercial_viability": 0.15
+      }
+    },
+    "us_boutique_law": {
+      "enabled": true,
+      "label": "US Boutique Law Firms",
+      "country_code": "US",
+      "search_term": "personal injury lawyer",
+      "cities": ["Atlanta, GA", "Orlando, FL", "Austin, TX", "Chicago, IL"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.21,
+        "conversion_leak": 0.38,
+        "trust_proof": 0.26,
+        "commercial_viability": 0.15
+      }
+    },
+    "in_luxury_interiors": {
+      "enabled": true,
+      "label": "India Luxury Interiors",
+      "country_code": "IN",
+      "search_term": "luxury interior designer",
+      "cities": ["Mumbai", "New Delhi", "Bengaluru", "Gurugram"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.38,
+        "conversion_leak": 0.26,
+        "trust_proof": 0.21,
+        "commercial_viability": 0.15
+      }
+    },
+    "in_b2b_manufacturing": {
+      "enabled": true,
+      "label": "India B2B Manufacturing",
+      "country_code": "IN",
+      "search_term": "industrial machinery manufacturer",
+      "cities": ["Pune", "Ahmedabad", "Chennai", "Coimbatore"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.25,
+        "conversion_leak": 0.26,
+        "trust_proof": 0.34,
+        "commercial_viability": 0.15
+      }
+    },
+    "in_aesthetic_clinics": {
+      "enabled": true,
+      "label": "India Aesthetic Clinics",
+      "country_code": "IN",
+      "search_term": "skin dermatology clinic",
+      "cities": ["Delhi", "Mumbai", "Hyderabad", "Chandigarh"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.30,
+        "conversion_leak": 0.30,
+        "trust_proof": 0.25,
+        "commercial_viability": 0.15
+      }
+    },
+    "in_boutique_resorts": {
+      "enabled": true,
+      "label": "India Boutique Resorts",
+      "country_code": "IN",
+      "search_term": "boutique resort",
+      "cities": ["Jaipur", "Udaipur", "Goa", "Rishikesh"],
+      "extract_limit": 50,
+      "top_n_cutoff": 10,
+      "scoring_weights": {
+        "visual_design": 0.38,
+        "conversion_leak": 0.26,
+        "trust_proof": 0.21,
+        "commercial_viability": 0.15
+      }
+    }
+  },
+  "workspaces": {
+    "default_workspace": "normal",
+    "sandbox_dir": "data/sandboxes",
+    "screenshot_root": "static/screenshots",
+    "erase_password_env": "DB_ERASE_PASSWORD",
+    "pre_erase_backup": true,
+    "named": {
+      "normal": {
+        "label": "Normal Extraction",
+        "db_path": "data/lead_pipeline.db",
+        "screenshot_subdir": "normal",
+        "allow_live_send": true
+      },
+      "test_30day": {
+        "label": "30-Day Test",
+        "db_path": "data/test_30day.db",
+        "screenshot_subdir": "test_30day",
+        "allow_live_send": true
+      }
+    }
+  },
+  "orchestrators": {
+    "normal": {
+      "workspace_id": "normal",
+      "default_extract_limit": 40,
+      "top_n_cutoff": null,
+      "context_refresh_every": 25,
+      "vision_enabled": true
+    },
+    "test_30day": {
+      "workspace_id": "test_30day",
+      "default_extract_limit": 50,
+      "top_n_cutoff": 10,
+      "context_refresh_every": 25,
+      "vision_enabled": true,
+      "inter_industry_delay_sec": 15
+    },
+    "real_world_qa": {
+      "workspace_id": "sandbox_temp",
+      "default_extract_limit": 10,
+      "top_n_cutoff": null,
+      "context_refresh_every": 25,
+      "vision_enabled": true,
+      "allow_live_send": false
+    }
   }
 }

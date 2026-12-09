@@ -506,32 +506,12 @@ body {
   box-shadow: var(--shadow-lg);
 }
 
-.card-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 20px;
-}
-
-.biz-identity {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .biz-name {
   font-size: 26px;
   font-weight: 800;
   letter-spacing: -0.03em;
   color: var(--text-primary);
   line-height: 1.2;
-}
-
-.biz-tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 
 .tag-badge {
@@ -2109,8 +2089,7 @@ html.dark .table-lead-row:hover td {
 /* ==========================================================================
    Dynamic Action & Channel Surfaces (Continuous Theme Variables)
    ========================================================================== */
-.btn-wa-launcher,
-.btn-wa-launch {
+.btn-wa-launcher {
   background: color-mix(in srgb, #16a34a 20%, var(--bg-card));
   color: color-mix(in srgb, #22c55e 45%, var(--text-primary));
   border: 1px solid color-mix(in srgb, #16a34a 35%, var(--bg-card));
@@ -2122,8 +2101,7 @@ html.dark .table-lead-row:hover td {
   transition: transform 0.16s ease, background-color 0.16s ease;
 }
 
-.btn-wa-launcher:hover,
-.btn-wa-launch:hover {
+.btn-wa-launcher:hover {
   background: #16a34a;
   color: #ffffff;
   border-color: #15803d;
@@ -2165,12 +2143,6 @@ html.dark .table-lead-row:hover td {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.pitch-meta-tags {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
 }
 
 .meta-tag {
@@ -2813,16 +2785,8 @@ html.dark .table-lead-row:hover td {
 }
 
 /* ==========================================================================
-   v3 Cockpit: Dual-Axis Badges, Mobile Screenshot Preview & Visual Triage
+   Cockpit Badges, Screenshot Preview & Visual Triage
    ========================================================================== */
-.v3-badges-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-}
-
 .tier-badge {
   display: inline-flex;
   align-items: center;
@@ -2857,31 +2821,6 @@ html.dark .table-lead-row:hover td {
   border-color: var(--border-color);
 }
 
-.axis-score-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  background: var(--accent-tint);
-  color: color-mix(in srgb, var(--accent-primary) 55%, var(--text-primary));
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 32%, var(--bg-card));
-}
-
-.maturity-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-}
-
 .ad-signal-badge {
   display: inline-flex;
   align-items: center;
@@ -2893,54 +2832,6 @@ html.dark .table-lead-row:hover td {
   background: color-mix(in srgb, #ea580c 18%, var(--bg-card));
   color: color-mix(in srgb, #f97316 48%, var(--text-primary));
   border: 1px solid color-mix(in srgb, #ea580c 34%, var(--bg-card));
-}
-
-.v3-evidence-panel {
-  display: grid;
-  grid-template-columns: 180px 1fr;
-  gap: 16px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 14px 16px;
-  margin-top: 14px;
-  margin-bottom: 14px;
-}
-
-.v3-evidence-panel.is-drawer {
-  grid-template-columns: 220px 1fr;
-}
-
-@media (max-width: 720px) {
-
-  .v3-evidence-panel,
-  .v3-evidence-panel.is-drawer {
-    grid-template-columns: 1fr;
-  }
-}
-
-.v3-evidence-left {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.v3-evidence-right {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.screenshot-preview-box {
-  width: 100%;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .screenshot-trigger-btn {
@@ -2956,14 +2847,6 @@ html.dark .table-lead-row:hover td {
   display: block;
   width: 100%;
   max-height: 210px;
-  object-fit: cover;
-  object-position: top center;
-}
-
-.screenshot-drawer-img {
-  display: block;
-  width: 100%;
-  max-height: 320px;
   object-fit: cover;
   object-position: top center;
 }
@@ -3023,17 +2906,6 @@ html.dark .table-lead-row:hover td {
   background: color-mix(in srgb, #16a34a 20%, var(--bg-card));
   border-color: color-mix(in srgb, #16a34a 45%, var(--bg-card));
   color: color-mix(in srgb, #22c55e 45%, var(--text-primary));
-}
-
-.receipts-list {
-  margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-primary);
-  line-height: 1.45;
 }
 
 .receipts-empty {
@@ -3960,18 +3832,6 @@ html.dark .table-lead-row:hover td {
   gap: 20px;
 }
 
-.analytics-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-}
-
-@media (max-width: 900px) {
-  .analytics-kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 .analytics-kpi-card {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
@@ -4007,44 +3867,6 @@ html.dark .table-lead-row:hover td {
 .analytics-sub-meta {
   font-size: 11px;
   color: var(--text-muted);
-}
-
-.funnel-bars-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.funnel-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.funnel-label-col {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-primary);
-}
-
-.funnel-track {
-  width: 100%;
-  height: 10px;
-  background: var(--bg-subtle);
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-}
-
-.funnel-fill {
-  height: 100%;
-  background: var(--accent-primary);
-  border-radius: var(--radius-pill);
-  transition: width 0.25s ease;
-}
-
-.funnel-fill.stage-closed_won {
-  background: #16a34a;
 }
 
 .analytics-two-col {
@@ -4197,20 +4019,6 @@ html.dark .table-lead-row:hover td {
 
 .btn-send-email-trigger:hover {
   background: var(--btn-primary-hover) !important;
-}
-
-.v2-backup-panel {
-  margin-top: 2px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
-}
-
-.v2-backup-panel[hidden] {
-  display: none;
-}
-
-.v2-backup-panel .pitch-cockpit-section {
-  margin-top: 0;
 }
 
 .email-modal-backdrop {
@@ -4457,15 +4265,6 @@ html.dark .table-lead-row:hover td {
 }
 
 /* Step 9: Compact 1-Click Re-Audit Trigger & Non-Blocking Error Banner */
-.v3-evidence-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 6px;
-}
-
 .btn-reaudit {
   display: inline-flex;
   align-items: center;

@@ -249,12 +249,13 @@ def test_analytics_html_renders_v4_tables_filters_and_preserves_legacy(isolated_
     assert resp.status_code == 200
     html = resp.text
 
-    # Preserves legacy v3 sections
-    assert "Deal Pipeline &amp; Strategy Analytics" in html
-    assert "Conversion Funnel" in html
-    assert "Performance by Outreach Channel" in html
+    # Legacy v3 top-half sections are retired
+    assert "Deal Pipeline &amp; Strategy Analytics" not in html
+    assert "Conversion Funnel" not in html
+    assert "Performance by Outreach Channel" not in html
 
     # Renders v4 header & lookback filter links
+    assert "v4 Pipeline &amp; Conversion Analytics" in html
     assert "v4 Pipeline &amp; 30-Day Conversion Analytics" in html
     assert 'href="/analytics"' in html
     assert "All Time" in html

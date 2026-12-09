@@ -231,7 +231,7 @@ def test_cockpit_renders_v3_and_legacy_v2_leads_and_tier_filter(v3_cockpit_env):
     v3_drawer = client.get(f"/api/leads/{v3_id}/modal")
     assert v3_drawer.status_code == 200
     assert "Meta Ad Library" in v3_drawer.text
-    assert "footer copyright still reads 2017." in v3_drawer.text
+    assert "Re-audit this lead to generate v4 diagnosis signals." in v3_drawer.text
 
     v2_drawer = client.get(f"/api/leads/{v2_id}/modal")
     assert v2_drawer.status_code == 200

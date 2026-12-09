@@ -487,18 +487,11 @@ def test_contacted_table_multi_channel_icons_and_reply_analytics(tmp_path, monke
     )
     assert resp_reply.status_code == 200
 
-    resp_analytics = client.get("/api/analytics/replies")
-    assert resp_analytics.status_code == 200
-    analytics = resp_analytics.json()
-
-    assert analytics["total_replied_leads"] == 1
-    assert analytics["by_channel"]["email"]["replied_leads"] == 1
-    assert analytics["by_channel"]["form"]["replied_leads"] == 0
-    assert analytics["by_channel"]["facebook"]["replied_leads"] == 0
-
-    assert analytics["by_strategy"]["naive_curiosity"]["replied_leads"] == 1
-    assert analytics["by_strategy"]["local_contrast"]["replied_leads"] == 0
-    assert analytics["by_strategy"]["accusation_audit"]["replied_leads"] == 0
+    c_stats = database.get_contacted_stats(db_path=test_db, cfg=cfg_copy)
+    assert c_stats["channel_replies"]["email"]["replied_leads"] == 1
+    assert c_stats["channel_replies"]["email"]["reply_rate_pct"] == 100.0
+    assert c_stats["channel_replies"]["form"]["reply_rate_pct"] == 0.0
+    assert c_stats["channel_replies"]["facebook"]["reply_rate_pct"] == 0.0
 
     client.post(
         f"/api/leads/{lead_id}/action",
@@ -511,7 +504,6 @@ def test_contacted_table_multi_channel_icons_and_reply_analytics(tmp_path, monke
             "stay": "drawer",
         },
     )
-    analytics_after = client.get("/api/analytics/replies").json()
-    assert analytics_after["total_replied_leads"] == 1
-    assert analytics_after["by_channel"]["email"]["replied_leads"] == 1
-    assert analytics_after["by_strategy"]["naive_curiosity"]["replied_leads"] == 1
+    c_stats_after = database.get_contacted_stats(db_path=test_db, cfg=cfg_copy)
+    assert c_stats_after["channel_replies"]["email"]["replied_leads"] == 1
+    assert c_stats_after["channel_replies"]["email"]["reply_rate_pct"] == 100.0

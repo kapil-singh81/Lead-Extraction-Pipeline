@@ -13,6 +13,15 @@
     <h2>{{ lead.business_name }}</h2>
     <div class="drawer-tags">
       <span class="status-badge {{ lead.status }}">{{ lead.status | replace('_', ' ') }}</span>
+      {% if lead.lead_lane %}
+      <span class="v4-lane-pill lane-{{ lead.lead_lane }}">{{ lead.v4_lane_label }}</span>
+      {% endif %}
+      {% if lead.v4_diagnosis_label %}
+      <span class="v4-diag-pill">{{ lead.v4_diagnosis_label }}</span>
+      {% endif %}
+      {% if lead.v4_confidence_label %}
+      <span class="v4-conf-pill conf-{{ lead.fault_confidence | default('low_unverified') }}">{{ lead.v4_confidence_label }}</span>
+      {% endif %}
       {% if lead.rating and lead.rating > 0 %}
       <span class="tag-badge rating">★ {{ "%.1f"|format(lead.rating) }} ({{ lead.review_count | default(0) }}
         reviews)</span>
@@ -23,9 +32,17 @@
         🗺️ Google Maps ↗
       </a>
       {% endif %}
-      <span class="priority-badge-sm">Priority {{ lead.priority_score | default(0.0) }}</span>
+      <span class="priority-badge-sm">{{ "Opportunity" if lead.lead_lane else "Priority" }} {{ lead.v4_display_score if lead.v4_display_score is defined else (lead.priority_score | default(0.0)) }}</span>
+      {% for plat in (lead.ad_platforms or []) %}
+      <span class="ad-signal-badge ad-{{ plat.key }}">📣 {{ plat.label }}</span>
+      {% endfor %}
+      {% if lead.deal_stage_label %}
+      <span class="deal-stage-pill stage-{{ lead.deal_stage }}">{{ lead.deal_stage_label }}</span>
+      {% endif %}
+      {% if lead.is_followup_due %}
+      <span class="followup-due-pill">⏰ Due {{ lead.next_followup_at[:10] }}</span>
+      {% endif %}
     </div>
-    {% include "partials/_v3_badges.html" %}
   </div>
   <div style="display: flex; align-items: center; gap: 8px;">
     <button type="button" class="btn-edit-trigger icon-only" id="btn-drawer-edit-trigger-{{ lead.id }}"
@@ -71,9 +88,171 @@
       {% endif %}
     </div>
 
-    <!-- v3 Visual Evidence, Triage, Receipts & Ad Proof -->
-    {% set is_drawer_view = true %}
-    {% include "partials/_v3_evidence.html" %}
+    <!-- v4 Visual Capture Switcher, Diagnosis & Ad Proof -->
+    {% set shot_ver = (lead.updated_at or lead.screenshot_path or '') | string | urlencode %}
+    {% set has_v4_diag = lead.lead_lane or (lead.v4_visual and lead.v4_visual | length > 0) or (lead.v4_conversion_probe and lead.v4_conversion_probe | length > 0) or (lead.v4_top_faults and lead.v4_top_faults | length > 0) %}
+    <div class="v4-evidence-grid">
+      <div class="v4-capture-col">
+        <div class="v4-capture-header">
+          <div class="v4-capture-tabs" role="tablist" aria-label="Screenshot viewport selector">
+            <button type="button" class="v4-cap-tab active" data-screenshot-tab="mobile">Mobile</button>
+            <button type="button" class="v4-cap-tab" data-screenshot-tab="desktop" {% if not lead.has_desktop_screenshot %}disabled title="Desktop capture unavailable"{% endif %}>Desktop</button>
+          </div>
+          <button type="button"
+                  class="btn-reaudit"
+                  id="btn-reaudit-drawer-{{ lead.id }}"
+                  hx-post="/leads/{{ lead.id }}/reaudit"
+                  hx-vals='{"is_drawer": "true", "in_grid": "false", "is_contacted_page": "false"}'
+                  hx-target="#lead-drawer-content"
+                  hx-swap="innerHTML"
+                  hx-disabled-elt="this"
+                  hx-indicator="#reaudit-indicator-drawer-{{ lead.id }}"
+                  title="Re-run audit, screenshot capture &amp; v4 scoring">
+            <span class="reaudit-idle-label">🔄 Re-Audit</span>
+            <span class="reaudit-indicator htmx-indicator" id="reaudit-indicator-drawer-{{ lead.id }}">Re-auditing...</span>
+          </button>
+        </div>
+        {% if reaudit_error %}
+        <div class="reaudit-warning-banner" role="alert">⚠️ {{ reaudit_error }}</div>
+        {% endif %}
+
+        <div data-screenshot-panel="mobile">
+          {% if lead.has_screenshot %}
+          <button type="button"
+                  class="screenshot-trigger-btn v4-capture-btn"
+                  data-shot-url="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                  data-shot-title="{{ lead.business_name }} — Mobile"
+                  data-lightbox-src="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                  data-lightbox-title="{{ lead.business_name }} — Mobile"
+                  onclick="if(!document.getElementById('v4-screenshot-lightbox')){openScreenshotModal(this);}"
+                  title="Open mobile screenshot preview">
+            <img src="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                 alt="{{ lead.business_name }} mobile screenshot"
+                 class="screenshot-thumb v4-capture-img"
+                 loading="lazy">
+            <span class="v4-zoom-hint">Click to zoom</span>
+          </button>
+          {% else %}
+          <div class="screenshot-placeholder">
+            <span>🖼️</span>
+            <span>No mobile screenshot</span>
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="v4-hidden" data-screenshot-panel="desktop">
+          {% if lead.has_desktop_screenshot and lead.v4_desktop_screenshot_url %}
+          <button type="button"
+                  class="screenshot-trigger-btn v4-capture-btn"
+                  data-shot-url="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                  data-shot-title="{{ lead.business_name }} — Desktop"
+                  data-lightbox-src="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                  data-lightbox-title="{{ lead.business_name }} — Desktop Full Page"
+                  onclick="if(!document.getElementById('v4-screenshot-lightbox')){openScreenshotModal(this);}"
+                  title="Open full-height desktop screenshot">
+            <img src="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                 alt="{{ lead.business_name }} desktop screenshot"
+                 class="v4-desktop-capture-img"
+                 loading="lazy">
+            <span class="v4-zoom-hint">Click to zoom</span>
+          </button>
+          {% else %}
+          <div class="screenshot-placeholder">
+            <span>🖥️</span>
+            <span>No desktop screenshot</span>
+          </div>
+          {% endif %}
+        </div>
+
+        {% include "partials/_visual_triage.html" %}
+      </div>
+
+      <div class="v4-diagnosis-col">
+        {% if has_v4_diag %}
+          <div class="section-label" style="margin-bottom: 2px;">
+            <span>🔬</span> Business Diagnosis &amp; Conversion Probe
+          </div>
+
+          {% if lead.lead_lane == 'lane_quarantine_blocked' %}
+          <div class="v4-lane-notice">
+            Blocked / Quarantine: {{ lead.fault_confidence | default(lead.audit_confidence | default('bot_gated')) }} — inspect manually before pitching.
+          </div>
+          {% elif lead.lead_lane == 'lane_no_site_or_broken' %}
+          <div class="v4-lane-notice">
+            Access Diagnosis: {{ lead.v4_diagnosis_label | default('No-Site / Broken') }}
+          </div>
+          {% endif %}
+
+          {% if lead.v4_visual or (lead.v4_score_breakdown and lead.v4_score_breakdown.axes) %}
+          <div class="v4-score-strip">
+            {% if lead.v4_visual %}
+              {% if lead.v4_visual.luxury_aesthetic_score is defined %}
+              <span class="v4-axis-chip">Luxury {{ lead.v4_visual.luxury_aesthetic_score }}/10</span>
+              {% elif lead.v4_visual.luxury_fit_score is defined %}
+              <span class="v4-axis-chip">Luxury {{ lead.v4_visual.luxury_fit_score }}/10</span>
+              {% endif %}
+              {% if lead.v4_visual.first_impression_clarity_score is defined %}
+              <span class="v4-axis-chip">5s Clarity {{ lead.v4_visual.first_impression_clarity_score }}/10</span>
+              {% endif %}
+              {% if lead.v4_visual.visual_trust_impression %}
+              <span class="v4-axis-chip">{{ lead.v4_visual.visual_trust_impression | replace('_', ' ') | title }}</span>
+              {% endif %}
+            {% endif %}
+            {% if lead.v4_score_breakdown and lead.v4_score_breakdown.axes %}
+              {% set ax = lead.v4_score_breakdown.axes %}
+              {% if ax.commercial_viability is defined %}<span class="v4-axis-chip">Viability {{ ax.commercial_viability }}</span>{% endif %}
+              {% if ax.visual_luxury_gap is defined %}<span class="v4-axis-chip">Visual Gap {{ ax.visual_luxury_gap }}</span>{% endif %}
+              {% if ax.conversion_flow_pain is defined %}<span class="v4-axis-chip">Conv Pain {{ ax.conversion_flow_pain }}</span>{% endif %}
+              {% if ax.industry_trust_gap is defined %}<span class="v4-axis-chip">Trust Gap {{ ax.industry_trust_gap }}</span>{% endif %}
+            {% endif %}
+          </div>
+          {% endif %}
+
+          {% set cp = lead.v4_conversion_probe or {} %}
+          {% set vh = lead.v4_visual_hygiene or {} %}
+          {% set mc = (lead.v4_business_faults_blob.maps_cross_check if lead.v4_business_faults_blob and lead.v4_business_faults_blob.maps_cross_check is defined else {}) %}
+          <div class="v4-probe-strip">
+            {% if cp.ota_commission_leak %}<span class="v4-probe-pill is-warn">OTA Leak</span>{% endif %}
+            {% if cp.dead_cta %}<span class="v4-probe-pill is-warn">Dead CTA</span>{% endif %}
+            {% if cp.login_wall_detected %}<span class="v4-probe-pill is-warn">Login Wall</span>{% endif %}
+            {% if cp.interrogation_form_wall %}<span class="v4-probe-pill is-warn">Form Wall</span>{% endif %}
+            {% if cp and cp.after_hours_capture_present is defined and not cp.after_hours_capture_present %}<span class="v4-probe-pill is-warn">No After-Hours</span>{% endif %}
+            {% if vh.obscured_cta %}<span class="v4-probe-pill is-warn">Obscured CTA</span>{% endif %}
+            {% if mc.phone_mismatch %}<span class="v4-probe-pill is-warn">Phone Mismatch</span>{% endif %}
+            {% if cp.booking_iframe_detected or cp.booking_engine_detected %}<span class="v4-probe-pill is-ok">Booking Iframe</span>{% endif %}
+            {% if lead.whatsapp_url %}<span class="v4-probe-pill is-ok">WhatsApp Ready</span>{% endif %}
+          </div>
+
+          {% if lead.v4_top_faults and lead.v4_top_faults | length > 0 %}
+          <ul class="v4-top-faults-list">
+            {% for f_msg in lead.v4_top_faults %}
+            <li>{{ f_msg }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        {% else %}
+          <div class="section-label" style="margin-bottom: 6px;">
+            <span>🔬</span> Business Diagnosis
+          </div>
+          <div class="receipts-empty">Re-audit this lead to generate v4 diagnosis signals.</div>
+        {% endif %}
+
+        {% if lead.ad_proof_urls and (lead.ad_proof_urls.meta_ad_library or lead.ad_proof_urls.google_ads_transparency) %}
+        <div class="ad-proof-links" style="margin-top: auto;">
+          {% if lead.ad_proof_urls.meta_ad_library %}
+          <a href="{{ lead.ad_proof_urls.meta_ad_library }}" target="_blank" rel="noopener noreferrer" class="proof-link-btn">
+            Meta Ad Library ↗
+          </a>
+          {% endif %}
+          {% if lead.ad_proof_urls.google_ads_transparency %}
+          <a href="{{ lead.ad_proof_urls.google_ads_transparency }}" target="_blank" rel="noopener noreferrer" class="proof-link-btn">
+            Google Ads Transparency ↗
+          </a>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
 
     {% if lead.visual_breakdown %}
     <!-- Gated Gemini Vision Breakdown -->

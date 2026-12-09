@@ -165,118 +165,8 @@ def test_deal_stage_progression_sentinel_and_validation(tmp_path, monkeypatch):
     assert client.post(f"/leads/{lead_id}/deal-stage", data={"deal_stage": "contacted", "next_followup_at": "not-a-date"}).status_code == 400
 
 
-def test_v3_analytics_summary_and_route_on_empty_and_populated_db(tmp_path, monkeypatch):
-    """Verifies analytics zero-division safety on empty DB and exact aggregations on populated mixed DB."""
-    db_file = str(tmp_path / "analytics.db")
-    database.init_db(db_file)
-
-    real_cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
-    real_cfg["app"]["db_path"] = db_file
-    monkeypatch.setattr(dashboard, "load_config", lambda *args, **kwargs: real_cfg)
-
-    client = TestClient(dashboard.app)
-
-    # 1. Empty DB safety
-    empty_summary = database.get_v3_analytics_summary(db_path=db_file, cfg=real_cfg)
-    assert empty_summary["kpis"]["total_contacted"] == 0
-    assert empty_summary["kpis"]["reply_rate_pct"] == 0.0
-    assert empty_summary["kpis"]["total_won_revenue"] == 0.0
-    assert client.get("/analytics").status_code == 200
-
-    # 2. Seed mixed leads:
-    # Lead A: Tier 1, established_defense, closed_won $2500, multi-touch ai_vision
-    l_won = database.insert_lead(
-        {
-            "place_id": "ChIJ_an_won",
-            "business_name": "Won Roofing",
-            "city": "Dallas",
-            "status": "outreach_ready",
-            "deal_tier": "tier_1_rebuild",
-            "maturity_segment": "established_defense",
-        },
-        db_path=db_file,
-    )
-    database.log_outreach(l_won, "email", outcome="sent", message_sent="[local_contrast] p1", strategy="ai_vision", cfg=real_cfg, db_path=db_file)
-    database.log_outreach(l_won, "whatsapp", outcome="replied", message_sent="[local_contrast] p2", strategy="ai_vision", cfg=real_cfg, db_path=db_file)
-    database.update_lead_deal_stage(l_won, "closed_won", deal_value=2500.0, cfg=real_cfg, db_path=db_file)
-
-    # Lead B: Tier 2, growth_stage, closed_lost (must NOT inflate mockup/call/won counts!)
-    l_lost = database.insert_lead(
-        {
-            "place_id": "ChIJ_an_lost",
-            "business_name": "Lost Plumbing",
-            "status": "outreach_ready",
-            "deal_tier": "tier_2_patch_only",
-            "maturity_segment": "growth_stage",
-        },
-        db_path=db_file,
-    )
-    database.log_outreach(l_lost, "email", outcome="sent", message_sent="[naive_curiosity] p1", strategy="v2_template", cfg=real_cfg, db_path=db_file)
-    database.update_lead_deal_stage(l_lost, "closed_lost", cfg=real_cfg, db_path=db_file)
-
-    # Lead C: Legacy v2 contacted lead with overdue follow-up
-    l_due = database.insert_lead(
-        {
-            "place_id": "ChIJ_an_due",
-            "business_name": "Due HVAC",
-            "city": "Plano",
-            "status": "contacted",
-        },
-        db_path=db_file,
-    )
-    database.update_lead_deal_stage(l_due, "contacted", next_followup_at="2025-01-15", cfg=real_cfg, db_path=db_file)
-
-    # Lead D: Active mockup_sent
-    l_mock = database.insert_lead(
-        {
-            "place_id": "ChIJ_an_mock",
-            "business_name": "Mockup Dental",
-            "status": "outreach_ready",
-            "deal_tier": "tier_1_rebuild",
-            "maturity_segment": "growth_stage",
-        },
-        db_path=db_file,
-    )
-    database.log_outreach(l_mock, "email", outcome="replied", message_sent="[reciprocity] r1", strategy="ai_text", cfg=real_cfg, db_path=db_file)
-    database.update_lead_deal_stage(l_mock, "mockup_sent", cfg=real_cfg, db_path=db_file)
-
-    summary = database.get_v3_analytics_summary(db_path=db_file, cfg=real_cfg)
-    k = summary["kpis"]
-    assert k["total_contacted"] == 4
-    assert k["total_replied"] == 2
-    assert k["total_mockup_sent"] == 2  # l_won + l_mock (l_lost excluded!)
-    assert k["total_call_booked"] == 1  # l_won
-    assert k["total_closed_won"] == 1
-    assert k["total_closed_lost"] == 1
-    assert k["active_pipeline_count"] == 1  # l_mock
-    assert k["total_won_revenue"] == 2500.0
-    assert k["avg_won_deal_value"] == 2500.0
-    assert k["reply_rate_pct"] == 50.0
-    assert k["win_rate_pct"] == 25.0
-
-    # Multi-touch ai_vision lead counted as 2 touches, 1 unique lead, 1 reply, 1 won
-    strat_map = {s["key"]: s for s in summary["by_strategy"]}
-    assert strat_map["ai_vision"]["touches"] == 2
-    assert strat_map["ai_vision"]["unique_leads"] == 1
-    assert strat_map["ai_vision"]["replies"] == 1
-    assert strat_map["ai_vision"]["won_count"] == 1
-
-    tier_map = {t["key"]: t for t in summary["by_deal_tier"]}
-    assert tier_map["tier_1_rebuild"]["contacted"] == 2
-    assert tier_map["tier_1_rebuild"]["won_revenue"] == 2500.0
-
-    assert summary["due_followups_count"] == 1
-    assert summary["due_followups"][0]["business_name"] == "Due HVAC"
-
-    resp = client.get("/analytics")
-    assert resp.status_code == 200
-    assert "$2500.00" in resp.text
-    assert "Due HVAC" in resp.text
-    assert f'/api/leads/{l_due}/modal' in resp.text
-
-
-def test_explicit_followup_preserved_on_replied_call_booked_and_stage_precedence_in_analytics(tmp_path):
-    """Explicit YYYY-MM-DD next_followup_at persists on replied/call_booked while terminal stages always clear; stage overrides legacy status."""
+def test_explicit_followup_preserved_on_replied_call_booked_and_terminal_clearing(tmp_path):
+    """Explicit YYYY-MM-DD next_followup_at persists on replied/call_booked while terminal stages always clear."""
     db_file = str(tmp_path / "followup_precedence.db")
     database.init_db(db_file)
     cfg = json.loads((PROJECT_ROOT / "config.json").read_text(encoding="utf-8"))
@@ -313,11 +203,7 @@ def test_explicit_followup_preserved_on_replied_call_booked_and_stage_precedence
         db_path=db_file,
     )
     assert lost_id > 0
-    summary = database.get_v3_analytics_summary(db_path=db_file, cfg=cfg)
-    k = summary["kpis"]
-    assert k["total_closed_won"] == 1
-    assert k["total_closed_lost"] == 1
-    assert k["total_won_revenue"] == 1800.0
+    assert database.get_lead_by_id(lost_id, db_path=db_file)["deal_stage"] == "closed_lost"
 
 
 def test_multichannel_channel_status_and_isolated_reply_rate(tmp_path, monkeypatch):
@@ -395,24 +281,6 @@ def test_multichannel_channel_status_and_isolated_reply_rate(tmp_path, monkeypat
         assert ch_map[untouched]["outcome"] == "sent"
         assert ch_map[untouched]["has_replied"] is False
 
-    # Verify /analytics summary & contacted_stats strictly isolate reply rate to WhatsApp only
-    summary = database.get_v3_analytics_summary(db_path=db_file, cfg=cfg)
-    by_ch = {row["key"]: row for row in summary["by_channel"]}
-    assert by_ch["whatsapp"]["unique_leads"] == 1
-    assert by_ch["whatsapp"]["replies"] == 1
-    assert by_ch["whatsapp"]["reply_rate_pct"] == 100.0
-    for sibling in ("facebook", "email", "form"):
-        assert by_ch[sibling]["unique_leads"] == 1
-        assert by_ch[sibling]["replies"] == 0
-        assert by_ch[sibling]["no_reply"] == 1
-        assert by_ch[sibling]["reply_rate_pct"] == 0.0
-
-    # Strategy attribution in /analytics must ALSO credit only ai_vision (not v2_template or manual)
-    by_strat = {row["key"]: row for row in summary["by_strategy"]}
-    assert by_strat["ai_vision"]["replies"] == 1
-    assert by_strat["v2_template"]["replies"] == 0
-    assert by_strat["manual"]["replies"] == 0
-
     # Contacted KPIs keep total==sum partition AND expose strict multi-channel reply rates
     c_stats = database.get_contacted_stats(db_path=db_file, cfg=cfg)
     assert c_stats["channel_replies"]["whatsapp"]["reply_rate_pct"] == 100.0
@@ -420,11 +288,10 @@ def test_multichannel_channel_status_and_isolated_reply_rate(tmp_path, monkeypat
     assert c_stats["channel_replies"]["facebook"]["reply_rate_pct"] == 0.0
     assert c_stats["channel_replies"]["form"]["reply_rate_pct"] == 0.0
 
-    # /analytics HTML renders Performance by Outreach Channel table
+    # /analytics HTML renders cleanly in v4-only mode
     an_page = client.get("/analytics")
     assert an_page.status_code == 200
-    assert "Performance by Outreach Channel" in an_page.text
-    assert "100.0%" in an_page.text
+    assert "v4 Pipeline &amp; Conversion Analytics" in an_page.text
 
     # 5. Flipping WhatsApp back to no_answer clears the reply & restores 0.0% without ghost rows
     fix_resp = client.post(
@@ -433,7 +300,6 @@ def test_multichannel_channel_status_and_isolated_reply_rate(tmp_path, monkeypat
     )
     assert fix_resp.status_code == 200
     assert database.get_lead_by_id(lead_id, db_path=db_file)["deal_stage"] == "contacted"
-    summary_after = database.get_v3_analytics_summary(db_path=db_file, cfg=cfg)
-    by_ch_after = {row["key"]: row for row in summary_after["by_channel"]}
-    assert by_ch_after["whatsapp"]["replies"] == 0
-    assert by_ch_after["whatsapp"]["reply_rate_pct"] == 0.0
+    c_stats_after = database.get_contacted_stats(db_path=db_file, cfg=cfg)
+    assert c_stats_after["channel_replies"]["whatsapp"]["replied_leads"] == 0
+    assert c_stats_after["channel_replies"]["whatsapp"]["reply_rate_pct"] == 0.0

@@ -210,7 +210,9 @@ def test_dashboard_reaudit_endpoint_card_drawer_404_and_graceful_error(tmp_path,
     assert drawer_resp.status_code == 200
     assert 'id="lead-drawer-content"' not in drawer_resp.text  # innerHTML fragment
     assert 'id="btn-reaudit-drawer-' in drawer_resp.text
-    assert "Tier 1 Rebuild" in drawer_resp.text or "tier_1_rebuild" in drawer_resp.text
+    assert "Re-audit complete" in drawer_resp.text
+    assert "Reaudit UI Roofing" in drawer_resp.text
+    assert "88.5" in drawer_resp.text
 
     # 4. Graceful error degradation when Playwright fails
     def failing_reaudit(*args, **kwargs):

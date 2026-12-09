@@ -3937,15 +3937,6 @@ def _enrich_v4_analytics_labels(analytics: Dict[str, Any], config: Dict[str, Any
     return out
 
 
-@app.get("/api/analytics/replies")
-async def get_reply_analytics_endpoint(request: Request):
-    """Returns reply counts grouped by channel and outreach strategy from outreach_log history."""
-    cfg = load_config()
-    active_ws = resolve_request_workspace(request, cfg)
-    reply_outcomes = cfg.get("outreach_channels", {}).get("reply_outcomes", ["replied"])
-    return database.get_reply_analytics(reply_outcomes=reply_outcomes, db_path=active_ws["db_path"])
-
-
 @app.get("/api/v4/health")
 async def get_v4_health_endpoint(request: Request):
     """Read-only v4 preflight health, schema, dependencies, backups, and key-count endpoint."""
@@ -3989,18 +3980,17 @@ async def get_v4_analytics_endpoint(
 
 
 @app.get("/analytics", response_class=HTMLResponse)
-async def get_v3_analytics_view(
+async def get_v4_analytics_view(
     request: Request,
     days: Optional[str] = None,
     ref_date: Optional[str] = None,
 ):
-    """Renders the v3 Deal Pipeline, Strategy Attribution, and v4 Conversion analytics page."""
+    """Renders the unified v4 Pipeline & 30-Day Conversion analytics page."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
     daily_size = get_daily_queue_size(cfg)
 
-    analytics = database.get_v3_analytics_summary(db_path=db_path, cfg=cfg)
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
 
@@ -4022,13 +4012,8 @@ async def get_v3_analytics_view(
         cfg,
         active_ws,
         {
-            "analytics": analytics,
             "v4_analytics": v4_analytics,
             "active_days": parsed_days,
-            "tier_labels": _DEAL_TIER_LABELS,
-            "maturity_labels": _MATURITY_LABELS,
-            "stage_labels": _DEAL_STAGE_LABELS,
-            "strategy_labels": _STRATEGY_LABELS,
             "stats": stats,
             "done_today": queue_data.get("done_today", 0),
             "daily_queue_size": daily_size,

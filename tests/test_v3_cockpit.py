@@ -212,11 +212,10 @@ def test_cockpit_renders_v3_and_legacy_v2_leads_and_tier_filter(v3_cockpit_env):
     q_resp = client.get("/")
     assert q_resp.status_code == 200
     assert "V3 Premier Roofing" in q_resp.text
-    assert "Tier 1 Rebuild" in q_resp.text
-    assert "B: 75 | R: 60" in q_resp.text
-    assert "Established Defense" in q_resp.text
+    assert 'class="tier-badge' not in q_resp.text
+    assert "B: 75 | R: 60" not in q_resp.text
     assert "Google Ads" in q_resp.text
-    assert "footer copyright still reads 2017." in q_resp.text
+    assert "Re-audit this lead to generate v4 diagnosis signals." in q_resp.text
     assert f"/leads/{v3_id}/screenshot" in q_resp.text
     assert "openScreenshotModal(this)" in q_resp.text
     assert 'id="screenshot-lightbox-modal"' in q_resp.text

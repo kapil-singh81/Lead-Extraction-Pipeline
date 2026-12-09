@@ -18,86 +18,7 @@ def _load_cfg(db_file: str, shots_dir: str) -> dict:
     return cfg
 
 
-def test_get_legacy_v2_leads_for_reaudit_filtering(tmp_path):
-    db_file = str(tmp_path / "legacy_filter.db")
-    database.init_db(db_file)
-
-    # 1. Legacy Path A (has website, missing v3 fields) -> MUST be selected
-    id_legacy_a = database.insert_lead(
-        {
-            "place_id": "leg:a1",
-            "business_name": "Legacy Path A Roofing",
-            "website_url": "https://legacya.example.com",
-            "status": "outreach_ready",
-            "priority_score": 85.0,
-        },
-        db_path=db_file,
-    )
-
-    # 2. Legacy Path B (no website, missing deal_tier) -> MUST be selected once
-    id_legacy_b = database.insert_lead(
-        {
-            "place_id": "leg:b1",
-            "business_name": "Legacy Path B Electric",
-            "website_url": "",
-            "status": "outreach_ready",
-            "priority_score": 60.0,
-        },
-        db_path=db_file,
-    )
-
-    # 3. Upgraded Path B (no website, has deal_tier, still no screenshot) -> MUST NOT re-select
-    database.insert_lead(
-        {
-            "place_id": "leg:b2",
-            "business_name": "Upgraded Path B Electric",
-            "website_url": None,
-            "status": "outreach_ready",
-            "deal_tier": "starter_site",
-            "priority_score": 65.0,
-        },
-        db_path=db_file,
-    )
-
-    # 4. Fully upgraded v3 Path A -> MUST NOT be selected
-    database.insert_lead(
-        {
-            "place_id": "leg:a2",
-            "business_name": "Complete v3 HVAC",
-            "website_url": "https://complete.example.com",
-            "status": "outreach_ready",
-            "deal_tier": "tier_1_rebuild",
-            "audit_receipts_json": '["[FAIL] Slow"]',
-            "screenshot_path": "data/screenshots/lead_complete.jpg",
-            "priority_score": 90.0,
-        },
-        db_path=db_file,
-    )
-
-    # 5. Legacy contacted lead -> excluded by default, included with include_contacted=True
-    id_contacted = database.insert_lead(
-        {
-            "place_id": "leg:c1",
-            "business_name": "Legacy Contacted Co",
-            "website_url": "https://contacted.example.com",
-            "status": "contacted",
-            "priority_score": 95.0,
-        },
-        db_path=db_file,
-    )
-
-    default_rows = database.get_legacy_v2_leads_for_reaudit(db_path=db_file)
-    default_ids = [r["id"] for r in default_rows]
-    assert default_ids == [id_legacy_a, id_legacy_b]
-
-    limited = database.get_legacy_v2_leads_for_reaudit(limit=1, db_path=db_file)
-    assert [r["id"] for r in limited] == [id_legacy_a]
-
-    with_contacted = database.get_legacy_v2_leads_for_reaudit(include_contacted=True, db_path=db_file)
-    assert [r["id"] for r in with_contacted] == [id_contacted, id_legacy_a, id_legacy_b]
-
-
-def test_reaudit_single_lead_preserves_crm_history_and_populates_v3_offline(tmp_path, monkeypatch):
+def test_reaudit_single_lead_preserves_crm_history_and_populates_v4_offline(tmp_path, monkeypatch):
     db_file = str(tmp_path / "reaudit_preserve.db")
     shots_dir = str(tmp_path / "shots")
     database.init_db(db_file)
@@ -151,6 +72,7 @@ def test_reaudit_single_lead_preserves_crm_history_and_populates_v3_offline(tmp_
     async def fake_audit_single_site(context, lead, config, semaphore, screenshots_dir=None):
         audit_payload = {
             "audit_completed": True,
+            "audit_confidence": "clean",
             "has_website": True,
             "is_unreachable": False,
             "load_time_sec": 7.2,
@@ -160,14 +82,8 @@ def test_reaudit_single_lead_preserves_crm_history_and_populates_v3_offline(tmp_
             "primary_flaw_label": "Slow Load",
             "screenshot_path": f"{screenshots_dir or shots_dir}/lead_{lead['id']}.jpg",
             "ad_signals_json": json.dumps({"platforms": ["meta_pixel", "google_ads"]}),
+            "conversion_probe_json": json.dumps({"dead_cta": True}),
             "is_chain": 0,
-            "audit_receipts_json": json.dumps({
-                "pillars": {
-                    "performance": {"issues": ["Speed 7.2s"]},
-                    "conversion": {"issues": ["No web form"]},
-                },
-                "receipts": ["[FAIL] Speed 7.2s", "[FAIL] No web form"],
-            }),
         }
         # Classifier computes v3 scores into audit_payload; simulate status='outreach_ready' from classifier
         status, status_reason, score = auditor.classifier.classify_lead(lead, audit_payload, config)
@@ -204,11 +120,9 @@ def test_reaudit_single_lead_preserves_crm_history_and_populates_v3_offline(tmp_
 
     updated = database.get_lead_by_id(lead_id, db_path=db_file)
     assert updated["screenshot_path"] == f"{shots_dir}/lead_{lead_id}.jpg"
-    assert updated["deal_tier"]
-    assert (updated["budget_score"] or 0) > 0
-    assert (updated["redesign_score"] or 0) > 0
+    assert updated["lead_lane"]
+    assert (updated["deal_opportunity_score"] or 0) > 0
     assert "meta_pixel" in (updated["ad_signals_json"] or "")
-    assert "Speed 7.2s" in (updated["audit_receipts_json"] or "")
 
     # Strictly preserved CRM history & manual triage / AI pitches
     assert updated["status"] == "contacted"
@@ -309,91 +223,6 @@ def test_dashboard_reaudit_endpoint_card_drawer_404_and_graceful_error(tmp_path,
     assert "Reaudit UI Roofing" in err_resp.text
 
 
-def test_run_legacy_v2_reaudit_batch_processes_path_a_and_path_b_offline(tmp_path, monkeypatch, capsys):
-    db_file = str(tmp_path / "batch_legacy.db")
-    shots_dir = str(tmp_path / "shots")
-    database.init_db(db_file)
-    cfg = _load_cfg(db_file, shots_dir)
-
-    id_a = database.insert_lead(
-        {
-            "place_id": "batch:a1",
-            "business_name": "Batch Alpha Roofing",
-            "website_url": "https://alpha.example.com",
-            "clean_phone": "+12145550101",
-            "line_type": "Local (US)",
-            "status": "outreach_ready",
-            "priority_score": 82.0,
-        },
-        db_path=db_file,
-    )
-    id_b = database.insert_lead(
-        {
-            "place_id": "batch:b1",
-            "business_name": "Batch Beta Plumbing",
-            "website_url": "",
-            "clean_phone": "+12145550102",
-            "line_type": "Local (US)",
-            "status": "outreach_ready",
-            "priority_score": 61.0,
-        },
-        db_path=db_file,
-    )
-
-    async def fake_audit_single_site(context, lead, config, semaphore, screenshots_dir=None):
-        database.update_lead_audit(
-            lead["id"],
-            {
-                "audit_completed": True,
-                "flaw_codes": ["slow_lcp"],
-                "flaw_labels": ["Slow Load"],
-                "primary_flaw_label": "Slow Load",
-                "screenshot_path": f"{screenshots_dir or shots_dir}/lead_{lead['id']}.jpg",
-                "audit_receipts_json": '["[FAIL] Speed"]',
-                "budget_score": 70,
-                "redesign_score": 65,
-                "deal_tier": "tier_1_rebuild",
-                "maturity_segment": "growth",
-            },
-            "outreach_ready",
-            "Slow Load",
-            85.0,
-            db_path=config["app"]["db_path"],
-        )
-
-    class DummyContext:
-        async def close(self):
-            pass
-
-    class DummyBrowser:
-        async def close(self):
-            pass
-
-    class DummyPWCM:
-        async def __aenter__(self):
-            return MagicMock()
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-    async def fake_launch(p, config):
-        return DummyBrowser(), DummyContext()
-
-    monkeypatch.setattr(auditor, "audit_single_site", fake_audit_single_site)
-    monkeypatch.setattr(auditor, "async_playwright", lambda: DummyPWCM())
-    monkeypatch.setattr(auditor, "_launch_mobile_browser", fake_launch)
-
-    summary = asyncio.run(auditor.run_legacy_v2_reaudit(cfg, db_path=db_file, screenshots_dir=shots_dir))
-    assert summary == {"total": 2, "upgraded": 2, "failed": 0}
-    out = capsys.readouterr().out
-    assert "Re-audited Batch Alpha Roofing" in out
-    assert "Re-audited Batch Beta Plumbing" in out
-
-    # Repeat batch pass should now find 0 legacy leads left
-    remaining = database.get_legacy_v2_leads_for_reaudit(db_path=db_file)
-    assert remaining == []
-
-
 def test_run_bat_has_step9_legacy_reaudit_env_setup_and_health_checks():
     bat_text = (PROJECT_ROOT / "run.bat").read_text(encoding="utf-8")
     health_text = (PROJECT_ROOT / "scripts" / "config_and_health.py").read_text(encoding="utf-8")
@@ -478,8 +307,10 @@ def test_failed_audit_single_site_reports_failure_in_single_and_batch_reaudit(tm
     assert single_res["ok"] is False
     assert single_res["error"]
 
-    batch_summary = asyncio.run(auditor.run_legacy_v2_reaudit(cfg, db_path=db_file, screenshots_dir=shots_dir))
-    assert batch_summary == {"total": 1, "upgraded": 0, "failed": 1}
+    batch_summary = asyncio.run(auditor.run_all_category_reaudit(cfg, db_path=db_file, screenshots_dir=shots_dir))
+    assert batch_summary["total"] == 1
+    assert batch_summary["upgraded"] == 0
+    assert batch_summary["failed"] == 1
 
 
 def test_reaudit_endpoint_preserves_contacted_controls_and_queue_oob_tiles(tmp_path, monkeypatch):
@@ -827,8 +658,8 @@ def test_run_all_category_reaudit_upgrades_eligible_skips_disqualified_and_conta
 
     # Verify DB state
     up_or = database.get_lead_by_id(id_or, db_path=db_file)
-    assert up_or["deal_tier"] == "tier_1_rebuild"
-    assert up_or["budget_score"] == 88
+    assert up_or["status"] == "outreach_ready"
+    assert up_or["dm_email"] == "owner@upgraded.example.com"
 
     up_mi = database.get_lead_by_id(id_mi, db_path=db_file)
     assert up_mi["status"] == "outreach_ready"
@@ -837,11 +668,10 @@ def test_run_all_category_reaudit_upgrades_eligible_skips_disqualified_and_conta
     up_def = database.get_lead_by_id(id_def, db_path=db_file)
     assert up_def["status"] == "deferred"
     assert up_def["deferred_until"] == "2099-05-01 00:00:00"
-    assert up_def["budget_score"] == 88
 
     up_nosite = database.get_lead_by_id(id_nosite, db_path=db_file)
-    assert up_nosite["deal_tier"] in ("tier_1_rebuild", "tier_2_patch_only")
-    assert up_nosite["audit_receipts_json"]
+    assert up_nosite["status"] == "outreach_ready"
+    assert up_nosite["lead_lane"] == "lane_no_site_or_broken"
 
     # Disqualified & Contacted must remain untouched
     disq_after = database.get_lead_by_id(id_disq, db_path=db_file)

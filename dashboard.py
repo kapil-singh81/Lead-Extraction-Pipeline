@@ -1864,10 +1864,9 @@ async def post_lead_reaudit(
     refreshed = database.get_lead_by_id(lead_id, db_path=db_path) or lead
     unpacked_lead = unpack_audit(refreshed, include_pitches=True, include_history=not drawer_flag, db_path=db_path)
     if status_saved and unpacked_lead:
-        tier_label = (unpacked_lead.get("deal_tier_label") or unpacked_lead.get("deal_tier") or "v3 Updated")
-        b_score = int(round(float(unpacked_lead.get("budget_score") or 0)))
-        r_score = int(round(float(unpacked_lead.get("redesign_score") or 0)))
-        status_message = f"Re-audit complete ({tier_label} · B:{b_score} | R:{r_score})"
+        lane_label = (unpacked_lead.get("lead_lane_label") or unpacked_lead.get("lead_lane") or "v4 Updated")
+        opp_score = round(float(unpacked_lead.get("deal_opportunity_score") or 0.0), 1)
+        status_message = f"Re-audit complete ({lane_label} · Score: {opp_score})"
 
     if drawer_flag:
         history = database.get_lead_outreach_history(lead_id, db_path=db_path)

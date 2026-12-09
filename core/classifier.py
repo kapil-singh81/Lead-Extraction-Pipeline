@@ -1,62 +1,9 @@
 import json
+import logging
 import re
 from typing import Dict, Any, Tuple, Optional, List
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{2,63}$")
-
-DEFAULT_V3_SCORING: Dict[str, Any] = {
-    "budget": {
-        "ad_spend_points": {
-            "google_ads": 30,
-            "maps_sponsored": 25,
-            "meta_pixel": 20,
-            "bing_ads": 15,
-            "tiktok_pixel": 10,
-            "max_ad_points": 40,
-        },
-        "review_bands": [
-            {"min_reviews": 250, "points": 35},
-            {"min_reviews": 100, "points": 30},
-            {"min_reviews": 30, "points": 20},
-            {"min_reviews": 10, "points": 10},
-        ],
-        "rating_bonus": {
-            "high_min": 4.5,
-            "high_points": 15,
-            "mid_min": 4.0,
-            "mid_points": 10,
-            "poor_max": 3.5,
-            "poor_penalty": -15,
-        },
-        "high_ticket_keywords": [
-            "roofing", "roofer", "dental", "dentist", "orthodont", "hvac",
-            "plumb", "remodel", "contractor", "attorney", "lawyer", "law firm",
-            "legal", "med spa", "clinic", "chiro", "solar", "foundation",
-            "pool", "auto body",
-        ],
-        "high_ticket_points": 10,
-        "toll_free_penalty": -15,
-    },
-    "redesign": {
-        "pillars": {
-            "design_age": {"per_issue": 15, "max_points": 30},
-            "conversion": {"per_issue": 15, "max_points": 30},
-            "ux": {"per_issue": 12, "max_points": 20},
-            "trust": {"per_issue": 10, "max_points": 15},
-            "seo": {"per_issue": 5, "max_points": 10},
-            "performance": {"per_issue": 8, "max_points": 15},
-        },
-        "no_website_score": 85,
-    },
-    "deal_tiers": {
-        "tier_1_rebuild": {"min_budget_score": 50, "min_redesign_score": 45},
-        "tier_2_patch_only": {"min_budget_score": 25, "min_redesign_score": 10},
-    },
-    "maturity_segments": {
-        "established_defense": {"min_reviews": 150, "min_rating": 4.2},
-        "growth_stage": {"min_reviews": 20, "min_rating": 3.8},
-    },
-}
 
 
 def _parse_json_dict(raw_val: Any) -> Dict[str, Any]:
@@ -83,149 +30,6 @@ def _is_chain_flag(val: Any) -> bool:
         return int(val or 0) == 1
     except (ValueError, TypeError):
         return False
-
-
-def compute_budget_score(lead: Dict[str, Any], scoring_cfg: Optional[Dict[str, Any]] = None) -> int:
-    """Computes commercial willingness-to-pay score (0..100) from ad signals, reviews, rating, niche, and phone type."""
-    cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("budget") or DEFAULT_V3_SCORING["budget"]
-    score = 0
-
-    # 1. Active paid ad signals
-    ad_cfg = cfg.get("ad_spend_points") or DEFAULT_V3_SCORING["budget"]["ad_spend_points"]
-    ad_payload = _parse_json_dict(lead.get("ad_signals_json"))
-    platforms = ad_payload.get("platforms")
-    if not isinstance(platforms, list):
-        signals_map = ad_payload.get("signals")
-        platforms = list(signals_map.keys()) if isinstance(signals_map, dict) else []
-
-    ad_pts = 0
-    for plat in set(str(p).strip().lower() for p in platforms if p):
-        ad_pts += int(ad_cfg.get(plat, 0))
-    if int(lead.get("maps_sponsored") or 0) == 1:
-        ad_pts += int(ad_cfg.get("maps_sponsored", 25))
-    max_ad_pts = int(ad_cfg.get("max_ad_points", 40))
-    score += min(max_ad_pts, ad_pts)
-
-    # 2. Review volume bands (ascending, no upper-bound disqualification cap)
-    try:
-        reviews = int(lead.get("review_count") or 0)
-    except (ValueError, TypeError):
-        reviews = 0
-    bands = cfg.get("review_bands") or DEFAULT_V3_SCORING["budget"]["review_bands"]
-    best_band_pts = 0
-    for band in sorted(bands, key=lambda b: int(b.get("min_reviews", 0)), reverse=True):
-        if reviews >= int(band.get("min_reviews", 0)):
-            best_band_pts = int(band.get("points", 0))
-            break
-    score += best_band_pts
-
-    # 3. Rating bonus / penalty (only penalize rated leads with rating > 0)
-    rating_cfg = cfg.get("rating_bonus") or DEFAULT_V3_SCORING["budget"]["rating_bonus"]
-    raw_rating = lead.get("rating")
-    rating_val: Optional[float] = None
-    if raw_rating is not None and raw_rating != "":
-        try:
-            rating_val = float(raw_rating)
-        except (ValueError, TypeError):
-            rating_val = None
-
-    if rating_val is not None and rating_val > 0:
-        if rating_val >= float(rating_cfg.get("high_min", 4.5)):
-            score += int(rating_cfg.get("high_points", 15))
-        elif rating_val >= float(rating_cfg.get("mid_min", 4.0)):
-            score += int(rating_cfg.get("mid_points", 10))
-        elif rating_val < float(rating_cfg.get("poor_max", 3.5)):
-            score += int(rating_cfg.get("poor_penalty", -15))
-
-    # 4. High-ticket local niche bonus
-    niche_corpus = " ".join(
-        str(lead.get(k) or "")
-        for k in ("niche", "category", "search_query", "business_name")
-    ).lower()
-    high_ticket_kws = cfg.get("high_ticket_keywords") or DEFAULT_V3_SCORING["budget"]["high_ticket_keywords"]
-    if any(str(kw).strip().lower() in niche_corpus for kw in high_ticket_kws if str(kw).strip()):
-        score += int(cfg.get("high_ticket_points", 10))
-
-    # 5. Toll-free penalty
-    line_type = (sanitize_text(lead.get("line_type")) or "Unknown").lower()
-    if line_type == "toll-free":
-        score += int(cfg.get("toll_free_penalty", -15))
-
-    return max(0, min(100, int(score)))
-
-
-def compute_redesign_score(lead: Dict[str, Any], scoring_cfg: Optional[Dict[str, Any]] = None) -> int:
-    """Computes website redesign/conversion opportunity score (0..100) from 6-pillar issues."""
-    cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("redesign") or DEFAULT_V3_SCORING["redesign"]
-    receipts_payload = _parse_json_dict(lead.get("audit_receipts_json"))
-    pillars = receipts_payload.get("pillars")
-
-    if not isinstance(pillars, dict) or not pillars:
-        if not sanitize_url(lead.get("website_url")):
-            return max(0, min(100, int(cfg.get("no_website_score", 85))))
-        return 0
-
-    pillar_weights = cfg.get("pillars") or DEFAULT_V3_SCORING["redesign"]["pillars"]
-    total = 0
-    for pillar_name, w_cfg in pillar_weights.items():
-        p_data = pillars.get(pillar_name)
-        if not isinstance(p_data, dict):
-            continue
-        issues = p_data.get("issues")
-        if not isinstance(issues, list) or not issues:
-            continue
-        per_issue = int(w_cfg.get("per_issue", 0))
-        max_pts = int(w_cfg.get("max_points", 0))
-        total += min(max_pts, len(issues) * per_issue)
-
-    return max(0, min(100, int(total)))
-
-
-def determine_deal_tier(
-    lead: Dict[str, Any],
-    budget_score: int,
-    redesign_score: int,
-    scoring_cfg: Optional[Dict[str, Any]] = None,
-) -> str:
-    """Routes a lead into tier_1_rebuild, tier_2_patch_only, or disqualified."""
-    if _is_chain_flag(lead.get("is_chain")):
-        return "disqualified"
-
-    tiers_cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("deal_tiers") or DEFAULT_V3_SCORING["deal_tiers"]
-    t1 = tiers_cfg.get("tier_1_rebuild") or DEFAULT_V3_SCORING["deal_tiers"]["tier_1_rebuild"]
-    t2 = tiers_cfg.get("tier_2_patch_only") or DEFAULT_V3_SCORING["deal_tiers"]["tier_2_patch_only"]
-
-    if budget_score >= int(t1.get("min_budget_score", 50)) and redesign_score >= int(t1.get("min_redesign_score", 45)):
-        return "tier_1_rebuild"
-    if budget_score >= int(t2.get("min_budget_score", 25)) and redesign_score >= int(t2.get("min_redesign_score", 10)):
-        return "tier_2_patch_only"
-    return "disqualified"
-
-
-def classify_maturity_segment(
-    reviews_count: Any,
-    rating: Any,
-    scoring_cfg: Optional[Dict[str, Any]] = None,
-) -> str:
-    """Assigns sales-angle maturity segment based on review volume and rating."""
-    seg_cfg = (scoring_cfg or DEFAULT_V3_SCORING).get("maturity_segments") or DEFAULT_V3_SCORING["maturity_segments"]
-    try:
-        reviews = int(reviews_count or 0)
-    except (ValueError, TypeError):
-        reviews = 0
-    try:
-        rating_val = float(rating or 0.0)
-    except (ValueError, TypeError):
-        rating_val = 0.0
-
-    est = seg_cfg.get("established_defense") or DEFAULT_V3_SCORING["maturity_segments"]["established_defense"]
-    growth = seg_cfg.get("growth_stage") or DEFAULT_V3_SCORING["maturity_segments"]["growth_stage"]
-
-    if reviews >= int(est.get("min_reviews", 150)) and rating_val >= float(est.get("min_rating", 4.2)):
-        return "established_defense"
-    if reviews >= int(growth.get("min_reviews", 20)) and rating_val >= float(growth.get("min_rating", 3.8)):
-        return "growth_stage"
-    return "early_stage"
 
 
 def sanitize_text(val: Any) -> Optional[str]:
@@ -334,43 +138,6 @@ def _has_verified_whatsapp(lead: Dict[str, Any], audit_data: Dict[str, Any]) -> 
     return False
 
 
-def _calculate_contact_and_review_bonuses(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict[str, Any]) -> float:
-    """
-    Computes verified contact bonuses (email, mobile phone / toll-free penalty, verified WhatsApp)
-    and capped review authority bonus.
-    """
-    queue_cfg = config.get("queue", {})
-    weights = queue_cfg.get("ranking_weights", {})
-    base_scores = queue_cfg.get("base_scores", {})
-    bonus = 0.0
-
-    # 1. Verified contact bonuses
-    dm_email = sanitize_email(lead.get("dm_email"))
-    generic_email = sanitize_email(lead.get("generic_email"))
-    if dm_email or generic_email:
-        bonus += weights.get("has_email_bonus", 2.0)
-
-    line_type = sanitize_text(lead.get("line_type")) or "Unknown"
-    if line_type == "Mobile":
-        bonus += weights.get("has_mobile_phone_bonus", 1.5)
-    elif line_type == "Toll-Free":
-        bonus += base_scores.get("toll_free_penalty", -3.0)
-
-    # WhatsApp availability bonus (strictly verified on-site or verified channel)
-    if _has_verified_whatsapp(lead, audit_data):
-        bonus += weights.get("has_whatsapp_bonus", 1.5)
-
-    # 2. Established review authority bonus
-    try:
-        rev_count = int(lead.get("review_count") or 0)
-    except (ValueError, TypeError):
-        rev_count = 0
-    max_bonus = base_scores.get("max_review_bonus", 5.0)
-    bonus += min(max_bonus, rev_count * weights.get("review_count_factor", 0.02))
-
-    return bonus
-
-
 def _primary_channel_label(
     dm_email: Optional[str],
     generic_email: Optional[str],
@@ -392,27 +159,6 @@ def _primary_channel_label(
     if fb_url or ig_url:
         return "Social"
     return "Web Form"
-
-
-def calculate_priority_score(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict[str, Any]) -> float:
-    """
-    Computes priority score based on structured flaw_codes and verified outreach assets.
-    Reads all weights and base bonus/penalty scores dynamically from config.json.
-    """
-    queue_cfg = config.get("queue", {})
-    weights = queue_cfg.get("ranking_weights", {})
-
-    score = 0.0
-
-    # 1. Structured flaw code scoring (pure key lookups, zero string parsing)
-    flaw_codes: List[str] = audit_data.get("flaw_codes", [])
-    for code in flaw_codes:
-        score += weights.get(code, 0.0)
-
-    # 2. Verified contact bonuses & review authority bonus
-    score += _calculate_contact_and_review_bonuses(lead, audit_data, config)
-
-    return round(max(0.0, score), 2)
 
 
 def _attach_v4_classification(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict[str, Any]) -> None:
@@ -464,28 +210,12 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
         # Never evaluate or disqualify an un-audited lead
         return "new", "Pending Audit Completion", 0.0
 
-    # v3 Dual-Axis Scoring, Deal Tier & Maturity Segmentation (merged view: audit_data overlays lead)
+    # Gate 2b: Multi-city chain / franchise disqualification
     merged_lead = dict(lead or {})
     for k, v in (audit_data or {}).items():
         if v is not None:
             merged_lead[k] = v
 
-    scoring_cfg = config.get("v3_scoring") or DEFAULT_V3_SCORING
-    budget_score = compute_budget_score(merged_lead, scoring_cfg)
-    redesign_score = compute_redesign_score(merged_lead, scoring_cfg)
-    deal_tier = determine_deal_tier(merged_lead, budget_score, redesign_score, scoring_cfg)
-    maturity_segment = classify_maturity_segment(
-        merged_lead.get("review_count"),
-        merged_lead.get("rating"),
-        scoring_cfg,
-    )
-    if isinstance(audit_data, dict):
-        audit_data["budget_score"] = budget_score
-        audit_data["redesign_score"] = redesign_score
-        audit_data["deal_tier"] = deal_tier
-        audit_data["maturity_segment"] = maturity_segment
-
-    # Gate 2b: Multi-city chain / franchise disqualification
     if _is_chain_flag(merged_lead.get("is_chain")):
         _attach_v4_classification(lead, audit_data, config)
         return "disqualified", "multi_city_chain", 0.0
@@ -533,39 +263,35 @@ def classify_lead(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict
     flaw_codes = audit_data.get("flaw_codes", [])
 
     _attach_v4_classification(lead, audit_data, config)
+    v4_score = round(max(0.0, float(audit_data.get("deal_opportunity_score") or 0.0)), 2)
 
     primary_ch = _primary_channel_label(dm_email, generic_email, wa_url, phone_actionable, fb_url, ig_url)
 
     # Gate 3: Site Unreachable / Dead Domain
     if is_unreachable:
         if has_actionable_contact:
-            bonuses = _calculate_contact_and_review_bonuses(lead, audit_data, config)
-            score = round(max(0.0, base_scores.get("dead_domain_score", 5.0) + bonuses), 2)
-            return "outreach_ready", f"Dead Domain ({primary_ch} Available)", score
+            return "outreach_ready", f"Dead Domain ({primary_ch} Available)", v4_score
         return "disqualified", "Dead Domain (No Contact)", 0.0
 
     # Gate 4: No Website (Path B)
     if not website_url:
         if has_actionable_contact:
-            bonuses = _calculate_contact_and_review_bonuses(lead, audit_data, config)
-            score = round(max(0.0, base_scores.get("no_website_score", 4.0) + bonuses), 2)
-            return "outreach_ready", f"No Website ({primary_ch} Available)", score
+            return "outreach_ready", f"No Website ({primary_ch} Available)", v4_score
         return "missing_info", "No Website & No Actionable Contact", 0.0
 
     # Gate 4b: Render Incomplete / Unrendered Shell Check
     if "render_incomplete" in flaw_codes:
         return "missing_info", "Render Incomplete / Unrendered Shell (Manual Check Required)", 0.0
 
-    # Gate 5: Healthy Website (Defect 2 Fix - Completed audit with 0 opportunity flaws)
+    # Gate 5: Healthy Website (Completed audit with 0 opportunity flaws)
     if not flaw_codes and not audit_data.get("failed_major_test", 0):
         return "disqualified", "Healthy Website (No Conversion Opportunity)", 0.0
 
     # Gate 6: Flawed Website / Host Challenge + Actionable Contact -> OUTREACH READY
-    priority_score = calculate_priority_score(lead, audit_data, config)
     if has_actionable_contact:
         if "bot_challenge_gated" in flaw_codes:
-            return "outreach_ready", f"Host Security Gated ({primary_ch} Available)", priority_score
-        return "outreach_ready", f"Flawed Site ({primary_ch} Available)", priority_score
+            return "outreach_ready", f"Host Security Gated ({primary_ch} Available)", v4_score
+        return "outreach_ready", f"Flawed Site ({primary_ch} Available)", v4_score
 
     # Gate 7: Flawed Website with Missing Contact Info
     return "missing_info", "Opportunity Detected (Missing Actionable Contact)", 0.0

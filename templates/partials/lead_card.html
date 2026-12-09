@@ -69,20 +69,11 @@
       {% for plat in (lead.ad_platforms or []) %}
       <span class="ad-signal-badge ad-{{ plat.key }}">📣 {{ plat.label }}</span>
       {% endfor %}
-      {% if lead.deal_tier_label and not (lead.status == 'deferred' and lead.deal_tier == 'disqualified') %}
-      <span class="tier-badge tier-{{ lead.deal_tier }}">{{ lead.deal_tier_label }}</span>
-      {% endif %}
       {% if lead.deal_stage_label %}
       <span class="deal-stage-pill stage-{{ lead.deal_stage }}">{{ lead.deal_stage_label }}</span>
       {% endif %}
       {% if lead.is_followup_due %}
       <span class="followup-due-pill">⏰ Due {{ lead.next_followup_at[:10] }}</span>
-      {% endif %}
-      {% if lead.budget_score is not none and lead.redesign_score is not none %}
-      <span class="axis-score-pill" title="Budget Score {{ lead.budget_score }} / Redesign Score {{ lead.redesign_score }}">B: {{ lead.budget_score }} | R: {{ lead.redesign_score }}</span>
-      {% endif %}
-      {% if lead.maturity_label %}
-      <span class="maturity-badge">{{ lead.maturity_label }}</span>
       {% endif %}
     </div>
   </div>
@@ -244,26 +235,12 @@
             <li>{{ f_msg }}</li>
             {% endfor %}
           </ul>
-          {% elif lead.audit_receipts and lead.audit_receipts | length > 0 %}
-          <ul class="receipts-list">
-            {% for receipt in lead.audit_receipts %}
-            <li>{{ receipt }}</li>
-            {% endfor %}
-          </ul>
           {% endif %}
         {% else %}
           <div class="section-label" style="margin-bottom: 6px;">
-            <span>🧾</span> Audit Receipts &amp; Ad Proof
+            <span>🔬</span> Business Diagnosis
           </div>
-          {% if lead.audit_receipts and lead.audit_receipts | length > 0 %}
-          <ul class="receipts-list">
-            {% for receipt in lead.audit_receipts %}
-            <li>{{ receipt }}</li>
-            {% endfor %}
-          </ul>
-          {% else %}
-          <div class="receipts-empty">No 6-pillar receipts recorded yet.</div>
-          {% endif %}
+          <div class="receipts-empty">Re-audit this lead to generate v4 diagnosis signals.</div>
         {% endif %}
 
         {% if lead.ad_proof_urls and (lead.ad_proof_urls.meta_ad_library or lead.ad_proof_urls.google_ads_transparency) %}

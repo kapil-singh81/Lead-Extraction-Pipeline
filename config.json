@@ -32,12 +32,8 @@
   "queue": {
     "daily_queue_size": 80,
     "base_scores": {
-      "dead_domain_score": 5.0,
-      "no_website_score": 4.0,
-      "max_review_bonus": 5.0,
       "min_phone_digits": 10,
-      "exclude_toll_free_from_outreach": true,
-      "toll_free_penalty": -3.0
+      "exclude_toll_free_from_outreach": true
     },
     "required_outreach_fields": {
       "require_business_name": true,
@@ -50,27 +46,6 @@
         "facebook_url",
         "instagram_url"
       ]
-    },
-    "ranking_weights": {
-      "broken_mobile": 3.0,
-      "missing_lead_capture": 2.5,
-      "unclickable_phone": 2.0,
-      "slow_load": 1.5,
-      "server_delay": 1.5,
-      "heavy_page": 1.0,
-      "builder_bloat": 1.0,
-      "thin_architecture": 1.5,
-      "content_starved": 1.0,
-      "zero_visual_proof": 1.5,
-      "obstructive_sticky_header": 2.0,
-      "zero_trust_anchors": 1.5,
-      "bot_challenge_gated": 1.5,
-      "render_incomplete": 0.0,
-      "no_website": 4.0,
-      "has_email_bonus": 2.0,
-      "has_mobile_phone_bonus": 1.5,
-      "has_whatsapp_bonus": 1.5,
-      "review_count_factor": 0.02
     }
   },
   "v3_email_sender": {
@@ -120,12 +95,6 @@
       "width": 1280,
       "height": 800
     },
-    "models": [
-      "gemini-3.5-flash-lite",
-      "gemini-3.6-flash",
-      "gemini-3.8-flash"
-    ],
-    "request_delay_sec": 4.0,
     "timeout_sec": 25
   },
   "v3_lifecycle": {
@@ -194,117 +163,6 @@
         "find a location near you"
       ],
       "min_us_states_for_chain": 3
-    }
-  },
-  "v3_scoring": {
-    "budget": {
-      "ad_spend_points": {
-        "google_ads": 30,
-        "maps_sponsored": 25,
-        "meta_pixel": 20,
-        "bing_ads": 15,
-        "tiktok_pixel": 10,
-        "max_ad_points": 40
-      },
-      "review_bands": [
-        {
-          "min_reviews": 250,
-          "points": 35
-        },
-        {
-          "min_reviews": 100,
-          "points": 30
-        },
-        {
-          "min_reviews": 30,
-          "points": 20
-        },
-        {
-          "min_reviews": 10,
-          "points": 10
-        }
-      ],
-      "rating_bonus": {
-        "high_min": 4.5,
-        "high_points": 15,
-        "mid_min": 4.0,
-        "mid_points": 10,
-        "poor_max": 3.5,
-        "poor_penalty": -15
-      },
-      "high_ticket_keywords": [
-        "roofing",
-        "roofer",
-        "dental",
-        "dentist",
-        "orthodont",
-        "hvac",
-        "plumb",
-        "remodel",
-        "contractor",
-        "attorney",
-        "lawyer",
-        "law firm",
-        "legal",
-        "med spa",
-        "clinic",
-        "chiro",
-        "solar",
-        "foundation",
-        "pool",
-        "auto body"
-      ],
-      "high_ticket_points": 10,
-      "toll_free_penalty": -15
-    },
-    "redesign": {
-      "pillars": {
-        "design_age": {
-          "per_issue": 15,
-          "max_points": 30
-        },
-        "conversion": {
-          "per_issue": 15,
-          "max_points": 30
-        },
-        "ux": {
-          "per_issue": 12,
-          "max_points": 20
-        },
-        "trust": {
-          "per_issue": 10,
-          "max_points": 15
-        },
-        "seo": {
-          "per_issue": 5,
-          "max_points": 10
-        },
-        "performance": {
-          "per_issue": 8,
-          "max_points": 15
-        }
-      },
-      "no_website_score": 85
-    },
-    "deal_tiers": {
-      "tier_1_rebuild": {
-        "min_budget_score": 50,
-        "min_redesign_score": 45
-      },
-      "tier_2_patch_only": {
-        "min_budget_score": 25,
-        "min_redesign_score": 10
-      }
-    },
-    "maturity_segments": {
-      "established_defense": {
-        "min_reviews": 150,
-        "min_rating": 4.2
-      },
-      "growth_stage": {
-        "min_reviews": 20,
-        "min_rating": 3.8
-      }
     }
   },
   "v3_ai_pitches": {
@@ -653,84 +511,6 @@
   },
   "test_30day": {
     "daily_queue_size": 80
-  },
-  "v3_audit_pillars": {
-    "design_age": {
-      "stale_copyright_years": 3,
-      "legacy_css_markers": [
-        "bootstrap/3",
-        "jquery-ui",
-        "tablesorter"
-      ],
-      "max_inline_style_ratio": 0.35
-    },
-    "ux": {
-      "min_body_font_px": 14,
-      "max_above_fold_text_chars": 1200,
-      "max_sticky_header_ratio": 0.25
-    },
-    "conversion": {
-      "cta_keywords": [
-        "quote",
-        "estimate",
-        "book",
-        "schedule",
-        "appointment",
-        "call now",
-        "free consultation",
-        "contact us",
-        "get started"
-      ]
-    },
-    "trust": {
-      "trust_keywords": [
-        "review",
-        "testimonial",
-        "licensed",
-        "insured",
-        "certified",
-        "warranty",
-        "guarantee",
-        "years of experience",
-        "bbb",
-        "google reviews",
-        "rated",
-        "reseña",
-        "reseñas",
-        "testimonio",
-        "testimonios",
-        "calificación",
-        "estrellas",
-        "licencia",
-        "garantía",
-        "asegurado",
-        "acreditado",
-        "años de experiencia"
-      ]
-    },
-    "seo": {
-      "min_title_len": 10,
-      "max_title_len": 70,
-      "local_schema_types": [
-        "LocalBusiness",
-        "HomeAndConstructionBusiness",
-        "RoofingContractor",
-        "GeneralContractor",
-        "Plumber",
-        "HVACBusiness",
-        "Electrician",
-        "Dentist",
-        "MedicalClinic",
-        "Physician",
-        "Attorney",
-        "LegalService",
-        "AutoRepair",
-        "RealEstateAgent",
-        "ProfessionalService",
-        "HealthAndBeautyBusiness",
-        "Restaurant"
-      ]
-    }
   },
   "v4_auditor": {
     "proxy_url": null,

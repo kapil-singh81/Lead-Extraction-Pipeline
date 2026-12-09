@@ -1,17 +1,16 @@
 import asyncio
 import base64
-import hashlib
 import json
 import logging
 import os
 import re
 import sys
 import time
-from pathlib import Path
-from typing import Dict, Any, List, Tuple, Optional, Set, Union
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+from typing import Dict, Any, List, Tuple, Optional, Set, Union
 
 from playwright.async_api import async_playwright, BrowserContext
 
@@ -19,7 +18,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database, classifier, contact_enrichment, pitch_generator
+from core import database, classifier, contact_enrichment
 
 from core.auditor_gate0 import (
     decode_cloudflare_email,
@@ -81,13 +80,9 @@ from core.auditor_probes import (
     extract_decision_maker,
     discover_key_subpages,
     DEFAULT_AD_TRACKERS,
-    DEFAULT_V3_AUDIT_PILLARS,
-    build_homepage_eval_cfg,
-    HOMEPAGE_AUDIT_JS,
-    SUBPAGE_AUDIT_JS,
-    evaluate_six_pillars,
-    _clean_single_line,
-    build_audit_receipts,
+    build_site_metrics_cfg,
+    V4_SITE_METRICS_JS,
+    V4_SUBPAGE_METRICS_JS,
     match_ad_tracker,
     format_ad_signals_json,
     _GENERIC_PLATFORM_CREDITS,
@@ -163,13 +158,9 @@ __all__ = [
     "extract_decision_maker",
     "discover_key_subpages",
     "DEFAULT_AD_TRACKERS",
-    "DEFAULT_V3_AUDIT_PILLARS",
-    "build_homepage_eval_cfg",
-    "HOMEPAGE_AUDIT_JS",
-    "SUBPAGE_AUDIT_JS",
-    "evaluate_six_pillars",
-    "_clean_single_line",
-    "build_audit_receipts",
+    "build_site_metrics_cfg",
+    "V4_SITE_METRICS_JS",
+    "V4_SUBPAGE_METRICS_JS",
     "match_ad_tracker",
     "format_ad_signals_json",
     "_GENERIC_PLATFORM_CREDITS",
@@ -197,14 +188,7 @@ __all__ = [
     "_launch_mobile_browser",
     "_reaudit_lead_async",
     "reaudit_single_lead",
-    "run_legacy_v2_reaudit",
     "run_all_category_reaudit",
-    "_clean_plain_english_line",
-    "_validate_visual_breakdown_payload",
-    "_build_visual_breakdown_prompt",
-    "_call_gemini_visual_breakdown",
-    "run_visual_breakdown",
-    "apply_visual_breakdown_to_lead",
 ]
 
 
@@ -255,9 +239,8 @@ async def audit_single_site(
     screenshots_cfg = v3_cfg.get("screenshots") or {}
     ad_trackers_cfg = v3_cfg.get("ad_trackers") or DEFAULT_AD_TRACKERS
     chain_cfg = v3_cfg.get("chain_detection") or DEFAULT_CHAIN_DETECTION
-    pillar_cfg = config.get("v3_audit_pillars") or DEFAULT_V3_AUDIT_PILLARS
 
-    eval_cfg = build_homepage_eval_cfg(config)
+    eval_cfg = build_site_metrics_cfg(config)
 
     lead_id = lead["id"]
     url = lead.get("website_url") or ""
@@ -635,8 +618,8 @@ async def audit_single_site(
                 except Exception:
                     pass
 
-            # Evaluate technical performance metrics on homepage
-            metrics = await page.evaluate(HOMEPAGE_AUDIT_JS, eval_cfg)
+            # Evaluate lightweight technical & conversion metrics on homepage
+            metrics = await page.evaluate(V4_SITE_METRICS_JS, eval_cfg)
 
             try:
                 html_content = await page.content()
@@ -717,7 +700,7 @@ async def audit_single_site(
                         await sub_page.goto(sub_url, timeout=10000, wait_until="domcontentloaded")
                         await sub_page.wait_for_timeout(600)
 
-                        sub_metrics = await sub_page.evaluate(SUBPAGE_AUDIT_JS, eval_cfg)
+                        sub_metrics = await sub_page.evaluate(V4_SUBPAGE_METRICS_JS, eval_cfg)
 
                         sub_links = sub_metrics.get("links", [])
                         sub_socials = extract_social_links(sub_links, business_name=business_name, clean_domain=clean_domain, stop_tokens=social_stop_tokens)
@@ -882,19 +865,6 @@ async def audit_single_site(
                 raw_links=metrics.get("raw_links", []),
                 chain_cfg=chain_cfg,
             )
-            pillar_results = evaluate_six_pillars(
-                dom_signals=metrics,
-                perf_metrics={
-                    "load_time_sec": load_time_sec,
-                    "ttfb_ms": ttfb_ms,
-                    "page_weight_mb": page_weight_mb,
-                    "dom_nodes": dom_nodes,
-                },
-                page_url=page.url,
-                pillar_cfg=pillar_cfg,
-                perf_thresholds=thresholds,
-            )
-            audit_receipts_json = json.dumps(build_audit_receipts(pillar_results), separators=(",", ":"))
 
             v4_dom: Dict[str, Any] = {}
             try:
@@ -1012,7 +982,6 @@ async def audit_single_site(
                 "business_faults_json": business_faults_json_val,
                 "ad_signals_json": ad_signals_json,
                 "is_chain": is_chain,
-                "audit_receipts_json": audit_receipts_json,
             }
             if heavy_media_detected:
                 audit_payload["heavy_media_slow_load"] = True
@@ -1150,15 +1119,6 @@ def _audit_no_website_single_lead(
     phone_line_type = classify_phone_line(phone, db_path=resolved_db)
     lead_enriched = {**lead, "website_url": None, "line_type": phone_line_type}
 
-    pillar_cfg = config.get("v3_audit_pillars") or DEFAULT_V3_AUDIT_PILLARS
-    pillar_results = evaluate_six_pillars(
-        dom_signals={"has_lead_capture": 0, "has_tel_link": 0, "text_length": 0},
-        perf_metrics={},
-        page_url="",
-        pillar_cfg=pillar_cfg,
-        perf_thresholds=config.get("auditor", {}).get("thresholds", {}),
-    )
-
     audit_payload = {
         "audit_completed": True,
         "has_website": False,
@@ -1173,7 +1133,6 @@ def _audit_no_website_single_lead(
         "tech_stack": None,
         "conversion_probe_json": None,
         "business_faults_json": None,
-        "audit_receipts_json": json.dumps(build_audit_receipts(pillar_results), separators=(",", ":")),
     }
     status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
     if _should_preserve_status(lead):
@@ -1453,8 +1412,10 @@ async def _reaudit_lead_async(
     if audit_ok is False:
         return {"ok": False, "lead": refreshed, "error": "Re-audit aborted due to an unexpected site audit error; existing lead data preserved."}
 
-    v4_visual_res: Optional[Dict[str, Any]] = None
-    if _should_run_v4_visual_hook(resolved_cfg, "run_on_reaudit"):
+    run_v4_visual = _should_run_v4_visual_hook(resolved_cfg, "run_on_reaudit") or (
+        include_visual_breakdown and bool(classifier.sanitize_url(refreshed.get("website_url")))
+    )
+    if run_v4_visual:
         try:
             from core import visual_auditor
 
@@ -1463,7 +1424,7 @@ async def _reaudit_lead_async(
                 refreshed,
                 resolved_cfg,
                 db_path=resolved_db,
-                force=True,
+                force=bool(bypass_visual_gate),
             )
             if v4_visual_res is not None:
                 refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
@@ -1480,32 +1441,9 @@ async def _reaudit_lead_async(
                 resolved_cfg,
                 db_path=resolved_db,
             )
+            refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
     except Exception as v4_cls_exc:
         logging.warning("Re-audit v4 reclassification skipped for lead #%s: %s", lead_id, v4_cls_exc)
-
-    if include_visual_breakdown and v4_visual_res is None and classifier.sanitize_url(refreshed.get("website_url")):
-        try:
-            shots_base = resolved_shots or "data/screenshots"
-            desktop_out = os.path.join(shots_base, f"lead_{lead_id}_desktop.jpg")
-            desktop_path = await asyncio.to_thread(
-                capture_desktop_screenshot,
-                refreshed.get("website_url") or "",
-                desktop_out,
-                resolved_cfg,
-                True,
-            )
-            vb_res = await asyncio.to_thread(
-                run_visual_breakdown,
-                refreshed,
-                resolved_cfg,
-                desktop_path,
-                bypass_visual_gate,
-            )
-            if vb_res:
-                apply_visual_breakdown_to_lead(refreshed, vb_res, resolved_cfg, resolved_db)
-                refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
-        except Exception as vb_exc:
-            logging.warning("Re-audit visual breakdown skipped for lead #%s: %s", lead_id, vb_exc)
 
     return {"ok": True, "lead": refreshed, "error": None}
 
@@ -1518,7 +1456,7 @@ def reaudit_single_lead(
     include_visual_breakdown: bool = False,
     bypass_visual_gate: bool = True,
 ) -> Dict[str, Any]:
-    """Synchronously runs a full Path A/Path B v3 re-audit (and optional Vision pass) for one lead ID."""
+    """Synchronously runs a full Path A/Path B v4 re-audit (and optional v4.2 Vision pass) for one lead ID."""
     return asyncio.run(
         _reaudit_lead_async(
             lead_id,
@@ -1529,99 +1467,6 @@ def reaudit_single_lead(
             bypass_visual_gate=bypass_visual_gate,
         )
     )
-
-
-async def run_legacy_v2_reaudit(
-    cfg: Optional[Union[Dict[str, Any], str]] = None,
-    limit: Optional[int] = None,
-    include_contacted: bool = False,
-    db_path: Optional[str] = None,
-    screenshots_dir: Optional[str] = None,
-) -> Dict[str, int]:
-    """Batch-upgrades legacy v2 leads to v3 evidence/scores while preserving CRM history."""
-    resolved_cfg, resolved_db = _resolve_auditor_config(cfg, db_path=db_path)
-    database.init_db(resolved_db)
-
-    leads = database.get_legacy_v2_leads_for_reaudit(
-        limit=limit,
-        include_contacted=include_contacted,
-        db_path=resolved_db,
-    )
-    total = len(leads)
-    if total == 0:
-        print("[i] No legacy v2 leads need v3 upgrade.")
-        return {"total": 0, "upgraded": 0, "failed": 0}
-
-    resolved_shots = (
-        screenshots_dir
-        or resolved_cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
-    )
-    path_a = [l for l in leads if classifier.sanitize_url(l.get("website_url"))]
-    path_b = [l for l in leads if not classifier.sanitize_url(l.get("website_url"))]
-
-    upgraded = 0
-    failed = 0
-    processed = 0
-
-    for lead in path_b:
-        processed += 1
-        try:
-            _audit_no_website_single_lead(lead, resolved_cfg, db_path=resolved_db)
-            refreshed = database.get_lead_by_id(lead["id"], db_path=resolved_db) or lead
-            upgraded += 1
-            print(
-                f"[{processed}/{total}] Re-audited {refreshed.get('business_name')} -> "
-                f"{refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
-            )
-        except Exception as exc:
-            failed += 1
-            print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: {exc}")
-
-    if path_a:
-        concurrency = resolved_cfg.get("auditor", {}).get("concurrency_limit", 5)
-        semaphore = asyncio.Semaphore(concurrency)
-        browser = None
-        context = None
-        try:
-            async with async_playwright() as p:
-                browser, context = await _launch_mobile_browser(p, resolved_cfg)
-                for lead in path_a:
-                    processed += 1
-                    try:
-                        audit_ok = await audit_single_site(
-                            context,
-                            lead,
-                            resolved_cfg,
-                            semaphore,
-                            screenshots_dir=resolved_shots,
-                        )
-                        if audit_ok is False:
-                            failed += 1
-                            print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: site audit aborted")
-                            continue
-                        refreshed = database.get_lead_by_id(lead["id"], db_path=resolved_db) or lead
-                        upgraded += 1
-                        print(
-                            f"[{processed}/{total}] Re-audited {refreshed.get('business_name')} -> "
-                            f"{refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
-                        )
-                    except Exception as exc:
-                        failed += 1
-                        print(f"[{processed}/{total}] Failed re-auditing {lead.get('business_name')}: {exc}")
-        finally:
-            if context is not None:
-                try:
-                    await context.close()
-                except Exception:
-                    pass
-            if browser is not None:
-                try:
-                    await browser.close()
-                except Exception:
-                    pass
-
-    print(f"[+] Legacy v2->v3 upgrade complete: {upgraded}/{total} upgraded ({failed} failed).")
-    return {"total": total, "upgraded": upgraded, "failed": failed}
 
 
 async def run_all_category_reaudit(
@@ -1691,7 +1536,7 @@ async def run_all_category_reaudit(
             path_b_upgraded += 1
             print(
                 f"[{processed}/{total}] Direct DB upgrade (No Website): {refreshed.get('business_name')} -> "
-                f"{refreshed.get('status')} | {refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
+                f"{refreshed.get('status')} | {refreshed.get('lead_lane') or 'n/a'} (Opp:{refreshed.get('deal_opportunity_score') or 0.0})"
             )
         except Exception as exc:
             failed += 1
@@ -1735,7 +1580,7 @@ async def run_all_category_reaudit(
                         path_a_upgraded += 1
                         print(
                             f"[{processed}/{total}] Re-audited {refreshed.get('business_name')} -> "
-                            f"{refreshed.get('status')} | {refreshed.get('deal_tier')} (B:{refreshed.get('budget_score')} | R:{refreshed.get('redesign_score')})"
+                            f"{refreshed.get('status')} | {refreshed.get('lead_lane') or 'n/a'} (Opp:{refreshed.get('deal_opportunity_score') or 0.0})"
                         )
         finally:
             if context is not None:
@@ -1765,374 +1610,18 @@ async def run_all_category_reaudit(
     }
 
 
-def _clean_plain_english_line(val: Any, max_chars: int = 180) -> str:
-    """Scrubs technical jargon and clamps a visual breakdown text item."""
-    if val is None:
-        return ""
-    scrubbed = pitch_generator._scrub_raw_jargon(str(val))
-    scrubbed = re.sub(r"\b(?:cta|ux|ui|html|css|viewport|render(?:ing)?)\b", "", scrubbed, flags=re.IGNORECASE)
-    cleaned = " ".join(scrubbed.split()).strip(" .;")
-    if len(cleaned) > max_chars:
-        cleaned = cleaned[: max_chars - 3].rstrip() + "..."
-    return cleaned
-
-
-def _validate_visual_breakdown_payload(parsed: Any) -> Dict[str, Any]:
-    """Validates and clamps Gemini Vision JSON into the strict visual breakdown schema."""
-    if not isinstance(parsed, dict):
-        raise ValueError("Visual breakdown JSON must be an object")
-
-    raw_score = parsed.get("luxury_fit_score")
-    if isinstance(raw_score, bool) or raw_score is None:
-        raise ValueError("Missing luxury_fit_score")
-    score = max(1, min(10, int(round(float(raw_score)))))
-
-    clarity = _clean_plain_english_line(parsed.get("above_the_fold_clarity"), max_chars=240)
-    if not clarity:
-        raise ValueError("Missing above_the_fold_clarity")
-
-    def _clean_items(raw_list: Any, limit: int, item_chars: int) -> List[str]:
-        if not isinstance(raw_list, list):
-            return []
-        out: List[str] = []
-        seen: Set[str] = set()
-        for item in raw_list:
-            txt = _clean_plain_english_line(item, max_chars=item_chars)
-            low = txt.lower()
-            if txt and low not in seen:
-                seen.add(low)
-                out.append(txt)
-            if len(out) >= limit:
-                break
-        return out
-
-    flaws = _clean_items(parsed.get("concrete_visual_flaws"), limit=2, item_chars=180)
-    trust_signals = _clean_items(parsed.get("missing_trust_signals"), limit=5, item_chars=120)
-
-    return {
-        "luxury_fit_score": score,
-        "above_the_fold_clarity": clarity,
-        "concrete_visual_flaws": flaws,
-        "missing_trust_signals": trust_signals,
-    }
-
-
-def _build_visual_breakdown_prompt(lead: Dict[str, Any], config: Dict[str, Any], has_desktop: bool) -> str:
-    industry_key = str(lead.get("industry_key") or "other").strip()
-    industry_label = industry_key
-    niche_angle = ""
-    unified = ((config or {}).get("industries") or {}).get(industry_key)
-    if isinstance(unified, dict):
-        industry_label = str(unified.get("label") or industry_key)
-        niche_angle = str(unified.get("niche_angle") or "")
-    else:
-        for entry in ((config or {}).get("test_30day") or {}).get("industries") or []:
-            if isinstance(entry, dict) and entry.get("industry_key") == industry_key:
-                industry_label = str(entry.get("label") or industry_key)
-                niche_angle = str(entry.get("niche_angle") or "")
-                break
-
-    view_note = "mobile first-screen and whole-page desktop screenshots" if has_desktop else "mobile screenshot"
-    angle_line = f"Industry redesign lens: {niche_angle}\n" if niche_angle else ""
-    business_name = str(lead.get("business_name") or "this business").strip()
-    city = str(lead.get("city") or "").strip()
-    return (
-        f"You are reviewing the attached {view_note} for '{business_name}' ({industry_label}"
-        f"{', ' + city if city else ''}).\n"
-        f"{angle_line}"
-        f"Score the WHOLE PAGE (not just the top banner — examine layout polish, typography, service/portfolio sections, booking flow, and trust proof across the full page) against modern standards for {industry_label}.\n"
-        f"Use plain, concrete English only — never mention HTML, CSS, DOM, TTFB, LCP, CLS, UX, UI, CTA, pixels, or code.\n"
-        f"Return STRICT JSON ONLY matching this exact schema (no markdown fences):\n"
-        f'{{"luxury_fit_score": 1, "above_the_fold_clarity": "<short plain-English assessment of top screen and whole-page flow>", '
-        f'"concrete_visual_flaws": ["<plain-English flaw 1>", "<plain-English flaw 2>"], '
-        f'"missing_trust_signals": ["<item>"]}}\n'
-        f"Rules: luxury_fit_score must be an integer 1-10 (1-4 = clearly dated/cluttered, 5-6 = average/dated sections, 7-10 = modern/high-trust); concrete_visual_flaws must have at most 2 concise items."
-    )
-
-
-def _call_gemini_visual_breakdown(
-    prompt_text: str,
-    image_parts: List[Tuple[str, bytes]],
-    model: str,
-    api_key: str,
-    timeout_sec: int = 25,
-) -> Dict[str, Any]:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    parts: List[Dict[str, Any]] = [{"text": prompt_text}]
-    for mime_type, img_bytes in image_parts:
-        parts.append({
-            "inline_data": {
-                "mime_type": mime_type,
-                "data": base64.b64encode(img_bytes).decode("ascii"),
-            }
-        })
-
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {"responseMimeType": "application/json"},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=float(timeout_sec)) as resp:
-            raw_body = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as http_err:
-        raise pitch_generator._parse_gemini_http_error(http_err, model, api_key) from http_err
-    except Exception as exc:
-        safe_msg = pitch_generator._sanitize_secret_text(str(exc), [api_key])
-        raise pitch_generator.GeminiAPIError(f"Gemini request error on {model}: {safe_msg}", status_code=None) from exc
-
-    try:
-        envelope = json.loads(raw_body)
-        candidates = envelope.get("candidates") or []
-        content_parts = candidates[0]["content"]["parts"]
-        raw_text = "".join(str(p.get("text") or "") for p in content_parts if isinstance(p, dict))
-        cleaned_json = pitch_generator._strip_markdown_fences(raw_text)
-        parsed = json.loads(cleaned_json)
-        return _validate_visual_breakdown_payload(parsed)
-    except Exception as exc:
-        raise pitch_generator.GeminiAPIError(f"Invalid Gemini visual JSON response on {model}: {exc}", status_code=None) from exc
-
-
-def run_visual_breakdown(
-    lead: Dict[str, Any],
-    config: Dict[str, Any],
-    desktop_screenshot_path: Optional[str] = None,
-    bypass_gate: bool = False,
-) -> Optional[Dict[str, Any]]:
-    """
-    Runs Gemini Vision breakdown on mobile (+ optional desktop) screenshots.
-    When bypass_gate=True (e.g. manual Re-Audit), bypasses eligibility rules such as email gating.
-    Returns validated dict on success, or logs a warning and returns None on any error.
-    """
-    if not bypass_gate and not is_eligible_for_visual_breakdown(lead, config):
-        return None
-
-    image_parts: List[Tuple[str, bytes]] = []
-    mobile_file = _resolve_existing_screenshot_file(lead.get("screenshot_path"))
-    if mobile_file is not None:
-        try:
-            image_parts.append((_guess_image_mime(mobile_file), mobile_file.read_bytes()))
-        except Exception as exc:
-            logging.warning("Visual breakdown failed reading mobile screenshot %s: %s", mobile_file, exc)
-
-    desktop_file = _resolve_existing_screenshot_file(desktop_screenshot_path)
-    has_desktop = False
-    if desktop_file is not None:
-        try:
-            image_parts.append((_guess_image_mime(desktop_file), desktop_file.read_bytes()))
-            has_desktop = True
-        except Exception as exc:
-            logging.debug("Desktop screenshot ignored for %s: %s", desktop_file, exc)
-
-    if (not bypass_gate and mobile_file is None) or not image_parts:
-        logging.warning("Visual breakdown skipped for %s: missing screenshot", lead.get("business_name") or lead.get("id"))
-        return None
-
-    keys = pitch_generator.load_gemini_api_keys(config)
-    if not keys:
-        logging.warning("Visual breakdown skipped: no Gemini API keys configured.")
-        return None
-
-    vb_cfg = (config or {}).get("v3_visual_breakdown") or DEFAULT_V3_VISUAL_BREAKDOWN
-    models = [str(m).strip() for m in (vb_cfg.get("models") or DEFAULT_V3_VISUAL_BREAKDOWN["models"]) if str(m).strip()]
-    if not models:
-        models = list(DEFAULT_V3_VISUAL_BREAKDOWN["models"])
-    timeout_sec = int(vb_cfg.get("timeout_sec", 25))
-    request_delay_sec = float(vb_cfg.get("request_delay_sec", 4.0) or 0.0)
-    cooldown_seconds = int(((config or {}).get("v3_ai_pitches") or {}).get("cooldown_seconds", 60))
-
-    prompt_text = _build_visual_breakdown_prompt(lead, config, has_desktop=has_desktop)
-    key_fps = [hashlib.sha256(k.encode("utf-8")).hexdigest()[:12] for k in keys]
-
-    attempts = 0
-    last_error: Optional[str] = None
-    for model in models:
-        skip_model = False
-        for key_idx, api_key in enumerate(keys):
-            if skip_model:
-                break
-            key_fp = key_fps[key_idx]
-            now = time.monotonic()
-            with pitch_generator._ROTATOR_LOCK:
-                if pitch_generator._KEY_COOLDOWNS.get(key_fp, 0.0) > now:
-                    continue
-                if pitch_generator._PAIR_COOLDOWNS.get((key_fp, model), 0.0) > now:
-                    continue
-
-            if attempts > 0 and request_delay_sec > 0:
-                time.sleep(request_delay_sec)
-            attempts += 1
-
-            try:
-                result = _call_gemini_visual_breakdown(
-                    prompt_text=prompt_text,
-                    image_parts=image_parts,
-                    model=model,
-                    api_key=api_key,
-                    timeout_sec=timeout_sec,
-                )
-                with pitch_generator._ROTATOR_LOCK:
-                    pitch_generator._KEY_COOLDOWNS.pop(key_fp, None)
-                    pitch_generator._KEY_STATUS[key_fp] = {"status": "ready", "note": ""}
-                return result
-            except pitch_generator.GeminiAPIError as err:
-                last_error = pitch_generator._sanitize_secret_text(str(err), keys)
-                code = err.status_code
-                now_after = time.monotonic()
-                if err.is_key_error or code in (401, 403):
-                    with pitch_generator._ROTATOR_LOCK:
-                        pitch_generator._KEY_COOLDOWNS[key_fp] = now_after + 1800.0
-                        pitch_generator._KEY_STATUS[key_fp] = {"status": "invalid", "note": f"Auth error ({code})"}
-                elif code == 429:
-                    with pitch_generator._ROTATOR_LOCK:
-                        pitch_generator._PAIR_COOLDOWNS[(key_fp, model)] = now_after + cooldown_seconds
-                elif code in (500, 502, 503, 504):
-                    with pitch_generator._ROTATOR_LOCK:
-                        pitch_generator._PAIR_COOLDOWNS[(key_fp, model)] = now_after + min(cooldown_seconds, 30)
-                elif code in (400, 404):
-                    skip_model = True
-            except Exception as exc:
-                last_error = pitch_generator._sanitize_secret_text(str(exc), keys)
-
-    logging.warning("Visual breakdown returned None for %s: %s", lead.get("business_name") or lead.get("id"), last_error or "all key/model attempts exhausted")
-    return None
-
-
-def apply_visual_breakdown_to_lead(
-    lead: Dict[str, Any],
-    vb_result: Dict[str, Any],
-    config: Dict[str, Any],
-    db_path: str,
-) -> Dict[str, Any]:
-    """
-    Persists Gemini Vision breakdown on the lead and, when the site looks dated/unfit
-    (luxury_fit_score <= 5), boosts redesign_score/priority_score, marks visual_grade='dated'
-    (unless preserved on a contacted lead), and injects plain-English visual findings into
-    audit_receipts_json and audit_json.
-    """
-    vb_json = json.dumps(vb_result, ensure_ascii=False)
-    lead["visual_breakdown_json"] = vb_json
-
-    score = int(vb_result.get("luxury_fit_score") or 5)
-    redesign_score = int(lead.get("redesign_score") or 0)
-    budget_score = int(lead.get("budget_score") or 0)
-    priority_score = float(lead.get("priority_score") or 0.0)
-    visual_grade = lead.get("visual_grade")
-    deal_tier = lead.get("deal_tier")
-    preserve_crm = _should_preserve_status(lead)
-
-    receipts_obj: Dict[str, Any] = {}
-    if lead.get("audit_receipts_json"):
-        try:
-            parsed_r = json.loads(lead["audit_receipts_json"]) if isinstance(lead["audit_receipts_json"], str) else lead["audit_receipts_json"]
-            if isinstance(parsed_r, dict):
-                receipts_obj = dict(parsed_r)
-        except Exception:
-            receipts_obj = {}
-    receipts_list = list(receipts_obj.get("receipts") or []) if isinstance(receipts_obj.get("receipts"), list) else []
-
-    audit_obj: Dict[str, Any] = {}
-    if lead.get("audit_json"):
-        try:
-            parsed_a = json.loads(lead["audit_json"]) if isinstance(lead["audit_json"], str) else lead["audit_json"]
-            if isinstance(parsed_a, dict):
-                audit_obj = dict(parsed_a)
-        except Exception:
-            audit_obj = {}
-    flaw_codes = list(audit_obj.get("flaw_codes") or []) if isinstance(audit_obj.get("flaw_codes"), list) else []
-    flaw_labels = list(audit_obj.get("flaw_labels") or []) if isinstance(audit_obj.get("flaw_labels"), list) else []
-
-    if score <= 5:
-        already_boosted = "dated_visual_design" in flaw_codes
-        if not already_boosted:
-            boost = 20 if score <= 3 else 15
-            redesign_score = min(100, redesign_score + boost)
-            priority_score = round(priority_score + (4.0 if score <= 3 else 2.5), 2)
-        if not (preserve_crm and visual_grade):
-            visual_grade = "dated"
-        scoring_cfg = (config or {}).get("v3_scoring") or classifier.DEFAULT_V3_SCORING
-        deal_tier = classifier.determine_deal_tier(lead, budget_score, redesign_score, scoring_cfg)
-
-        flaws = [str(f).strip() for f in (vb_result.get("concrete_visual_flaws") or []) if str(f).strip()]
-        flaw_detail = flaws[0] if flaws else str(vb_result.get("above_the_fold_clarity") or "Page looks dated for this industry")
-        vision_receipt = f"Vision: Dated page design ({score}/10) — {flaw_detail}"
-        receipts_list = [r for r in receipts_list if not str(r).startswith("Vision: Dated page design")]
-        receipts_list.insert(0, vision_receipt)
-        if "dated_visual_design" not in flaw_codes:
-            flaw_codes.append("dated_visual_design")
-        if "Dated Page Design (Vision)" not in flaw_labels:
-            flaw_labels.append("Dated Page Design (Vision)")
-    elif score >= 8 and not visual_grade:
-        visual_grade = "modern"
-
-    receipts_obj["receipts"] = receipts_list
-    audit_obj["flaw_codes"] = flaw_codes
-    audit_obj["flaw_labels"] = flaw_labels
-
-    lead["redesign_score"] = redesign_score
-    lead["priority_score"] = priority_score
-    lead["visual_grade"] = visual_grade
-    lead["deal_tier"] = deal_tier
-    lead["audit_receipts_json"] = json.dumps(receipts_obj, ensure_ascii=False)
-    lead["audit_json"] = json.dumps(audit_obj, ensure_ascii=False)
-
-    conn = database.get_connection(db_path)
-    try:
-        with conn:
-            conn.execute(
-                """
-                UPDATE leads
-                SET visual_breakdown_json = ?,
-                    redesign_score = ?,
-                    priority_score = ?,
-                    visual_grade = ?,
-                    deal_tier = ?,
-                    audit_receipts_json = ?,
-                    audit_json = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (
-                    lead["visual_breakdown_json"],
-                    redesign_score,
-                    priority_score,
-                    visual_grade,
-                    deal_tier,
-                    lead["audit_receipts_json"],
-                    lead["audit_json"],
-                    lead["id"],
-                ),
-            )
-    finally:
-        conn.close()
-
-    return lead
-
-
-
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Site Auditor")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
     parser.add_argument("--re-audit", action="store_true", help="Re-audit all existing leads in the database that have websites")
-    parser.add_argument("--reaudit-legacy", action="store_true", help="Batch-upgrade legacy v2 leads missing v3 evidence/scoring")
     parser.add_argument(
         "--reaudit-upgrade",
         action="store_true",
         help="Upgrade all outreach_ready, missing_info, and deferred leads to latest Auditor (never touches contacted or disqualified)",
     )
     parser.add_argument("--limit", type=int, default=None, help="Max leads to upgrade")
-    parser.add_argument("--include-contacted", action="store_true", help="Include already-contacted/closed leads when running --reaudit-legacy")
     parser.add_argument("--with-sites-only", action="store_true", help="Only upgrade leads that have a website URL when running --reaudit-upgrade")
     parser.add_argument("--lead-id", type=int, default=None, help="Re-audit a specific lead ID")
     args = parser.parse_args()
@@ -2144,13 +1633,6 @@ if __name__ == "__main__":
                 cfg,
                 limit=args.limit,
                 with_sites_only=args.with_sites_only,
-            )
-            return
-        if args.reaudit_legacy:
-            await run_legacy_v2_reaudit(
-                cfg,
-                limit=args.limit,
-                include_contacted=args.include_contacted,
             )
             return
         await run_site_auditor(cfg, re_audit=args.re_audit, lead_id=args.lead_id)

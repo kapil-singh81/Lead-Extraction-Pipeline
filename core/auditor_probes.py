@@ -1,9 +1,8 @@
 """
-core/auditor_probes.py - Deterministic DOM/JS extraction, six-pillar scoring,
-ad tracker detection, tech stack checks, and v4.1c business conversion probes.
+core/auditor_probes.py - Deterministic DOM/JS extraction, ad tracker detection,
+tech stack checks, and v4.1c business conversion probes.
 """
 
-from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -404,51 +403,9 @@ DEFAULT_AD_TRACKERS: Dict[str, List[str]] = {
 }
 
 
-DEFAULT_V3_AUDIT_PILLARS: Dict[str, Any] = {
-    "design_age": {
-        "stale_copyright_years": 3,
-        "legacy_css_markers": ["bootstrap/3", "jquery-ui", "tablesorter"],
-        "max_inline_style_ratio": 0.35,
-    },
-    "ux": {
-        "min_body_font_px": 14,
-        "max_above_fold_text_chars": 1200,
-        "max_sticky_header_ratio": 0.25,
-    },
-    "conversion": {
-        "cta_keywords": [
-            "quote", "estimate", "book", "schedule", "appointment",
-            "call now", "free consultation", "contact us", "get started",
-        ],
-    },
-    "trust": {
-        "trust_keywords": [
-            "review", "testimonial", "licensed", "insured", "certified",
-            "warranty", "guarantee", "years of experience", "bbb", "google reviews", "rated",
-            "reseña", "reseñas", "testimonio", "testimonios", "calificación", "estrellas",
-            "licencia", "garantía", "asegurado", "acreditado", "años de experiencia",
-        ],
-    },
-    "seo": {
-        "min_title_len": 10,
-        "max_title_len": 70,
-        "local_schema_types": [
-            "LocalBusiness", "HomeAndConstructionBusiness", "RoofingContractor",
-            "GeneralContractor", "Plumber", "HVACBusiness", "Electrician",
-            "Dentist", "MedicalClinic", "Physician", "Attorney", "LegalService",
-            "AutoRepair", "RealEstateAgent", "ProfessionalService",
-            "HealthAndBeautyBusiness", "Restaurant",
-        ],
-    },
-}
-
-
-def build_homepage_eval_cfg(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Builds the evaluation configuration dictionary passed into HOMEPAGE_AUDIT_JS."""
+def build_site_metrics_cfg(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Builds lightweight extraction config passed into V4_SITE_METRICS_JS and V4_SUBPAGE_METRICS_JS."""
     auditor_cfg = config.get("auditor", {})
-    pillars_cfg = config.get("v3_audit_pillars") or DEFAULT_V3_AUDIT_PILLARS
-    conv_cfg = pillars_cfg.get("conversion") or DEFAULT_V3_AUDIT_PILLARS["conversion"]
-
     return {
         "embed_domains": auditor_cfg.get("form_embed_domains", [
             "typeform", "hubspot", "hsforms", "jotform", "cognitoforms", "gravityforms",
@@ -470,16 +427,14 @@ def build_homepage_eval_cfg(config: Dict[str, Any]) -> Dict[str, Any]:
             "reviews", "bbb", "bonded", "accredited", "experience", "quality", "trusted",
             "ratings", "satisfaction", "family-owned", "locally-owned", "years",
         ]),
-        "cta_keywords": conv_cfg.get("cta_keywords", DEFAULT_V3_AUDIT_PILLARS["conversion"]["cta_keywords"]),
     }
 
 
-HOMEPAGE_AUDIT_JS = r"""(cfg) => {
+V4_SITE_METRICS_JS = r"""(cfg) => {
     const embedDomains = cfg.embed_domains || [];
     const formKeywords = cfg.form_keywords || [];
     const creditPatterns = cfg.credit_patterns || [];
     const trustKeywords = cfg.trust_keywords || [];
-    const ctaKeywords = cfg.cta_keywords || formKeywords;
     const getHref = (el) => typeof el.href === 'string'
         ? el.href
         : (el.href && typeof el.href.baseVal === 'string' ? el.href.baseVal : (el.getAttribute('href') || ''));
@@ -498,14 +453,10 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
     const allNodes = document.querySelectorAll('*');
     const domNodes = allNodes.length;
     const mobileBroken = document.documentElement.scrollWidth > (window.innerWidth + 5);
-    const hasViewportMeta = !!document.querySelector('meta[name="viewport"]');
-    const viewportOverflow = hasViewportMeta && (document.documentElement.scrollWidth > (document.documentElement.clientWidth + 5));
 
-    // Text content length measured from document.body
     const rawBodyText = document.body ? (document.body.innerText || '') : '';
     const totalText = rawBodyText.trim().length;
 
-    // Meaningful project images (excluding 1x1 tracking pixels)
     const images = Array.from(document.querySelectorAll('img')).filter(img => {
         const rect = img.getBoundingClientRect();
         const isNotTiny = (img.naturalWidth > 50 || rect.width > 50 || img.width > 50) && (img.naturalHeight > 50 || rect.height > 50 || img.height > 50);
@@ -513,21 +464,16 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
         const isNotPixel = !src.includes('pixel') && !src.includes('analytics') && !src.includes('data:image/svg') && !src.includes('spacer');
         return isNotTiny && isNotPixel;
     });
-
-    // Background images on key container sections
     const bgElements = Array.from(document.querySelectorAll('header, section, div.hero, div.banner, div.slide, div.gallery')).filter(el => {
         const bg = window.getComputedStyle(el).backgroundImage;
         return bg && bg.startsWith('url(') && !bg.includes('data:image/svg');
     });
     const totalImageCount = images.length + bgElements.length;
 
-    // Lead capture & tap-to-call checks
     const hasTelLink = document.querySelectorAll('a[href^="tel:"]').length > 0;
 
-    // Detect embedded form iframe
     let formIframeSrc = null;
-    const iframes = Array.from(document.querySelectorAll('iframe'));
-    for (const ifr of iframes) {
+    for (const ifr of Array.from(document.querySelectorAll('iframe'))) {
         const src = (ifr.src || '').toLowerCase();
         if (embedDomains.some(d => src.includes(d))) {
             formIframeSrc = ifr.src;
@@ -535,7 +481,6 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
         }
     }
 
-    // Detect real on-page form (excluding search-only forms)
     const forms = Array.from(document.querySelectorAll('form'));
     const hasRealForm = forms.some(f => {
         const action = (f.getAttribute('action') || '').toLowerCase();
@@ -557,30 +502,6 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
     const hasCta = interactive.some(t => formKeywords.some(kw => t.includes(kw)));
     const hasLeadCapture = (hasOnPageFormOrEmbed || hasCta);
 
-    // Above-the-fold CTA check (includes visible above-fold tel: links)
-    let hasAboveFoldCta = false;
-    for (const el of interactiveEls) {
-        const st = window.getComputedStyle(el);
-        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) {
-            continue;
-        }
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0 || rect.top >= window.innerHeight || rect.bottom <= 0) {
-            continue;
-        }
-        const href = getHref(el).trim().toLowerCase();
-        if (href.startsWith('tel:')) {
-            hasAboveFoldCta = true;
-            break;
-        }
-        const label = ((el.innerText || el.value || el.getAttribute('aria-label') || '')).toLowerCase();
-        if (ctaKeywords.some(kw => label.includes(String(kw).toLowerCase()))) {
-            hasAboveFoldCta = true;
-            break;
-        }
-    }
-
-    // Sticky header screen takeover (ignore hidden elements, overlays, drawers, and modal backdrops)
     let maxStickyPct = 0;
     allNodes.forEach(el => {
         const style = window.getComputedStyle(el);
@@ -607,123 +528,10 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
         }
     });
 
-    // Foundational trust anchors (v2.3)
     const bodyText = rawBodyText.toLowerCase();
     const trustSignals = trustKeywords.filter(kw => bodyText.includes(kw)).length;
-
-    // v3 Design Age signals
-    const footerEl = document.querySelector('footer');
-    const copyrightCorpus = ((footerEl ? footerEl.innerText : '') + '\n' + rawBodyText);
-    const copyrightYears = [];
-    const cpRegex = /(?:©|\bcopyright\b)[^\n]{0,80}/gi;
-    let cpMatch;
-    while ((cpMatch = cpRegex.exec(copyrightCorpus)) !== null) {
-        const yrs = cpMatch[0].match(/\b(199\d|20\d{2})\b/g) || [];
-        for (const y of yrs) {
-            copyrightYears.push(parseInt(y, 10));
-        }
-    }
-    const latestCopyrightYear = copyrightYears.length > 0 ? Math.max(...copyrightYears) : null;
-
-    let hasLegacyLayoutTable = false;
-    for (const tbl of Array.from(document.querySelectorAll('table'))) {
-        const hasNestedTable = tbl.querySelector('table') !== null;
-        const isPresentation = (tbl.getAttribute('role') || '').toLowerCase() === 'presentation';
-        const hasHeaderCells = tbl.querySelectorAll('th, thead').length > 0;
-        const rect = tbl.getBoundingClientRect();
-        const isLargeNonData = !hasHeaderCells && rect.width >= 300 && rect.height >= 150;
-        if (hasNestedTable || isPresentation || isLargeNonData) {
-            hasLegacyLayoutTable = true;
-            break;
-        }
-    }
-
-    const assetUrls = [
-        ...Array.from(document.querySelectorAll('script[src]')).map(s => s.getAttribute('src') || ''),
-        ...Array.from(document.querySelectorAll('link[href]')).map(l => l.getAttribute('href') || '')
-    ].filter(Boolean);
-
-    const nonSvgNodes = Array.from(allNodes).filter(el => !el.closest('svg'));
-    const inlineStyledNodes = nonSvgNodes.filter(el => {
-        const st = el.getAttribute('style');
-        return st && st.trim().length > 0;
-    }).length;
-    const inlineStyleRatio = nonSvgNodes.length > 0 ? Number((inlineStyledNodes / nonSvgNodes.length).toFixed(3)) : 0;
-
-    // v3 UX signals: body font px, above-fold text chars, visible non-lazy broken images
-    let bodyFontPx = parseFloat(window.getComputedStyle(document.body || document.documentElement).fontSize) || 16;
-    const mainPara = Array.from(document.querySelectorAll('p')).find(p => {
-        const st = window.getComputedStyle(p);
-        return st.display !== 'none' && st.visibility !== 'hidden' && (p.innerText || '').trim().length >= 20;
-    });
-    if (mainPara) {
-        const pSize = parseFloat(window.getComputedStyle(mainPara).fontSize);
-        if (!Number.isNaN(pSize) && pSize > 0) {
-            bodyFontPx = Math.min(bodyFontPx, pSize);
-        }
-    }
-
-    let aboveFoldTextChars = 0;
-    if (document.body) {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let tn;
-        while ((tn = walker.nextNode())) {
-            const txt = (tn.nodeValue || '').trim();
-            if (!txt) continue;
-            const parent = tn.parentElement;
-            if (!parent) continue;
-            const tag = (parent.tagName || '').toUpperCase();
-            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
-            const st = window.getComputedStyle(parent);
-            if (st.display === 'none' || st.visibility === 'hidden') continue;
-            const rect = parent.getBoundingClientRect();
-            if (rect.height > 0 && rect.top < window.innerHeight && rect.bottom > 0) {
-                aboveFoldTextChars += txt.length;
-            }
-        }
-    }
-
-    const brokenImagesCount = Array.from(document.querySelectorAll('img')).filter(img => {
-        if ((img.getAttribute('loading') || '').toLowerCase() === 'lazy') return false;
-        const st = window.getComputedStyle(img);
-        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
-        const rect = img.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0 || rect.top >= 1200) return false;
-        return img.complete && img.naturalWidth === 0;
-    }).length;
-
-    // v3 SEO signals: title, meta description, h1 count, JSON-LD @type list
     const titleText = (document.title || '').trim();
-    const metaDescEl = document.querySelector('meta[name="description"]');
-    const metaDescription = metaDescEl ? (metaDescEl.getAttribute('content') || '').trim() : '';
-    const h1Count = document.querySelectorAll('h1').length;
 
-    const jsonLdTypesSet = new Set();
-    for (const script of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
-        try {
-            const parsed = JSON.parse((script.textContent || '').trim());
-            const queue = Array.isArray(parsed) ? [...parsed] : [parsed];
-            while (queue.length > 0) {
-                const node = queue.shift();
-                if (!node || typeof node !== 'object') continue;
-                const t = node['@type'];
-                if (typeof t === 'string' && t.trim()) {
-                    jsonLdTypesSet.add(t.trim());
-                } else if (Array.isArray(t)) {
-                    for (const item of t) {
-                        if (typeof item === 'string' && item.trim()) {
-                            jsonLdTypesSet.add(item.trim());
-                        }
-                    }
-                }
-                if (Array.isArray(node['@graph'])) {
-                    queue.push(...node['@graph']);
-                }
-            }
-        } catch (e) {}
-    }
-
-    // Helper: detect if an anchor is inside an agency credit container
     const BLOCK_CONTAINER_TAGS = new Set(['BODY', 'MAIN', 'FOOTER', 'HEADER', 'NAV', 'SECTION', 'ASIDE']);
     function isAgencyCredit(a) {
         let curr = a;
@@ -745,14 +553,12 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
         return false;
     }
 
-    // Extract all anchor links with text and credit flag
     const rawLinks = Array.from(document.querySelectorAll('a[href]')).map(a => ({
         href: getHref(a),
         text: (a.innerText || a.getAttribute('aria-label') || '').trim(),
         is_credit: isAgencyCredit(a)
     }));
 
-    // Form URL resolution
     let resolvedFormUrl = null;
     const sameDomainAnchors = [];
     const externalFormAnchors = [];
@@ -803,25 +609,12 @@ HOMEPAGE_AUDIT_JS = r"""(cfg) => {
         trust_signals: trustSignals,
         form_url: resolvedFormUrl,
         raw_links: rawLinks,
-        has_viewport_meta: hasViewportMeta,
-        viewport_overflow: viewportOverflow,
-        latest_copyright_year: latestCopyrightYear,
-        has_legacy_layout_table: hasLegacyLayoutTable,
-        asset_urls: assetUrls,
-        inline_style_ratio: inlineStyleRatio,
-        body_font_px: Number(bodyFontPx.toFixed(1)),
-        above_fold_text_chars: aboveFoldTextChars,
-        broken_images_count: brokenImagesCount,
-        has_above_fold_cta: hasAboveFoldCta,
-        title_text: titleText,
-        meta_description: metaDescription,
-        h1_count: h1Count,
-        json_ld_types: Array.from(jsonLdTypesSet)
+        title_text: titleText
     };
 }"""
 
 
-SUBPAGE_AUDIT_JS = r"""(cfg) => {
+V4_SUBPAGE_METRICS_JS = r"""(cfg) => {
     const embedDomains = cfg.embed_domains || [];
     const creditPatterns = cfg.credit_patterns || [];
     const getHref = (el) => typeof el.href === 'string'
@@ -862,7 +655,6 @@ SUBPAGE_AUDIT_JS = r"""(cfg) => {
         }
     }
 
-    // Detect real on-page form (excluding search-only forms)
     const forms = Array.from(document.querySelectorAll('form'));
     const hasRealForm = forms.some(f => {
         const action = (f.getAttribute('action') || '').toLowerCase();
@@ -896,334 +688,6 @@ SUBPAGE_AUDIT_JS = r"""(cfg) => {
 }"""
 
 
-def evaluate_six_pillars(
-    dom_signals: Dict[str, Any],
-    perf_metrics: Dict[str, Any],
-    page_url: str,
-    pillar_cfg: Optional[Dict[str, Any]] = None,
-    perf_thresholds: Optional[Dict[str, Any]] = None,
-    current_year: Optional[int] = None,
-) -> Dict[str, Dict[str, Any]]:
-    """
-    Deterministically evaluates the 6 commercial audit pillars (design_age, ux, conversion,
-    trust, performance, seo) from single-pass DOM signals and isolated performance metrics.
-    """
-    cfg = pillar_cfg or DEFAULT_V3_AUDIT_PILLARS
-    design_cfg = cfg.get("design_age") or DEFAULT_V3_AUDIT_PILLARS["design_age"]
-    ux_cfg = cfg.get("ux") or DEFAULT_V3_AUDIT_PILLARS["ux"]
-    trust_cfg = cfg.get("trust") or DEFAULT_V3_AUDIT_PILLARS["trust"]
-    seo_cfg = cfg.get("seo") or DEFAULT_V3_AUDIT_PILLARS["seo"]
-    perf_cfg = perf_thresholds or {}
-
-    year_now = current_year if current_year is not None else datetime.now(timezone.utc).year
-
-    # 1. Design Age
-    design_issues: List[str] = []
-    stale_years = int(design_cfg.get("stale_copyright_years", 3))
-    latest_cp_year = dom_signals.get("latest_copyright_year")
-    if latest_cp_year is not None and int(latest_cp_year) < (year_now - stale_years):
-        design_issues.append("stale_copyright")
-
-    has_viewport = bool(dom_signals.get("has_viewport_meta", False))
-    if not has_viewport:
-        design_issues.append("missing_viewport")
-
-    has_layout_table = bool(dom_signals.get("has_legacy_layout_table", False))
-    if has_layout_table:
-        design_issues.append("legacy_layout_table")
-
-    asset_urls = [str(u).lower() for u in (dom_signals.get("asset_urls") or [])]
-    legacy_markers = [str(m).strip().lower() for m in design_cfg.get("legacy_css_markers", []) if str(m).strip()]
-    matched_legacy_markers = sorted({
-        marker for marker in legacy_markers if any(marker in asset_url for asset_url in asset_urls)
-    })
-    if matched_legacy_markers:
-        design_issues.append("legacy_css_framework")
-
-    inline_style_ratio = float(dom_signals.get("inline_style_ratio", 0.0) or 0.0)
-    max_inline_ratio = float(design_cfg.get("max_inline_style_ratio", 0.35))
-    if inline_style_ratio > max_inline_ratio:
-        design_issues.append("excessive_inline_styles")
-
-    # 2. UX
-    ux_issues: List[str] = []
-    mobile_broken = bool(dom_signals.get("mobile_broken", 0)) or bool(dom_signals.get("viewport_overflow", False))
-    if mobile_broken:
-        ux_issues.append("mobile_overflow")
-
-    body_font_px = float(dom_signals.get("body_font_px", 16.0) or 16.0)
-    min_body_font_px = float(ux_cfg.get("min_body_font_px", 14))
-    if body_font_px < min_body_font_px:
-        ux_issues.append("small_body_font")
-
-    above_fold_text_chars = int(dom_signals.get("above_fold_text_chars", 0) or 0)
-    max_above_fold_chars = int(ux_cfg.get("max_above_fold_text_chars", 1200))
-    if above_fold_text_chars > max_above_fold_chars:
-        ux_issues.append("above_fold_text_wall")
-
-    broken_images_count = int(dom_signals.get("broken_images_count", 0) or 0)
-    if broken_images_count > 0:
-        ux_issues.append("broken_images")
-
-    sticky_header_pct = int(dom_signals.get("sticky_header_pct", 0) or 0)
-    sticky_header_ratio = round(sticky_header_pct / 100.0, 2)
-    max_sticky_ratio = float(ux_cfg.get("max_sticky_header_ratio", 0.25))
-    if sticky_header_ratio > max_sticky_ratio:
-        ux_issues.append("obstructive_sticky_header")
-
-    # 3. Conversion
-    conversion_issues: List[str] = []
-    has_above_fold_cta = bool(dom_signals.get("has_above_fold_cta", False))
-    has_tel_link = bool(dom_signals.get("has_tel_link", 0))
-    has_lead_capture = bool(dom_signals.get("has_lead_capture", 0))
-
-    if not has_above_fold_cta:
-        conversion_issues.append("missing_above_fold_cta")
-    if not has_tel_link:
-        conversion_issues.append("missing_tel_link")
-    if not has_lead_capture:
-        conversion_issues.append("missing_lead_capture")
-
-    # 4. Trust
-    trust_issues: List[str] = []
-    url_lower = (page_url or "").strip().lower()
-    is_https = url_lower.startswith("https://")
-    if not is_https:
-        trust_issues.append("non_https")
-
-    body_text = str(dom_signals.get("body_text") or "")
-    body_lower = body_text.lower()
-    pillar_trust_kws = [str(kw).strip().lower() for kw in trust_cfg.get("trust_keywords", []) if str(kw).strip()]
-    matched_trust_kws = [kw for kw in pillar_trust_kws if kw in body_lower]
-    if not matched_trust_kws:
-        trust_issues.append("zero_trust_signals")
-
-    has_phone_pattern = bool(re.search(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}", body_text))
-    has_address_pattern = bool(
-        re.search(r"\b\d{2,5}\s+[a-z0-9.\- ]+\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|hwy|pkwy)\b", body_lower)
-        or re.search(r"\b[a-z]{2}\s+\d{5}(?:-\d{4})?\b", body_lower)
-    )
-    has_visible_contact_proof = has_tel_link or has_phone_pattern or has_address_pattern
-    if not has_visible_contact_proof:
-        trust_issues.append("missing_contact_proof")
-
-    # 5. Performance (strictly isolated)
-    perf_issues: List[str] = []
-    load_time_sec = float(perf_metrics.get("load_time_sec", 0.0) or 0.0)
-    ttfb_ms = int(perf_metrics.get("ttfb_ms", 0) or 0)
-    page_weight_mb = float(perf_metrics.get("page_weight_mb", 0.0) or 0.0)
-    dom_nodes = int(perf_metrics.get("dom_nodes", dom_signals.get("dom_nodes", 0)) or 0)
-
-    max_load_sec = float(perf_cfg.get("max_load_time_seconds", 6.0))
-    max_ttfb_ms = int(perf_cfg.get("max_ttfb_ms", 2500))
-    max_weight_mb = float(perf_cfg.get("max_page_weight_mb", 5.0))
-    max_dom_nodes = int(perf_cfg.get("max_dom_nodes", 1800))
-
-    if load_time_sec < 0 or load_time_sec > max_load_sec:
-        perf_issues.append("slow_load")
-    if ttfb_ms < 0 or ttfb_ms > max_ttfb_ms:
-        perf_issues.append("server_delay")
-    if page_weight_mb > max_weight_mb:
-        perf_issues.append("heavy_page")
-    if dom_nodes > max_dom_nodes:
-        perf_issues.append("excessive_dom")
-
-    # 6. SEO
-    seo_issues: List[str] = []
-    title_text = str(dom_signals.get("title_text") or "").strip()
-    title_len = len(title_text)
-    min_title_len = int(seo_cfg.get("min_title_len", 10))
-    max_title_len = int(seo_cfg.get("max_title_len", 70))
-    if title_len < min_title_len:
-        seo_issues.append("missing_or_short_title")
-    elif title_len > max_title_len:
-        seo_issues.append("title_too_long")
-
-    meta_description = str(dom_signals.get("meta_description") or "").strip()
-    if not meta_description:
-        seo_issues.append("missing_meta_description")
-
-    h1_count = int(dom_signals.get("h1_count", 0) or 0)
-    if h1_count == 0:
-        seo_issues.append("missing_h1")
-
-    local_schema_types = {
-        str(t).strip().lower()
-        for t in seo_cfg.get("local_schema_types", DEFAULT_V3_AUDIT_PILLARS["seo"]["local_schema_types"])
-        if str(t).strip()
-    }
-    json_ld_types = [str(t).strip() for t in (dom_signals.get("json_ld_types") or []) if str(t).strip()]
-    has_local_schema = any(t.lower() in local_schema_types for t in json_ld_types)
-    if not has_local_schema:
-        seo_issues.append("missing_local_schema")
-
-    return {
-        "design_age": {
-            "issues": design_issues,
-            "evidence": {
-                "latest_copyright_year": latest_cp_year,
-                "has_viewport_meta": has_viewport,
-                "has_legacy_layout_table": has_layout_table,
-                "matched_legacy_markers": matched_legacy_markers,
-                "inline_style_ratio": inline_style_ratio,
-            },
-        },
-        "ux": {
-            "issues": ux_issues,
-            "evidence": {
-                "mobile_broken": mobile_broken,
-                "body_font_px": body_font_px,
-                "above_fold_text_chars": above_fold_text_chars,
-                "broken_images_count": broken_images_count,
-                "sticky_header_ratio": sticky_header_ratio,
-            },
-        },
-        "conversion": {
-            "issues": conversion_issues,
-            "evidence": {
-                "has_above_fold_cta": has_above_fold_cta,
-                "has_tel_link": has_tel_link,
-                "has_lead_capture": has_lead_capture,
-            },
-        },
-        "trust": {
-            "issues": trust_issues,
-            "evidence": {
-                "is_https": is_https,
-                "trust_signals_count": len(matched_trust_kws),
-                "has_visible_phone_or_address": has_visible_contact_proof,
-            },
-        },
-        "performance": {
-            "issues": perf_issues,
-            "evidence": {
-                "load_time_sec": load_time_sec,
-                "ttfb_ms": ttfb_ms,
-                "page_weight_mb": page_weight_mb,
-                "dom_nodes": dom_nodes,
-            },
-        },
-        "seo": {
-            "issues": seo_issues,
-            "evidence": {
-                "title_len": title_len,
-                "has_meta_description": bool(meta_description),
-                "h1_count": h1_count,
-                "has_local_schema": has_local_schema,
-                "json_ld_types": json_ld_types,
-            },
-        },
-    }
-
-
-def _clean_single_line(text: str) -> str:
-    return " ".join(str(text).split()).strip()
-
-
-def build_audit_receipts(pillar_results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """
-    Produces at most one concise, factual, single-line receipt per pillar that has issues,
-    preserving structured pillar flags alongside receipts in audit_receipts_json.
-    """
-    receipts: List[str] = []
-
-    da = pillar_results.get("design_age") or {}
-    if da.get("issues"):
-        ev = da.get("evidence") or {}
-        parts: List[str] = []
-        if "stale_copyright" in da["issues"]:
-            parts.append(f"footer copyright still reads {ev.get('latest_copyright_year')}")
-        if "missing_viewport" in da["issues"]:
-            parts.append("page lacks a mobile viewport meta tag")
-        if "legacy_layout_table" in da["issues"]:
-            parts.append("page uses legacy HTML layout tables")
-        if "legacy_css_framework" in da["issues"]:
-            markers = ", ".join(ev.get("matched_legacy_markers") or [])
-            parts.append(f"loads legacy assets ({markers})")
-        if "excessive_inline_styles" in da["issues"]:
-            pct = round(float(ev.get("inline_style_ratio", 0.0)) * 100)
-            parts.append(f"{pct}% of elements use inline styles")
-        if parts:
-            receipts.append(_clean_single_line(f"Design age: {'; '.join(parts)}."))
-
-    ux = pillar_results.get("ux") or {}
-    if ux.get("issues"):
-        ev = ux.get("evidence") or {}
-        parts = []
-        if "mobile_overflow" in ux["issues"]:
-            parts.append("page overflows horizontally at 390px mobile width")
-        if "small_body_font" in ux["issues"]:
-            parts.append(f"body font measures {ev.get('body_font_px')}px")
-        if "above_fold_text_wall" in ux["issues"]:
-            parts.append(f"{ev.get('above_fold_text_chars')} text chars packed above the fold")
-        if "broken_images" in ux["issues"]:
-            parts.append(f"{ev.get('broken_images_count')} broken visible image(s) near the fold")
-        if "obstructive_sticky_header" in ux["issues"]:
-            pct = round(float(ev.get("sticky_header_ratio", 0.0)) * 100)
-            parts.append(f"sticky header covers {pct}% of mobile screen height")
-        if parts:
-            receipts.append(_clean_single_line(f"UX: {'; '.join(parts)}."))
-
-    conv = pillar_results.get("conversion") or {}
-    if conv.get("issues"):
-        parts = []
-        if "missing_above_fold_cta" in conv["issues"]:
-            parts.append("no quote/booking CTA or tel link visible above the fold on mobile")
-        if "missing_tel_link" in conv["issues"]:
-            parts.append("no tap-to-call tel: link found")
-        if "missing_lead_capture" in conv["issues"]:
-            parts.append("no contact form or quote capture path detected")
-        if parts:
-            receipts.append(_clean_single_line(f"Conversion: {'; '.join(parts)}."))
-
-    trust = pillar_results.get("trust") or {}
-    if trust.get("issues"):
-        parts = []
-        if "non_https" in trust["issues"]:
-            parts.append("site serves over non-HTTPS")
-        if "zero_trust_signals" in trust["issues"]:
-            parts.append("zero review, license, warranty, or guarantee keywords on homepage")
-        if "missing_contact_proof" in trust["issues"]:
-            parts.append("no visible local phone number or street address on homepage")
-        if parts:
-            receipts.append(_clean_single_line(f"Trust: {'; '.join(parts)}."))
-
-    perf = pillar_results.get("performance") or {}
-    if perf.get("issues"):
-        ev = perf.get("evidence") or {}
-        parts = []
-        if "slow_load" in perf["issues"]:
-            parts.append(f"page load took {ev.get('load_time_sec')}s")
-        if "server_delay" in perf["issues"]:
-            parts.append(f"TTFB measured {ev.get('ttfb_ms')}ms")
-        if "heavy_page" in perf["issues"]:
-            parts.append(f"payload weighed {ev.get('page_weight_mb')}MB")
-        if "excessive_dom" in perf["issues"]:
-            parts.append(f"DOM contains {ev.get('dom_nodes')} nodes")
-        if parts:
-            receipts.append(_clean_single_line(f"Performance: {'; '.join(parts)}."))
-
-    seo = pillar_results.get("seo") or {}
-    if seo.get("issues"):
-        ev = seo.get("evidence") or {}
-        parts = []
-        if "missing_or_short_title" in seo["issues"]:
-            parts.append(f"<title> is {ev.get('title_len')} chars")
-        elif "title_too_long" in seo["issues"]:
-            parts.append(f"<title> is {ev.get('title_len')} chars")
-        if "missing_meta_description" in seo["issues"]:
-            parts.append("missing meta description")
-        if "missing_h1" in seo["issues"]:
-            parts.append("missing <h1> heading")
-        if "missing_local_schema" in seo["issues"]:
-            parts.append("missing LocalBusiness JSON-LD schema")
-        if parts:
-            receipts.append(_clean_single_line(f"SEO: {'; '.join(parts)}."))
-
-    return {
-        "pillars": pillar_results,
-        "receipts": receipts,
-    }
 
 
 def match_ad_tracker(request_url: str, ad_trackers_cfg: Optional[Dict[str, List[str]]] = None) -> Optional[Tuple[str, str]]:

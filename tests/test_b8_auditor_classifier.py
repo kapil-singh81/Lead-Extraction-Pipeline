@@ -12,18 +12,6 @@ def load_config():
         return json.load(f)
 
 
-def test_p2_m05_config_ranking_weights():
-    """Verify dead keys are pruned and render_incomplete is wired to 0.0."""
-    cfg = load_config()
-    weights = cfg["queue"]["ranking_weights"]
-    
-    assert "high_ttfb" not in weights, "high_ttfb should be removed from ranking_weights"
-    assert "obstructive_header" not in weights, "obstructive_header should be removed from ranking_weights"
-    assert weights.get("render_incomplete") == 0.0, "render_incomplete weight should be 0.0"
-    assert weights.get("server_delay") == 1.5
-    assert weights.get("obstructive_sticky_header") == 2.0
-
-
 def test_p1_m13_parse_json_ld_mailto_normalization():
     """Verify parse_json_ld strips mailto:, query strings, unquotes, and lowercases."""
     html = """
@@ -151,6 +139,8 @@ def test_p1_m14_healthy_vs_flawed_without_render_incomplete():
     lead = {
         "business_name": "Lone Star Commercial Roofing",
         "website_url": "https://lonestarroofing.com",
+        "rating": 4.7,
+        "review_count": 75,
         "clean_phone": "+12145550199",
         "dm_email": "owner@lonestarroofing.com",
         "line_type": "Mobile"
@@ -159,10 +149,12 @@ def test_p1_m14_healthy_vs_flawed_without_render_incomplete():
     # Flawed site with actionable contact -> outreach_ready
     flawed_audit = {
         "audit_completed": True,
+        "audit_confidence": "clean",
         "is_unreachable": False,
         "dom_nodes": 500,
         "text_length": 1200,
         "flaw_codes": ["broken_mobile", "slow_load"],
+        "conversion_probe_json": json.dumps({"dead_cta": True}),
         "failed_major_test": 1
     }
     status, reason, score = classifier.classify_lead(lead, flawed_audit, cfg)

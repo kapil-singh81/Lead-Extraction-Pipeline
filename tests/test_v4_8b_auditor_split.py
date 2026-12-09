@@ -67,11 +67,9 @@ def test_facade_reexports_exact_identity_with_submodules():
         "is_eligible_for_visual_breakdown",
     )
     probes_exports = (
-        "HOMEPAGE_AUDIT_JS",
-        "SUBPAGE_AUDIT_JS",
-        "build_homepage_eval_cfg",
-        "evaluate_six_pillars",
-        "build_audit_receipts",
+        "V4_SITE_METRICS_JS",
+        "V4_SUBPAGE_METRICS_JS",
+        "build_site_metrics_cfg",
         "match_ad_tracker",
         "format_ad_signals_json",
         "detect_tech_stack_and_agency",
@@ -206,3 +204,6 @@ def test_auditor_and_submodule_line_counts():
     assert gate0_lines > 50
     assert capture_lines > 50
     assert probes_lines > 50
+    # Verify SVGAnimatedString-safe href helper remains intact in extracted JS probes
+    assert "typeof el.href === 'string'" in auditor_probes.V4_SITE_METRICS_JS
+    assert "typeof el.href === 'string'" in auditor_probes.V4_SUBPAGE_METRICS_JS

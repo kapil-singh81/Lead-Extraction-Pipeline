@@ -586,22 +586,24 @@ def test_reaudit_button_forces_visual_breakdown_bypassing_email_gate(tmp_path: P
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_file
     cfg["v3_evidence"]["screenshots"]["dir"] = str(shots_dir)
-    cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
+    cfg["v4_auditor"]["visual_audit"]["request_delay_sec"] = 0
     monkeypatch.setattr(dashboard, "load_config", lambda *a, **kw: cfg)
 
     # Lead has phone contact ONLY (NO email) -> would normally fail email gate,
-    # but Re-Audit button must bypass every rule and run Vision!
+    # but Re-Audit button must bypass every rule and run v4.2 Vision!
     lead_id = database.insert_lead(
         {
             "place_id": "p_reaudit_vis",
             "business_name": "Phone Only Dental",
             "website_url": "https://phoneonlydental.example.com",
+            "city": "Austin, TX",
+            "industry_key": "us_med_spas",
+            "rating": 4.8,
+            "review_count": 90,
             "clean_phone": "+15125550101",
             "dm_email": None,
             "generic_email": None,
             "status": "outreach_ready",
-            "budget_score": 55,
-            "redesign_score": 30,
         },
         db_path=db_file,
     )
@@ -623,16 +625,17 @@ def test_reaudit_button_forces_visual_breakdown_bypassing_email_gate(tmp_path: P
     async def fake_audit_site(context, lead, config, semaphore, screenshots_dir=None):
         shot = Path(screenshots_dir) / f"lead_{lead['id']}.jpg"
         shot.write_bytes(b"mobile-shot")
+        desktop_shot = Path(screenshots_dir) / f"lead_{lead['id']}_desktop.jpg"
+        desktop_shot.write_bytes(b"desktop-shot")
         database.update_lead_audit(
             lead["id"],
             {
                 "audit_completed": True,
+                "audit_confidence": "clean",
                 "flaw_codes": ["slow_load"],
                 "flaw_labels": ["Slow Load"],
                 "screenshot_path": str(shot),
-                "budget_score": 55,
-                "redesign_score": 30,
-                "deal_tier": "tier_2_patch_only",
+                "desktop_screenshot_path": str(desktop_shot),
             },
             "outreach_ready",
             "Flawed Site",
@@ -640,11 +643,6 @@ def test_reaudit_button_forces_visual_breakdown_bypassing_email_gate(tmp_path: P
             db_path=db_file,
         )
         return True
-
-    def fake_desktop(url, out_path, config, force_capture=False):
-        assert force_capture is True
-        Path(out_path).write_bytes(b"desktop-shot")
-        return str(out_path)
 
     class _FakeResp:
         def __init__(self, payload):
@@ -663,19 +661,21 @@ def test_reaudit_button_forces_visual_breakdown_bypassing_email_gate(tmp_path: P
     monkeypatch.setattr(auditor, "async_playwright", lambda: DummyPWCM())
     monkeypatch.setattr(auditor, "_launch_mobile_browser", fake_launch)
     monkeypatch.setattr(auditor, "audit_single_site", fake_audit_site)
-    monkeypatch.setattr(auditor, "capture_desktop_screenshot", fake_desktop)
     monkeypatch.setattr(
-        auditor.urllib.request,
-        "urlopen",
+        "urllib.request.urlopen",
         lambda req, timeout=25: _FakeResp({
             "candidates": [{
                 "content": {
                     "parts": [{
                         "text": json.dumps({
-                            "luxury_fit_score": 3,
+                            "luxury_aesthetic_score": 3,
+                            "first_5_sec_clarity": 4,
+                            "visual_trust_impression": "generic_template",
+                            "is_already_modern_agency_grade": False,
                             "above_the_fold_clarity": "Dated clinic header hides booking button.",
                             "concrete_visual_flaws": ["Cluttered top menu hides appointment button"],
                             "missing_trust_signals": ["Patient before-and-after photos"],
+                            "overlay_obscured_capture": False,
                         })
                     }]
                 }
@@ -691,9 +691,8 @@ def test_reaudit_button_forces_visual_breakdown_bypassing_email_gate(tmp_path: P
 
     updated = database.get_lead_by_id(lead_id, db_path=db_file)
     assert updated["visual_breakdown_json"] is not None
-    assert updated["redesign_score"] == 50  # 30 + 20 dated boost
-    assert updated["visual_grade"] == "dated"
-    assert updated["deal_tier"] == "tier_1_rebuild"
+    assert updated["lead_lane"] == "lane_prime_rebuild"
+    assert (updated["deal_opportunity_score"] or 0.0) > 0.0
 
 
 def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp():

@@ -16,10 +16,6 @@ def _load_real_config():
 
 def test_config_v3_scraper_signals_and_ad_points():
     cfg = _load_real_config()
-    ad_pts = cfg["v3_scoring"]["budget"]["ad_spend_points"]
-    assert ad_pts["maps_sponsored"] == 25
-    assert ad_pts["max_ad_points"] == 40
-
     sig_cfg = cfg["v3_scraper_signals"]
     assert sig_cfg["sponsored_detection"]["enabled"] is True
     assert set(sig_cfg["sponsored_detection"]["ad_url_markers"]) == {
@@ -500,30 +496,6 @@ def test_collect_detail_pane_reviews_overview_first_and_bounded_tab_fallback():
         assert "hard_to_reach" in json.loads(res2)["pain_themes"]
 
     asyncio.run(run())
-
-
-def test_budget_score_credits_maps_sponsored_with_cap():
-    cfg = _load_real_config()["v3_scoring"]
-    base_lead = {
-        "review_count": 5,
-        "rating": 0,
-        "niche": "bakery",
-        "city": "Dallas TX",
-        "maps_sponsored": 0,
-        "ad_signals_json": None,
-    }
-    assert classifier.compute_budget_score(base_lead, cfg) == 0
-
-    sponsored_only = {**base_lead, "maps_sponsored": 1}
-    assert classifier.compute_budget_score(sponsored_only, cfg) == 25
-
-    # maps_sponsored (25) + google_ads (30) = 55 -> capped by max_ad_points (40)
-    both_ads = {
-        **base_lead,
-        "maps_sponsored": 1,
-        "ad_signals_json": json.dumps({"platforms": ["google_ads"]}),
-    }
-    assert classifier.compute_budget_score(both_ads, cfg) == 40
 
 
 def test_pitch_prompt_and_drawer_render_maps_ads_and_review_signals(tmp_path, monkeypatch):

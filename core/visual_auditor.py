@@ -141,9 +141,9 @@ def is_eligible_for_v4_visual_audit(
     if va_cfg.get("skip_chains", True) and bool(lead.get("is_chain")) is True:
         return _deny("corporate_chain")
 
-    # 5. Country-Aware Contact Gate
+    # 5. Country-Aware Contact Gate (explicit force=True on manual Re-Audit bypasses email-only gate)
     contact_res = auditor.is_contact_eligible(lead, cfg)
-    if not contact_res.get("eligible"):
+    if not contact_res.get("eligible") and not force:
         return _deny(str(contact_res.get("reason") or "contact_ineligible"))
 
     # 6. Screenshot Disk Gate

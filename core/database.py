@@ -550,66 +550,6 @@ def get_leads_for_reaudit(db_path: Optional[str] = None) -> List[Dict[str, Any]]
         conn.close()
 
 
-def get_legacy_v2_leads_for_reaudit(
-    limit: Optional[int] = None,
-    include_contacted: bool = False,
-    db_path: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    """
-    Fetches legacy v2 leads missing v3 evidence/scoring for upgrade.
-    Path A leads (with usable website_url) are selected when deal_tier,
-    audit_receipts_json, or screenshot_path is missing/empty.
-    Path B leads (no usable website_url) are selected only when deal_tier is
-    missing/empty so they are not re-selected indefinitely on repeat runs.
-    """
-    if limit is not None and int(limit) <= 0:
-        return []
-
-    has_site_sql = (
-        "(website_url IS NOT NULL AND TRIM(website_url) != '' "
-        "AND LOWER(TRIM(website_url)) NOT IN ('none', 'n/a', 'null', 'undefined', 'unknown'))"
-    )
-    where_clauses = [
-        f"""(
-            (
-                {has_site_sql}
-                AND (
-                    deal_tier IS NULL OR TRIM(deal_tier) = ''
-                    OR audit_receipts_json IS NULL OR TRIM(audit_receipts_json) = ''
-                    OR screenshot_path IS NULL OR TRIM(screenshot_path) = ''
-                )
-            )
-            OR (
-                NOT {has_site_sql}
-                AND (deal_tier IS NULL OR TRIM(deal_tier) = '')
-            )
-        )"""
-    ]
-    if not include_contacted:
-        where_clauses.append(
-            "LOWER(COALESCE(status, '')) NOT IN "
-            "('contacted', 'replied', 'won', 'lost', 'closed_won', 'closed_lost', 'disqualified')"
-        )
-
-    sql = f"""
-        SELECT * FROM leads
-        WHERE {' AND '.join(where_clauses)}
-        ORDER BY priority_score DESC, id ASC
-    """
-    params: List[Any] = []
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(int(limit))
-
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute(sql, params)
-        return [dict(row) for row in cursor.fetchall()]
-    finally:
-        conn.close()
-
-
 _USABLE_WEBSITE_SQL = (
     "(website_url IS NOT NULL AND TRIM(website_url) != '' "
     "AND LOWER(TRIM(website_url)) NOT IN ('none', 'n/a', 'null', 'undefined', 'unknown'))"

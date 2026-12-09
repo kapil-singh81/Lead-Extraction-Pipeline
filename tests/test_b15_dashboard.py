@@ -43,15 +43,18 @@ def test_p2_m07_contact_addition_reclassifies_and_deduplicates_phone(test_db_set
             "place_id": "ChIJ_b15_lead_01",
             "business_name": "Lone Star Plumbing",
             "website_url": "https://lonestarplumbing.com",
+            "rating": 4.7,
+            "review_count": 65,
             "status": "missing_info",
             "status_reason": "Missing Contact Information",
             "priority_score": 0.0,
             "audit_json": json.dumps({
                 "audit_completed": True,
+                "audit_confidence": "clean",
                 "has_flaws": True,
                 "flaw_codes": ["slow_load"],
                 "load_time_s": 5.2,
-                "score": 6.5
+                "conversion_probe_json": json.dumps({"dead_cta": True}),
             })
         },
         db_path=test_db
@@ -95,15 +98,18 @@ def test_p2_m07_contact_addition_reclassifies_and_deduplicates_phone(test_db_set
             "place_id": "ChIJ_b15_lead_02",
             "business_name": "Lone Star HVAC",
             "website_url": "https://lonestarhvac.com",
+            "rating": 4.7,
+            "review_count": 65,
             "status": "missing_info",
             "status_reason": "Missing Contact Information",
             "priority_score": 0.0,
             "audit_json": json.dumps({
                 "audit_completed": True,
+                "audit_confidence": "clean",
                 "has_flaws": True,
                 "flaw_codes": ["slow_load"],
                 "load_time_s": 4.8,
-                "score": 6.0
+                "conversion_probe_json": json.dumps({"dead_cta": True}),
             })
         },
         db_path=test_db

@@ -248,7 +248,7 @@ def test_legacy_pre_v4_fallback_renders_cleanly(v4_ui_env):
     assert "Legacy Brick Masons" in r_q.text
     assert "Pitch Priority" in r_q.text
     assert "77.5" in r_q.text
-    assert "Footer copyright shows 2018." in r_q.text
+    assert "Re-audit this lead to generate v4 diagnosis signals." in r_q.text
     assert 'data-screenshot-tab="desktop" disabled' in r_q.text
 
     r_card = client.get(f"/api/leads/{lead_id}/card")

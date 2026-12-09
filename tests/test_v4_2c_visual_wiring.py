@@ -177,10 +177,8 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
         call_order.append("run_pre_cutoff_visual_batch")
         return {"attempted": 3, "succeeded": 3, "skipped_ineligible": 0, "skipped_cached": 0, "failed": 0}
 
-    legacy_calls = []
     monkeypatch.setattr(v4_classifier, "select_v4_top_n", tracked_select)
     monkeypatch.setattr(visual_auditor, "run_pre_cutoff_visual_batch", fake_pre_batch)
-    monkeypatch.setattr(auditor, "run_visual_breakdown", lambda *a, **kw: legacy_calls.append(1))
 
     summary = test_30day_runner.run_30day_batch(
         us_city="Austin, TX",
@@ -190,7 +188,6 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     )
     ind_row = summary["industries"]["us_home_services"]
 
-    assert legacy_calls == []
     assert "select_v4_top_n" in call_order
     if pre_cutoff_enabled:
         assert call_order == ["run_pre_cutoff_visual_batch", "select_v4_top_n"]

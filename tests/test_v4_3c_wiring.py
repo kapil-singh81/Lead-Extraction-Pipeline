@@ -476,7 +476,8 @@ def test_classify_lead_initial_audit_sync_and_legacy_fallback():
     res_v4 = classifier.classify_lead(lead, audit_v4, cfg_v4)
     res_legacy = classifier.classify_lead(lead, audit_legacy, cfg_legacy)
 
-    assert res_v4 == res_legacy
+    assert (res_v4[0], res_v4[1]) == (res_legacy[0], res_legacy[1])
+    assert res_v4[2] > 0
     for col in (
         "lead_lane",
         "deal_opportunity_score",
@@ -490,7 +491,7 @@ def test_classify_lead_initial_audit_sync_and_legacy_fallback():
     assert audit_v4["lead_lane"] == "lane_prime_rebuild"
     assert audit_v4["deal_opportunity_score"] > 0
 
-    # Minimal config without v4_classifier matches v3.5 strictly
+    # Minimal config without v4_classifier skips v4 columns cleanly
     audit_min = copy.deepcopy(audit_legacy)
     res_min = classifier.classify_lead(lead, audit_min, {})
     assert res_min == res_legacy

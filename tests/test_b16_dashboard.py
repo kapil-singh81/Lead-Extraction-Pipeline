@@ -122,14 +122,14 @@ def test_p3_m02_grid_view_pitches_and_in_grid_actions(test_db_setup):
     # 1. Check GET /?view=grid
     resp_q_grid = client.get("/?view=grid")
     assert resp_q_grid.status_code == 200
-    assert f"pitch-cockpit-{lead_id}" in resp_q_grid.text
+    assert "pitch-cockpit-container" in resp_q_grid.text
     assert f'hx-target="#lead-card-{lead_id}"' in resp_q_grid.text
     assert '"in_grid": "true"' in resp_q_grid.text
 
     # 2. Check GET /leads?view=grid
     resp_leads_grid = client.get("/leads?view=grid")
     assert resp_leads_grid.status_code == 200
-    assert f"pitch-cockpit-{lead_id}" in resp_leads_grid.text
+    assert "pitch-cockpit-container" in resp_leads_grid.text
     assert f'hx-target="#lead-card-{lead_id}"' in resp_leads_grid.text
 
     # Contact the lead so it appears in /contacted
@@ -139,7 +139,7 @@ def test_p3_m02_grid_view_pitches_and_in_grid_actions(test_db_setup):
     # 3. Check GET /contacted?view=grid
     resp_cont_grid = client.get("/contacted?view=grid")
     assert resp_cont_grid.status_code == 200
-    assert f"pitch-cockpit-{lead_id}" in resp_cont_grid.text
+    assert "pitch-cockpit-container" in resp_cont_grid.text
     assert f'hx-target="#lead-card-{lead_id}"' in resp_cont_grid.text
 
     # 4. In-grid action swaps lead_card.html in place

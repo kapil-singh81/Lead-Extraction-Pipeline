@@ -18,22 +18,11 @@ def _load_config() -> dict:
 def test_config_test_30day_structure():
     cfg = _load_config()
     t30 = cfg["test_30day"]
+    assert t30["daily_queue_size"] == 80
 
-    assert t30["leads_per_industry"] == 50
-    assert t30["top_n_per_industry"] == 10
-
-    expected_prefixes = {
-        "noreply",
-        "no-reply",
-        "donotreply",
-        "do-not-reply",
-        "mailer-daemon",
-        "postmaster",
-        "bounce",
-        "notifications",
-        "automated",
-    }
-    assert expected_prefixes.issubset(set(t30["non_bot_email_blocklist_prefixes"]))
+    orch_30d = cfg["orchestrators"]["test_30day"]
+    assert orch_30d["default_extract_limit"] == 50
+    assert orch_30d["top_n_cutoff"] == 10
 
     industries = cfg["industries"]
     assert len(industries) == 8
@@ -55,6 +44,8 @@ def test_config_test_30day_structure():
 
     for entry in industries.values():
         assert entry["label"].strip()
+        assert entry["extract_limit"] == 50
+        assert entry["top_n_cutoff"] == 10
         assert 2 <= len(entry["search_queries"]) <= 3
         assert all("{city}" in q for q in entry["search_queries"])
         assert len(entry["classifier_keywords"]) >= 3

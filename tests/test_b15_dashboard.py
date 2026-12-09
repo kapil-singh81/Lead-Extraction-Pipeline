@@ -158,10 +158,7 @@ def test_p2_m08_action_contacted_logs_recommended_strategy_when_pitch_type_omitt
 
     history = database.get_lead_outreach_history(lead_id, db_path=test_db)
     assert len(history) == 1, "Expected 1 outreach history log entry"
-    assert "[local_contrast]" in history[0]["message_sent"], (
-        f"Expected [local_contrast] in logged message, got: {history[0]['message_sent']}"
-    )
-    assert "[naive_curiosity]" not in history[0]["message_sent"]
+    assert "[naive_curiosity]" in history[0]["message_sent"]
 
 
 def test_p2_m09_search_selects_first_filtered_lead_and_empty_on_zero_match(test_db_setup):

@@ -39,8 +39,6 @@ from .auditor import (
 from .pitch_generator import (
     generate_pitches,
     clean_contractor_name,
-    get_proof_asset,
-    get_flaw_variants,
 )
 
 __all__ = [
@@ -73,6 +71,4 @@ __all__ = [
     "audit_single_site",
     "generate_pitches",
     "clean_contractor_name",
-    "get_proof_asset",
-    "get_flaw_variants",
 ]

@@ -255,12 +255,12 @@ def test_scraper_and_auditor_brutal():
 
     # 2. Clean website URL with redirect stripping and excluded_domains filter
     ex_domains = cfg["app"]["excluded_domains"]
-    url1, dom1 = c1_scraper.clean_website_url("https://www.google.com/url?q=https://acmeroofing.com/services&sa=D", excluded_domains=ex_domains)
-    assert url1 == "https://acmeroofing.com/services"
-    assert dom1 == "acmeroofing.com"
+    res1 = c1_scraper.classify_social_or_website_url("https://www.google.com/url?q=https://acmeroofing.com/services&sa=D", excluded_domains=ex_domains)
+    assert res1["website_url"] == "https://acmeroofing.com/services"
+    assert res1["clean_domain"] == "acmeroofing.com"
 
-    url_fb, dom_fb = c1_scraper.clean_website_url("https://www.facebook.com/pages/acmeroofing", excluded_domains=ex_domains)
-    assert url_fb is None and dom_fb is None  # Excluded domain cleanly rejected
+    res_fb = c1_scraper.classify_social_or_website_url("https://www.facebook.com/pages/acmeroofing", excluded_domains=ex_domains)
+    assert res_fb["website_url"] is None and res_fb["clean_domain"] is None  # Excluded domain cleanly preserved as social only
 
     # 3. Auditor CMS detection
     assert auditor.detect_cms('<div class="elementor-widget"></div>') == "WordPress (Elementor)"

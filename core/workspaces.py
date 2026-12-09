@@ -527,6 +527,7 @@ def create_temp_sandbox(
         raise ValueError("Invalid temp sandbox path.")
 
     database.init_db(db_path)
+    database.copy_nanpa_prefixes_if_empty(db_path, (config or {}).get("app", {}).get("db_path") if isinstance(config, dict) else None)
     shot_dir = os.path.realpath(os.path.join(screenshot_root, "sandboxes", stem))
     os.makedirs(shot_dir, exist_ok=True)
 

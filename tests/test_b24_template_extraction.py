@@ -107,18 +107,12 @@ def test_b24_card_and_modal_parity_and_review_snippet(b24_client_and_db):
     assert f'id="add-channel-box-{lead_id}"' in card_html
     assert f'id="add-drawer-channel-box-{lead_id}"' in modal_html
 
-    # Pitch cockpit IDs
-    assert f'id="tracked-pitch-{lead_id}"' in card_html
-    assert f'id="tracked-pitch-drawer-{lead_id}"' in modal_html
+    # Outreach cockpit model/key selector IDs (unified v4 cockpit)
+    assert f'id="ai-model-select-{lead_id}"' in card_html
+    assert f'id="ai-model-select-drawer-{lead_id}"' in modal_html
 
-    assert f'id="pitches-data-{lead_id}"' in card_html
-    assert f'id="pitches-data-drawer-{lead_id}"' in modal_html
-
-    assert f'id="pitch-word-count-{lead_id}"' in card_html
-    assert f'id="pitch-word-count-drawer-{lead_id}"' in modal_html
-
-    assert f'id="pitch-textarea-{lead_id}"' in card_html
-    assert f'id="pitch-textarea-drawer-{lead_id}"' in modal_html
+    assert f'id="ai-key-select-{lead_id}"' in card_html
+    assert f'id="ai-key-select-drawer-{lead_id}"' in modal_html
 
 
 def test_b24_card_displays_recent_outreach_history(b24_client_and_db):
@@ -238,14 +232,13 @@ def test_b24_drawer_no_duplication_and_action_section_order(b24_client_and_db):
     # No duplicate shared sections or IDs
     assert modal_html.count('class="contacts-section"') == 1
     assert modal_html.count("<span>📞</span> Actionable Contact Info") == 1
-    assert modal_html.count('class="pitch-cockpit-section"') == 1
-    assert modal_html.count("<span>🎯</span> Outreach Script Generator (Touch #1)") == 1
+    assert modal_html.count('class="pitch-cockpit-container"') == 1
     assert modal_html.count('class="lead-inline-edit-box"') == 1
     assert modal_html.count("Edit Business Record:") == 1
     assert modal_html.count(f'id="drawer-edit-panel-{lead_id}"') == 1
     assert modal_html.count(f'id="add-drawer-channel-box-{lead_id}"') == 1
-    assert modal_html.count(f'id="pitch-cockpit-drawer-{lead_id}"') == 1
-    assert modal_html.count(f'id="pitch-textarea-drawer-{lead_id}"') == 1
+    assert modal_html.count(f'id="ai-model-select-drawer-{lead_id}"') == 1
+    assert modal_html.count(f'id="ai-key-select-drawer-{lead_id}"') == 1
 
     # No duplicate options inside unified Deal Lifecycle channel / status / outcome selects in drawer
     channel_select_match = re.search(

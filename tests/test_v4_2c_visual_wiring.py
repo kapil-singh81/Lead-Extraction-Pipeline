@@ -103,10 +103,11 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
     cfg["v3_visual_breakdown"]["capture_desktop_for_gated"] = False
     cfg["v3_ai_pitches"]["enabled"] = False
-    cfg["industries"] = {"us_home_services": cfg["industries"]["us_home_services"]}
-    cfg["test_30day"]["leads_per_industry"] = 3
-    cfg["test_30day"]["top_n_per_industry"] = 2
+    cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
+    cfg["industries"]["us_home_services"]["extract_limit"] = 3
+    cfg["industries"]["us_home_services"]["top_n_cutoff"] = 2
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = pre_cutoff_enabled
+    cfg["v4_auditor"]["visual_audit"]["enabled"] = pre_cutoff_enabled
 
     async def fake_scrape(scrape_cfg, run_id=None):
         for i in range(1, 4):
@@ -126,9 +127,14 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
             )
         return 3
 
-    async def fake_audit_context(leads_to_audit, config, screenshots_dir=None):
+    async def fake_site_auditor(audit_cfg, **kwargs):
+        conn = database.get_connection(db_file)
+        try:
+            leads_to_audit = [dict(r) for r in conn.execute("SELECT * FROM leads").fetchall()]
+        finally:
+            conn.close()
         for l in leads_to_audit:
-            shot = Path(screenshots_dir) / f"lead_{l['id']}.jpg"
+            shot = Path(shots_dir) / f"lead_{l['id']}.jpg"
             shot.write_bytes(b"\xff\xd8\xff\xe0" + b"A" * 64)
             database.update_lead_audit(
                 l["id"],
@@ -147,40 +153,34 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
                 75.0,
                 db_path=db_file,
             )
-        return len(leads_to_audit)
 
     monkeypatch.setattr(c1_scraper, "run_maps_scraper", fake_scrape)
     monkeypatch.setattr(auditor, "process_no_website_leads", lambda *a, **kw: 0)
-    monkeypatch.setattr(test_30day_runner, "_audit_leads_with_recycled_context", fake_audit_context)
+    monkeypatch.setattr(auditor, "run_site_auditor", fake_site_auditor)
     monkeypatch.setattr(email_sender, "load_local_env", lambda *a, **kw: None)
     monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda *a, **kw: [])
 
-    call_order = []
-    orig_rank = test_30day_runner.rank_and_select_top_n
+    from core import v4_classifier
 
-    def tracked_rank(*args, **kwargs):
-        call_order.append("rank_and_select_top_n")
-        return orig_rank(*args, **kwargs)
+    call_order = []
+    orig_select = v4_classifier.select_v4_top_n
+
+    def tracked_select(*args, **kwargs):
+        call_order.append("select_v4_top_n")
+        return orig_select(*args, **kwargs)
+
+    orig_pre_batch = visual_auditor.run_pre_cutoff_visual_batch
 
     def fake_pre_batch(leads, config, db_path=None, force=False, sleep_fn=None):
+        if not visual_auditor.get_v4_visual_audit_cfg(config).get("enabled", True):
+            return {"attempted": 0, "succeeded": 0, "skipped_ineligible": len(leads), "skipped_cached": 0, "failed": 0}
         call_order.append("run_pre_cutoff_visual_batch")
         return {"attempted": 3, "succeeded": 3, "skipped_ineligible": 0, "skipped_cached": 0, "failed": 0}
 
     legacy_calls = []
-
-    def fake_legacy_vb(lead, config, desktop_screenshot_path=None):
-        legacy_calls.append(lead["id"])
-        call_order.append("legacy_run_visual_breakdown")
-        return {
-            "luxury_fit_score": 4,
-            "above_the_fold_clarity": "Needs clarity.",
-            "concrete_visual_flaws": ["Old layout"],
-            "missing_trust_signals": ["Photos"],
-        }
-
-    monkeypatch.setattr(test_30day_runner, "rank_and_select_top_n", tracked_rank)
+    monkeypatch.setattr(v4_classifier, "select_v4_top_n", tracked_select)
     monkeypatch.setattr(visual_auditor, "run_pre_cutoff_visual_batch", fake_pre_batch)
-    monkeypatch.setattr(auditor, "run_visual_breakdown", fake_legacy_vb)
+    monkeypatch.setattr(auditor, "run_visual_breakdown", lambda *a, **kw: legacy_calls.append(1))
 
     summary = test_30day_runner.run_30day_batch(
         us_city="Austin, TX",
@@ -190,17 +190,14 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     )
     ind_row = summary["industries"]["us_home_services"]
 
+    assert legacy_calls == []
+    assert "select_v4_top_n" in call_order
     if pre_cutoff_enabled:
-        assert call_order == ["run_pre_cutoff_visual_batch", "rank_and_select_top_n"]
-        assert legacy_calls == []
+        assert call_order == ["run_pre_cutoff_visual_batch", "select_v4_top_n"]
         assert ind_row["visual_breakdowns_done"] == 3
     else:
         assert "run_pre_cutoff_visual_batch" not in call_order
-        assert "legacy_run_visual_breakdown" in call_order
-        assert "rank_and_select_top_n" in call_order
-        assert len(legacy_calls) == 3
-        assert ind_row["visual_breakdowns_done"] == 3
-        assert test_30day_runner._should_run_v4_pre_cutoff_visual({"test_30day": {}}) is False
+        assert ind_row["visual_breakdowns_done"] == 0
 
 
 def test_reaudit_single_lead_v4_visual_hooks(tmp_path, monkeypatch):

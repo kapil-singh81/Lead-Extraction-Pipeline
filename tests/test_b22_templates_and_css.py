@@ -48,23 +48,21 @@ def test_p3_m02_pitch_word_count_live_badge(b22_client_and_db):
         "audit_json": json.dumps(audit_payload)
     }, db_path=db_path)
 
-    # 1. Lead card endpoint
+    # 1. Lead card endpoint renders unified v4 outreach cockpit controls without legacy v2 slots
     resp_card = client.get(f"/api/leads/{lead_id}/card")
     assert resp_card.status_code == 200
     card_html = resp_card.text
-    assert f'id="pitch-word-count-{lead_id}"' in card_html
-    assert "words • Zero Links" in card_html
-    assert "✓ &lt; 45 Words • Zero Links" not in card_html
-    assert "✓ < 45 Words • Zero Links" not in card_html
+    assert f'id="ai-model-select-{lead_id}"' in card_html
+    assert f'id="ai-key-select-{lead_id}"' in card_html
+    assert "v2-backup-panel" not in card_html
 
-    # 2. Drawer modal endpoint
+    # 2. Drawer modal endpoint renders unified v4 outreach cockpit controls
     resp_modal = client.get(f"/api/leads/{lead_id}/modal")
     assert resp_modal.status_code == 200
     modal_html = resp_modal.text
-    assert f'id="pitch-word-count-drawer-{lead_id}"' in modal_html
-    assert "words • Zero Links" in modal_html
-    assert "✓ &lt; 45 Words • Zero Links" not in modal_html
-    assert "✓ < 45 Words • Zero Links" not in modal_html
+    assert f'id="ai-model-select-drawer-{lead_id}"' in modal_html
+    assert f'id="ai-key-select-drawer-{lead_id}"' in modal_html
+    assert "v2-backup-panel" not in modal_html
 
 
 def test_p3_m03_manual_note_hint_and_whatsapp_fallback(b22_client_and_db):
@@ -99,7 +97,6 @@ def test_p3_m03_manual_note_hint_and_whatsapp_fallback(b22_client_and_db):
     resp_card = client.get(f"/api/leads/{lead_id}/card")
     assert resp_card.status_code == 200
     card_html = resp_card.text
-    assert "ℹ️ No automated flaw detected — write a custom note below before sending." in card_html
     assert "💬 Open WhatsApp ↗" in card_html
     assert "https://wa.me/12145557788" in card_html
     assert card_html.index(f'id="btn-wa-launcher-{lead_id}"') < card_html.index('class="btn-action btn-send-email-trigger"')
@@ -108,7 +105,6 @@ def test_p3_m03_manual_note_hint_and_whatsapp_fallback(b22_client_and_db):
     resp_modal = client.get(f"/api/leads/{lead_id}/modal")
     assert resp_modal.status_code == 200
     modal_html = resp_modal.text
-    assert "ℹ️ No automated flaw detected — write a custom note below before sending." in modal_html
     assert "💬 Open WhatsApp ↗" in modal_html
     assert "https://wa.me/12145557788" in modal_html
     assert modal_html.index(f'id="btn-wa-launcher-drawer-{lead_id}"') < modal_html.index('class="btn-action btn-send-email-trigger"')

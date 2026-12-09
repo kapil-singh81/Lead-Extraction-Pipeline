@@ -418,12 +418,11 @@ def test_email_modal_auto_ai_generation_fallback_and_triggers(tmp_path, monkeypa
     client = TestClient(dashboard.app)
     assert client.get("/leads/999999/email-modal").status_code == 404
 
-    # 1. Without Gemini keys: auto-AI skips gracefully and modal still opens with fallback v2 template + screenshot toggle
+    # 1. Without Gemini keys: v4 outreach falls back deterministically and modal still opens cleanly
     monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     resp_fallback = client.get(f"/leads/{lead_id}/email-modal")
     assert resp_fallback.status_code == 200
-    assert "AI pitch auto-generation skipped" in resp_fallback.text
     assert 'name="sender_email"' in resp_fallback.text
     assert 'name="to_email"' in resp_fallback.text
     assert 'name="subject"' in resp_fallback.text
@@ -432,7 +431,13 @@ def test_email_modal_auto_ai_generation_fallback_and_triggers(tmp_path, monkeypa
     assert 'name="attach_screenshot"' in resp_fallback.text
     assert "Confirm &amp; Send Email" in resp_fallback.text
 
-    # 2. With Gemini key: clicking Send Email auto-generates Gemini pitch first, persists it, and opens modal pre-filled
+    # 2. Clear cached deterministic fallback, then with Gemini key: clicking Send Email auto-generates Gemini pitch first, persists it, and opens modal pre-filled
+    conn_clr = database.get_connection(db_file)
+    try:
+        with conn_clr:
+            conn_clr.execute("UPDATE leads SET ai_pitches_json = NULL WHERE id = ?", (lead_id,))
+    finally:
+        conn_clr.close()
     monkeypatch.setenv("GEMINI_API_KEYS", "fake-gemini-key")
 
     class _FakeResp:
@@ -468,31 +473,27 @@ def test_email_modal_auto_ai_generation_fallback_and_triggers(tmp_path, monkeypa
     assert resp_auto.status_code == 200
     assert "Lone Star mobile check" in resp_auto.text
     assert "Saw your reviews in Dallas, quick mobile speed note." in resp_auto.text
-    assert 'value="ai_vision"' in resp_auto.text
+    assert 'value="ai_text"' in resp_auto.text
     saved = database.get_lead_by_id(lead_id, db_path=db_file)
     assert saved["ai_pitches_json"] is not None
 
     # 3. Quick 1-Click Send Email trigger exists on card (/) and drawer (/api/leads/{id}/modal)
-    #    and cockpit renders Outreach Message header with Backup toggle left of Generate AI Pitch
+    #    without legacy v2 backup script panels
     resp_queue = client.get("/")
     assert resp_queue.status_code == 200
     assert "✨ Outreach Message" in resp_queue.text
     assert "AI Redesign Pitch (Gemini)" not in resp_queue.text
     assert '<details class="v2-fallback-details">' not in resp_queue.text
-    assert f'id="btn-backup-{lead_id}"' in resp_queue.text
-    assert f'id="v2-backup-panel-{lead_id}" hidden' in resp_queue.text
-    assert resp_queue.text.index(f'id="btn-backup-{lead_id}"') < resp_queue.text.index('class="btn-ai-generate"')
-    assert resp_queue.text.index('class="btn-ai-generate"') < resp_queue.text.index(f'id="v2-backup-panel-{lead_id}"')
+    assert "v2-backup-panel" not in resp_queue.text
+    assert 'class="btn-ai-generate"' in resp_queue.text
     assert f'hx-get="/leads/{lead_id}/email-modal"' in resp_queue.text
 
     resp_drawer = client.get(f"/api/leads/{lead_id}/modal")
     assert resp_drawer.status_code == 200
     assert "✨ Outreach Message" in resp_drawer.text
     assert '<details class="v2-fallback-details">' not in resp_drawer.text
-    assert f'id="btn-backup-drawer-{lead_id}"' in resp_drawer.text
-    assert f'id="v2-backup-panel-drawer-{lead_id}" hidden' in resp_drawer.text
-    assert resp_drawer.text.index(f'id="btn-backup-drawer-{lead_id}"') < resp_drawer.text.index('class="btn-ai-generate"')
-    assert resp_drawer.text.index('class="btn-ai-generate"') < resp_drawer.text.index(f'id="v2-backup-panel-drawer-{lead_id}"')
+    assert "v2-backup-panel" not in resp_drawer.text
+    assert 'class="btn-ai-generate"' in resp_drawer.text
     assert f'hx-get="/leads/{lead_id}/email-modal"' in resp_drawer.text
 
 

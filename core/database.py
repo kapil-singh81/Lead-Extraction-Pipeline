@@ -850,63 +850,68 @@ def update_lead_v4_classification(
                 pass
 
 
-def update_lead_contact_enrichment(
-    lead_id: int,
-    enrichment_data: Dict[str, Any],
-    email: Optional[str] = None,
-    clean_phone: Optional[str] = None,
-    db_path: Optional[str] = None,
-) -> bool:
-    """
-    Persists contact_enrichment_json (and optional email / clean_phone upgrades)
-    for a single lead without mutating status or audit_json.
-    """
-    if lead_id is None:
-        return False
+def copy_nanpa_prefixes_if_empty(
+    target_db_path: str,
+    source_db_path: Optional[str] = None,
+) -> int:
+    """Copies read-only NANPA phone_prefixes rows into target DB if its prefix table is empty."""
+    target_str = str(target_db_path or "").strip()
+    if not target_str or target_str == ":memory:":
+        return 0
 
-    if isinstance(enrichment_data, (dict, list)):
-        enrichment_val = json.dumps(enrichment_data, separators=(",", ":"))
-    elif isinstance(enrichment_data, str):
-        enrichment_val = enrichment_data.strip() or "{}"
-    else:
-        enrichment_val = "{}"
+    src_raw = str(
+        source_db_path
+        or get_default_config().get("app", {}).get("db_path", "data/lead_pipeline.db")
+        or "data/lead_pipeline.db"
+    ).strip()
+    src_resolved = os.path.join(PROJECT_ROOT, src_raw) if not os.path.isabs(src_raw) else src_raw
+    dst_resolved = os.path.join(PROJECT_ROOT, target_str) if not os.path.isabs(target_str) else target_str
 
-    updates = ["contact_enrichment_json = ?", "updated_at = CURRENT_TIMESTAMP"]
-    values: List[Any] = [enrichment_val]
+    if os.path.abspath(src_resolved) == os.path.abspath(dst_resolved):
+        return 0
+    if not os.path.isfile(src_resolved):
+        return 0
 
-    email_clean = str(email or "").strip()
-    if email_clean:
-        best_tier = enrichment_data.get("best_tier") if isinstance(enrichment_data, dict) else None
-        email_col = "generic_email" if best_tier in (3, 4) else "dm_email"
-        updates.append(f"{email_col} = ?")
-        values.append(email_clean)
-
-    phone_clean = str(clean_phone or "").strip()
-    if phone_clean:
-        updates.append("clean_phone = ?")
-        values.append(phone_clean)
-
-    values.append(int(lead_id))
-
-    conn = None
+    dst_conn = get_connection(dst_resolved)
     try:
-        conn = get_connection(db_path)
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                f"UPDATE leads SET {', '.join(updates)} WHERE id = ?",
-                values,
-            )
-            return cursor.rowcount > 0
-    except Exception as exc:
-        logging.warning("Failed updating contact enrichment for lead %s: %s", lead_id, exc)
-        return False
+        existing = dst_conn.execute("SELECT COUNT(*) FROM phone_prefixes").fetchone()[0]
+        if existing > 0:
+            return 0
     finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        dst_conn.close()
+
+    from pathlib import Path as _Path
+
+    src_conn = None
+    rows: List[Tuple[Any, ...]] = []
+    try:
+        uri = f"file:{_Path(src_resolved).resolve().as_posix()}?mode=ro"
+        src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        has_table = src_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_prefixes'"
+        ).fetchone()
+        if not has_table:
+            return 0
+        rows = src_conn.execute("SELECT npa, nxx, line_type FROM phone_prefixes").fetchall()
+    except Exception:
+        return 0
+    finally:
+        if src_conn is not None:
+            src_conn.close()
+
+    if not rows:
+        return 0
+
+    dst_conn = get_connection(dst_resolved)
+    try:
+        with dst_conn:
+            dst_conn.executemany(
+                "INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?)",
+                rows,
+            )
+        return len(rows)
+    finally:
+        dst_conn.close()
 
 
 def update_lead_followup_state(

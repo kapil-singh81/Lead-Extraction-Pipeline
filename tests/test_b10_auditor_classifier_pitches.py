@@ -107,11 +107,11 @@ def test_p1_m09_unreachable_dead_domain_tagging_and_pitches(tmp_path):
     }
 
     pitches = pitch_generator.generate_pitches(contacted_dead_lead)
-    # Pitch generator must recognize it as dead domain, not fall back to generic / no-website
-    assert pitches["recommended"] == "accusation_audit"
-    assert pitches["recommended_slot"] == "slot_2"
-    assert "site down" in pitches["approaches"]["naive_curiosity"]["text"].lower()
-    assert "wouldn't load" in pitches["approaches"]["accusation_audit"]["text"].lower()
+    # Pitch generator delegates cleanly to v4 outreach and builds dead/broken diagnosis copy
+    assert "slots" not in pitches
+    assert "initial_email" in pitches
+    assert "initial_dm_sms" in pitches
+    assert "ghost" in pitches["initial_email"]["body"].lower() or "fort worth" in pitches["initial_email"]["body"].lower()
 
 
 @pytest.mark.asyncio

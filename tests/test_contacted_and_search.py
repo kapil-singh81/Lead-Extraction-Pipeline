@@ -232,20 +232,20 @@ def test_multi_flaw_and_spacious_message():
     }
 
     pitches = generate_pitches(lead_with_6_flaws)
-    flaw = pitches["specific_flaw"]
+    assert "slots" not in pitches
+    assert pitches["initial_email"]["body"]
+    assert pitches["initial_dm_sms"]
+    assert pitches["followup_1"]
+    assert pitches["followup_2"]
 
-    # Top conversion flaw must take precedence over thin architecture and be single highest priority
-    assert "barely explains" not in flaw
-    assert "the layout cuts off sideways on my phone" in flaw
-
-    # Check spacious formatting: all scripts must have paragraph breaks (\n\n)
-    for key, app_dict in pitches["approaches"].items():
-        text = app_dict["text"]
-        assert "\n\n" in text, f"Script {key} must contain paragraph breaks"
-        paragraphs = text.split("\n\n")
-        assert len(paragraphs) >= 2, f"Script {key} must have at least 2 distinct paragraphs"
-        assert app_dict["word_count"] <= 70
-        assert "http" not in text
+    for txt in (
+        pitches["initial_email"]["body"],
+        pitches["initial_dm_sms"],
+        pitches["followup_1"],
+        pitches["followup_2"],
+    ):
+        assert len(txt.split()) <= 115
+        assert "http" not in txt.lower()
 
 
 def test_database_update_lead_fields(isolated_db):

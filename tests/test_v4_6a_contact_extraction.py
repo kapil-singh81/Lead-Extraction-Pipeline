@@ -70,24 +70,6 @@ def test_db_migration_and_isolated_persistence(tmp_path):
     row2 = database.get_lead_by_id(lead_id, db_path=db_path)
     assert json.loads(row2["contact_enrichment_json"])["best_email"] == "info@apexclinic.com"
 
-    # update_lead_contact_enrichment updates enrichment JSON, email & clean_phone without mutating status or audit_json
-    assert database.update_lead_contact_enrichment(None, {"best_email": "x@y.com"}, db_path=db_path) is False
-    upgraded_payload = {"best_email": "dr.patel@apexclinic.com", "best_tier": 1, "source_page": "/team"}
-    ok = database.update_lead_contact_enrichment(
-        lead_id,
-        upgraded_payload,
-        email="dr.patel@apexclinic.com",
-        clean_phone="+15125550199",
-        db_path=db_path,
-    )
-    assert ok is True
-    row3 = database.get_lead_by_id(lead_id, db_path=db_path)
-    assert json.loads(row3["contact_enrichment_json"])["best_tier"] == 1
-    assert row3["dm_email"] == "dr.patel@apexclinic.com"
-    assert row3["clean_phone"] == "+15125550199"
-    assert row3["status"] == "outreach_ready"
-    assert json.loads(row3["audit_json"])["score"] == 7.8
-
 
 def test_deep_single_page_extraction_and_agency_filter():
     cfg = _load_config()

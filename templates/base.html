@@ -583,21 +583,6 @@
       return handleOpenWhatsAppClick(null, btn, leadId);
     }
 
-    function toggleBackupPitchPanel(prefix, btn) {
-      var panel = document.getElementById('v2-backup-panel-' + prefix);
-      if (!panel) return;
-      var isOpening = panel.hasAttribute('hidden');
-      if (isOpening) {
-        panel.removeAttribute('hidden');
-      } else {
-        panel.setAttribute('hidden', '');
-      }
-      if (btn) {
-        btn.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
-        btn.classList.toggle('is-open', isOpening);
-      }
-    }
-
     function fallbackCopyText(text, btnElement) {
       var textArea = document.createElement("textarea");
       textArea.value = text;

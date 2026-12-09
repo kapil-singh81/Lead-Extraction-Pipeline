@@ -38,6 +38,8 @@ class JobSpec:
     run_outreach_prep: bool = True
     dry_run: bool = False
     orchestrator_mode: str = "normal"
+    batch_id: Optional[str] = None
+    query_candidates: Optional[List[str]] = None
 
 
 def _run_coro_sync(coro_factory: Callable[[], Coroutine[Any, Any, T]]) -> T:
@@ -203,10 +205,11 @@ def build_job_spec_from_industry(
         top_n_cutoff = int(raw_spec_top) if raw_spec_top is not None and int(raw_spec_top) > 0 else None
 
     context_refresh_every = max(1, int(orch_cfg.get("context_refresh_every") or 25))
+    cfg_va_enabled = bool(((config or {}).get("v4_auditor") or {}).get("visual_audit", {}).get("enabled", True))
     vision_enabled = (
         bool(vision_enabled_override)
         if vision_enabled_override is not None
-        else bool(orch_cfg.get("vision_enabled", True))
+        else (bool(orch_cfg.get("vision_enabled", True)) and cfg_va_enabled)
     )
 
     return JobSpec(
@@ -248,6 +251,24 @@ def _get_max_lead_id(db_path: str) -> int:
         conn.close()
 
 
+def _count_scoped_leads(db_path: str, run_id: int, job_spec: JobSpec) -> int:
+    conn = database.get_connection(db_path)
+    try:
+        if job_spec.batch_id and job_spec.industry_key:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM leads WHERE test_30day_batch_id = ? AND industry_key = ?",
+                (job_spec.batch_id, job_spec.industry_key),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM leads WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
+
+
 def _tag_job_scraped_leads(
     db_path: str,
     run_id: int,
@@ -255,7 +276,7 @@ def _tag_job_scraped_leads(
     job_spec: JobSpec,
     effective_cfg: Dict[str, Any],
 ) -> None:
-    """Associates newly inserted leads with run_id and populates industry_key and country_code."""
+    """Associates newly inserted leads with run_id and populates industry_key, country_code, and optional batch_id."""
     country_code = str(
         (effective_cfg.get("app") or {}).get("target_country")
         or job_spec.country_code
@@ -275,7 +296,7 @@ def _tag_job_scraped_leads(
             )
             rows = conn.execute(
                 """
-                SELECT id, business_name, niche, industry_key, country_code
+                SELECT id, business_name, niche, industry_key, country_code, test_30day_batch_id
                 FROM leads
                 WHERE run_id = ?
                 """,
@@ -295,15 +316,17 @@ def _tag_job_scraped_leads(
                         )
                         ikey = detected if detected and detected != "other" else (job_spec.industry_key or "")
                 ccode = str(row["country_code"] or "").strip() or country_code
+                batch_val = str(row["test_30day_batch_id"] or "").strip() or (job_spec.batch_id or "")
                 conn.execute(
                     """
                     UPDATE leads
                     SET industry_key = NULLIF(?, ''),
                         country_code = ?,
+                        test_30day_batch_id = NULLIF(?, ''),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
-                    (ikey, ccode, row["id"]),
+                    (ikey, ccode, batch_val, row["id"]),
                 )
     finally:
         conn.close()
@@ -313,13 +336,22 @@ def _fetch_job_leads(
     db_path: str,
     run_id: int,
     fallback_all_when_empty: bool = False,
+    job_spec: Optional[JobSpec] = None,
 ) -> List[Dict[str, Any]]:
     conn = database.get_connection(db_path)
     try:
-        rows = conn.execute(
-            "SELECT * FROM leads WHERE run_id = ? ORDER BY id ASC",
-            (run_id,),
-        ).fetchall()
+        if job_spec is not None and job_spec.batch_id and job_spec.industry_key:
+            rows = conn.execute(
+                "SELECT * FROM leads WHERE test_30day_batch_id = ? AND industry_key = ? ORDER BY id ASC",
+                (job_spec.batch_id, job_spec.industry_key),
+            ).fetchall()
+        else:
+            rows = []
+        if not rows:
+            rows = conn.execute(
+                "SELECT * FROM leads WHERE run_id = ? ORDER BY id ASC",
+                (run_id,),
+            ).fetchall()
         if not rows and fallback_all_when_empty:
             rows = conn.execute("SELECT * FROM leads ORDER BY id ASC").fetchall()
         return [dict(r) for r in rows]
@@ -347,14 +379,37 @@ def _stage_scrape(
             run_id=run_id,
             db_path=ws["db_path"],
         )
-    else:
+        _tag_job_scraped_leads(ws["db_path"], run_id, max_id_before, job_spec, effective_cfg)
+        if isinstance(raw_res, dict):
+            return int(raw_res.get("scraped_count", raw_res.get("count", 0)) or 0)
+        return int(raw_res or 0)
+
+    candidates = [str(q).strip() for q in (job_spec.query_candidates or []) if str(q).strip()]
+    if len(candidates) <= 1:
         raw_res = _run_coro_sync(
             lambda: c1_scraper.run_maps_scraper(effective_cfg, run_id=run_id)
         )
-    _tag_job_scraped_leads(ws["db_path"], run_id, max_id_before, job_spec, effective_cfg)
-    if isinstance(raw_res, dict):
-        return int(raw_res.get("scraped_count", raw_res.get("count", 0)) or 0)
-    return int(raw_res or 0)
+        _tag_job_scraped_leads(ws["db_path"], run_id, max_id_before, job_spec, effective_cfg)
+        return int(raw_res or 0)
+
+    target_limit = max(1, int(job_spec.extract_limit or 40))
+    total_raw = 0
+    for q_cand in candidates:
+        cur_count = _count_scoped_leads(ws["db_path"], run_id, job_spec)
+        if cur_count >= target_limit:
+            break
+        remaining = target_limit - cur_count
+        step_cfg = copy.deepcopy(effective_cfg)
+        sc_step = step_cfg.setdefault("scraper_c1", {})
+        sc_step["target_queries"] = [q_cand]
+        sc_step["max_results_per_query"] = remaining
+        raw_res = _run_coro_sync(
+            lambda sc=step_cfg: c1_scraper.run_maps_scraper(sc, run_id=run_id)
+        )
+        total_raw += int(raw_res or 0)
+        _tag_job_scraped_leads(ws["db_path"], run_id, max_id_before, job_spec, effective_cfg)
+        max_id_before = _get_max_lead_id(ws["db_path"])
+    return max(total_raw, _count_scoped_leads(ws["db_path"], run_id, job_spec))
 
 
 def _stage_audit(
@@ -367,7 +422,7 @@ def _stage_audit(
     hook_fn = (hooks or {}).get("audit")
     fallback_all = bool(hooks)
     if hook_fn is not None:
-        leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+        leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
         raw_res = _call_hook(
             hook_fn,
             effective_cfg=effective_cfg,
@@ -397,7 +452,7 @@ def _stage_audit(
             vision_enabled=job_spec.vision_enabled,
         )
     )
-    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
     if v4_classifier.should_use_v4_classifier(effective_cfg):
         unclassified = [
             l
@@ -406,7 +461,7 @@ def _stage_audit(
         ]
         if unclassified:
             v4_classifier.reclassify_leads_v4_batch(unclassified, effective_cfg, db_path=ws["db_path"])
-            leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+            leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
     return sum(
         1
         for l in leads
@@ -422,11 +477,12 @@ def _stage_vision(
     run_id: int,
     hooks: Optional[Dict[str, Callable[..., Any]]] = None,
 ) -> int:
-    if not job_spec.vision_enabled:
+    va_cfg = visual_auditor.get_v4_visual_audit_cfg(effective_cfg)
+    if not job_spec.vision_enabled or not bool(va_cfg.get("enabled", True)) or not bool(va_cfg.get("run_pre_cutoff", True)):
         return 0
 
     fallback_all = bool(hooks)
-    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
     hook_fn = (hooks or {}).get("vision")
     if hook_fn is not None:
         raw_res = _call_hook(
@@ -455,7 +511,7 @@ def _stage_vision(
     )
     succeeded = int((stats or {}).get("succeeded", 0) or 0)
     if succeeded > 0 and v4_classifier.should_use_v4_classifier(effective_cfg):
-        refreshed = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+        refreshed = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
         v4_classifier.reclassify_leads_v4_batch(refreshed, effective_cfg, db_path=ws["db_path"])
     return succeeded
 
@@ -530,7 +586,7 @@ def _stage_cutoff(
 
     cap = int(job_spec.top_n_cutoff)
     fallback_all = bool(hooks)
-    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
     hook_fn = (hooks or {}).get("cutoff")
     if hook_fn is not None:
         raw_res = _call_hook(
@@ -592,7 +648,7 @@ def _stage_outreach_prep(
         return 0
 
     fallback_all = bool(hooks)
-    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all)
+    leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
     hook_fn = (hooks or {}).get("outreach")
     if hook_fn is not None:
         raw_res = _call_hook(
@@ -677,6 +733,7 @@ def run_extraction_job(
         os.makedirs(db_dir, exist_ok=True)
     os.makedirs(ws["screenshot_dir"], exist_ok=True)
     database.init_db(ws["db_path"])
+    database.copy_nanpa_prefixes_if_empty(ws["db_path"], (config.get("app") or {}).get("db_path") if isinstance(config, dict) else None)
 
     run_id = database.create_run(
         run_type=job_spec.orchestrator_mode or "normal",
@@ -715,6 +772,27 @@ def run_extraction_job(
         database.fail_run(run_id, "; ".join(errors), db_path=ws["db_path"])
     else:
         base_result["status"] = "completed"
+        final_leads = _fetch_job_leads(ws["db_path"], run_id, job_spec=job_spec)
+        if final_leads:
+            base_result["deprioritized_count"] = sum(
+                1 for l in final_leads if str(l.get("status") or "").lower() == "deprioritized_cutoff"
+            )
+            lane_summary: Dict[str, int] = {
+                "total": len(final_leads),
+                "lane_prime_rebuild": 0,
+                "lane_conversion_fix": 0,
+                "lane_no_site_or_broken": 0,
+                "lane_skip_modern_or_locked": 0,
+                "lane_quarantine_blocked": 0,
+            }
+            for lead_row in final_leads:
+                lane_val = str(lead_row.get("lead_lane") or "").strip()
+                if lane_val in lane_summary:
+                    lane_summary[lane_val] += 1
+            base_result["lane_counts"] = lane_summary
+        else:
+            base_result["deprioritized_count"] = 0
+            base_result["lane_counts"] = None
         database.complete_run(
             run_id,
             harvested=base_result["scraped_count"],

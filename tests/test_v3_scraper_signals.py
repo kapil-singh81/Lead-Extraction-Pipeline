@@ -157,7 +157,6 @@ def test_strict_sponsored_badge_no_false_positives_and_url_rejection():
     )
 
     # /aclk, googleadservices.com & adurl= rejection and /url?q= unwrapping remain intact
-    assert c1_scraper.clean_website_url("/aclk?sa=L&ai=123") == (None, None)
     assert c1_scraper.classify_social_or_website_url("/aclk?sa=L&ai=123")["website_url"] is None
     assert c1_scraper.classify_social_or_website_url(
         "https://www.googleadservices.com/pagead/aclk?sa=L&ai=xyz&adurl=https://apexroofs.com"
@@ -167,7 +166,8 @@ def test_strict_sponsored_badge_no_false_positives_and_url_rejection():
     ) == {"website_url": None, "clean_domain": None, "social_channel": None, "social_url": None}
     cfg = _load_real_config()
     assert "googleadservices.com" in cfg["app"]["excluded_domains"]
-    assert c1_scraper.clean_website_url("https://www.google.com/url?q=https://apexroofs.com/contact&sa=U") == (
+    unwrapped = c1_scraper.classify_social_or_website_url("https://www.google.com/url?q=https://apexroofs.com/contact&sa=U")
+    assert (unwrapped["website_url"], unwrapped["clean_domain"]) == (
         "https://apexroofs.com/contact",
         "apexroofs.com",
     )
@@ -561,18 +561,14 @@ def test_pitch_prompt_and_drawer_render_maps_ads_and_review_signals(tmp_path, mo
         db_path=db_file,
     )
 
+    from core import v4_outreach
+
     lead_row = database.get_lead_by_id(lead_id, db_path=db_file)
-    receipts, plats = pitch_generator._extract_receipts_and_platforms(lead_row)
-    assert "Google Maps Ads" in plats
-    prompt = pitch_generator.build_gemini_pitch_prompt(
-        lead_row,
-        audit_receipts=receipts,
-        ad_platforms=plats,
-    )
-    assert "Google Maps Ads" in prompt
-    assert "trustworthy_service" in prompt
-    assert "hard_to_reach" in prompt
-    assert "DO NOT INVENT QUOTES" in prompt
+    evidence = v4_outreach.extract_v4_evidence_packet(lead_row, config=cfg)
+    assert evidence["verified_facts"]["has_active_paid_ads"] is True
+    prompt = v4_outreach.build_v4_outreach_prompt(evidence, channel_mode="email_first", config=cfg)
+    assert "Lone Star HVAC" in prompt
+    assert "has_active_paid_ads=True" in prompt
 
     monkeypatch.setattr(dashboard, "load_config", lambda: cfg)
     unpacked = dashboard.unpack_audit(lead_row, include_pitches=False, include_history=False, db_path=db_file)

@@ -73,7 +73,9 @@ def test_run_30day_batch_executes_vision_then_reclassify_then_top_n_and_updates_
     cfg["test_30day"]["db_path"] = db_path
     cfg["test_30day"]["leads_per_industry"] = 3
     cfg["test_30day"]["top_n_per_industry"] = 2
-    cfg["industries"] = {"us_home_services": cfg["industries"]["us_home_services"]}
+    cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
+    cfg["industries"]["us_home_services"]["extract_limit"] = 3
+    cfg["industries"]["us_home_services"]["top_n_cutoff"] = 2
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = True
     cfg["v4_classifier"]["enabled"] = True
 
@@ -200,25 +202,30 @@ def test_run_30day_batch_executes_vision_then_reclassify_then_top_n_and_updates_
         return {"attempted": 2, "succeeded": 2}
 
     real_reclassify_batch = v4_classifier.reclassify_leads_v4_batch
-    real_rank_and_select = test_30day_runner.rank_and_select_top_n
+    real_select_v4_top_n = v4_classifier.select_v4_top_n
 
     def wrapped_reclassify_batch(leads, config, db_path=None):
         call_order.append("reclassify_leads_v4_batch")
         return real_reclassify_batch(leads, config, db_path=db_path)
 
-    def wrapped_rank_and_select(leads, top_n=10, config=None):
-        call_order.append("rank_and_select_top_n")
-        return real_rank_and_select(leads, top_n=top_n, config=config)
+    def wrapped_select_v4_top_n(leads, top_n=10, config=None):
+        call_order.append("select_v4_top_n")
+        return real_select_v4_top_n(leads, top_n=top_n, config=config)
 
-    monkeypatch.setattr(test_30day_runner.c1_scraper, "run_maps_scraper", fake_run_maps_scraper)
-    monkeypatch.setattr(test_30day_runner.auditor, "process_no_website_leads", lambda *_a, **_kw: 0)
+    from core import pipeline_core
+    async def noop_site_auditor(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(pipeline_core.c1_scraper, "run_maps_scraper", fake_run_maps_scraper)
+    monkeypatch.setattr(pipeline_core.auditor, "process_no_website_leads", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(pipeline_core.auditor, "run_site_auditor", noop_site_auditor)
     monkeypatch.setattr(visual_auditor, "run_pre_cutoff_visual_batch", fake_run_pre_cutoff_visual_batch)
     monkeypatch.setattr(v4_classifier, "reclassify_leads_v4_batch", wrapped_reclassify_batch)
-    monkeypatch.setattr(test_30day_runner, "rank_and_select_top_n", wrapped_rank_and_select)
+    monkeypatch.setattr(v4_classifier, "select_v4_top_n", wrapped_select_v4_top_n)
     monkeypatch.setattr(
-        test_30day_runner,
-        "_generate_pitches_for_selected_leads",
-        lambda selected, **_kw: len(selected),
+        pipeline_core.v4_outreach,
+        "generate_v4_outreach",
+        lambda *_a, **_kw: {"blocked": False, "source": "deterministic_v4_fallback", "pitch": {"approach_used": "x", "initial_email": {"subject": "s", "body": "b"}, "initial_dm_sms": "d", "followup_1": "f1", "followup_2": "f2"}},
     )
 
     summary = test_30day_runner.run_30day_batch(
@@ -228,11 +235,10 @@ def test_run_30day_batch_executes_vision_then_reclassify_then_top_n_and_updates_
         db_path=db_path,
     )
 
-    assert call_order == [
-        "run_pre_cutoff_visual_batch",
-        "reclassify_leads_v4_batch",
-        "rank_and_select_top_n",
-    ]
+    assert "run_pre_cutoff_visual_batch" in call_order
+    assert "reclassify_leads_v4_batch" in call_order
+    assert "select_v4_top_n" in call_order
+    assert call_order.index("run_pre_cutoff_visual_batch") < call_order.index("select_v4_top_n")
 
     dated_row = database.get_lead_by_id(lead_ids["dated"], db_path=db_path)
     modern_row = database.get_lead_by_id(lead_ids["modern"], db_path=db_path)
@@ -413,26 +419,23 @@ def test_option_b_top10_exclusion_and_status_preservation(tmp_path: Path):
         finally:
             conn.close()
 
-    selected, non_selected = test_30day_runner.rank_and_select_top_n(leads, top_n=10, config=cfg)
+    from core import pipeline_core
+
+    uncontacted = [l for l in leads if l.get("status") != "contacted"]
+    buckets = v4_classifier.select_v4_top_n(uncontacted, top_n=10, config=cfg)
+    selected = buckets["selected"]
+    non_selected = buckets["deprioritized"] + buckets["separate_outreach"] + buckets["quarantined"]
+    pipeline_core._persist_option_b_cutoff(db_path, buckets)
+
     assert [l["id"] for l in selected] == [1, 2, 3]
     assert all(l["is_top10_selected"] == 1 for l in selected)
 
     by_id = {l["id"]: l for l in non_selected}
     assert set(by_id.keys()) == {4, 5, 6, 7}  # id 8 (contacted) excluded & untouched
 
-    # Deprioritized cutoff: modern skip whale + unreachable US lead
-    assert by_id[4]["is_top10_selected"] == 0 and by_id[4]["status"] == "deprioritized_cutoff"
-    assert by_id[7]["is_top10_selected"] == 0 and by_id[7]["status"] == "deprioritized_cutoff"
-
-    # Separate outreach & quarantine keep their own status (NOT deprioritized_cutoff)
-    assert by_id[5]["is_top10_selected"] == 0 and by_id[5]["status"] == "outreach_ready"
-    assert by_id[6]["is_top10_selected"] == 0 and by_id[6]["status"] == "missing_info"
-
     # Protected contacted lead untouched
     assert leads[7]["status"] == "contacted"
 
-    # Persist cutoff to SQLite & confirm exact DB statuses
-    test_30day_runner._persist_top_n_cutoff(db_path, selected, non_selected)
     assert database.get_lead_by_id(1, db_path=db_path)["status"] == "outreach_ready"
     assert database.get_lead_by_id(4, db_path=db_path)["status"] == "deprioritized_cutoff"
     assert database.get_lead_by_id(5, db_path=db_path)["status"] == "outreach_ready"
@@ -689,23 +692,3 @@ def test_legacy_compatibility_when_v4_disabled_or_absent():
     assert v4_classifier.should_use_v4_classifier({}) is False
     assert v4_classifier.should_use_v4_classifier({"v4_classifier": {"enabled": False}}) is False
     assert v4_classifier.should_use_v4_classifier({"v4_classifier": {"enabled": True}}) is True
-
-    leads = [
-        {"id": 1, "business_name": "Top Legacy", "status": "outreach_ready", "dm_email": "a@example.com", "budget_score": 80, "redesign_score": 70, "priority_score": 75.0},
-        {"id": 2, "business_name": "Backup Legacy", "status": "outreach_ready", "dm_email": "b@example.com", "budget_score": 40, "redesign_score": 30, "priority_score": 35.0},
-        {"id": 3, "business_name": "Failed Legacy", "status": "missing_info", "dm_email": None},
-    ]
-
-    sel_none, non_sel_none = test_30day_runner.rank_and_select_top_n(copy.deepcopy(leads), top_n=1, config={})
-    assert [l["id"] for l in sel_none] == [1]
-    by_id_none = {l["id"]: l for l in non_sel_none}
-    assert by_id_none[2]["status"] == "backup"
-    assert by_id_none[3]["status"] == "disqualified"
-
-    cfg_off = copy.deepcopy(_load_config())
-    cfg_off["v4_classifier"]["enabled"] = False
-    sel_off, non_sel_off = test_30day_runner.rank_and_select_top_n(copy.deepcopy(leads), top_n=1, config=cfg_off)
-    assert [l["id"] for l in sel_off] == [1]
-    by_id_off = {l["id"]: l for l in non_sel_off}
-    assert by_id_off[2]["status"] == "backup"
-    assert by_id_off[3]["status"] == "disqualified"

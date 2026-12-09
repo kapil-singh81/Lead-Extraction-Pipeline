@@ -500,49 +500,6 @@ def classify_social_or_website_url(raw_url: Optional[str], excluded_domains=None
         return result
 
 
-def clean_website_url(raw_url, excluded_domains=None):
-    """Strips Google redirect wrappers and extracts canonical URL and root domain."""
-    if not raw_url:
-        return None, None
-
-    # Immediately reject Google sponsored ad click-tracker URLs
-    if raw_url.startswith("/aclk") or "google.com/aclk" in raw_url:
-        return None, None
-
-    # Handle Google redirect wrapper: /url?q=https://example.com/&sa=...
-    if "google.com/url" in raw_url:
-        parsed = urllib.parse.urlparse(raw_url)
-        query_params = urllib.parse.parse_qs(parsed.query)
-        if "q" in query_params:
-            raw_url = query_params["q"][0]
-
-    raw_url = raw_url.strip()
-    if not raw_url.startswith(("http://", "https://")):
-        raw_url = f"https://{raw_url}"
-
-    try:
-        parsed = urllib.parse.urlparse(raw_url)
-        netloc = parsed.netloc.lower()
-        if netloc.startswith("www."):
-            netloc = netloc[4:]
-        # Guard against empty or dot-less netloc (e.g. malformed ad URLs)
-        if not netloc or "." not in netloc:
-            return None, None
-        clean_domain = netloc.split(":")[0]
-
-        # Reject excluded social and aggregator domains
-        if excluded_domains:
-            for ex in excluded_domains:
-                ex_clean = ex.lower().strip()
-                if clean_domain == ex_clean or clean_domain.endswith(f".{ex_clean}"):
-                    return None, None
-
-        clean_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
-        return clean_url, clean_domain
-    except Exception:
-        return raw_url, None
-
-
 def clean_phone_number(raw_phone, default_prefix="+1"):
     """Normalizes phone string into E.164-like digits with leading plus."""
     if not raw_phone:

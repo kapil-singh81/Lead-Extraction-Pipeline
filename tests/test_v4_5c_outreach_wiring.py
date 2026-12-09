@@ -176,7 +176,7 @@ def test_pitch_generator_v4_routing_and_legacy_preservation(monkeypatch):
     assert ai_ota["pitches"]["approach_used"] == "v4_ota_commission_leak_teardown"
     assert ai_ota["pitches"]["initial_email"]["body"].rstrip().endswith("Kapil")
 
-    # 3. Legacy v3.5 lead (lead_lane absent/None) still runs untouched v3.5 path
+    # 3. Thin pitch_generator delegates all leads cleanly to v4_outreach without returning legacy slots
     legacy_lead = {
         "id": 13,
         "business_name": "FOX Roofing | Dallas",
@@ -185,31 +185,30 @@ def test_pitch_generator_v4_routing_and_legacy_preservation(monkeypatch):
         "rating": 5.0,
         "review_count": 75,
         "clean_phone": "+12145053374",
+        "dm_email": "owner@foxroofing.co",
         "website_url": "https://foxroofing.co/",
         "audit_json": json.dumps({"flaw_codes": ["slow_load"], "load_time_sec": 9.6}),
     }
     legacy_det = pitch_generator.generate_pitches(legacy_lead, config=cfg)
-    assert "slots" in legacy_det
-    assert "approaches" in legacy_det
+    assert "slots" not in legacy_det
+    assert "initial_email" in legacy_det
+    assert legacy_det["initial_email"]["body"].rstrip().endswith("Kapil")
 
-    legacy_v3_gemini_resp = {
-        "approach_used": "Local Contrast",
-        "initial_email": {
-            "subject": "Fox Roofing mobile load",
-            "body": "FOX Roofing has 75 reviews, yet visitors hit slow loads on foxroofing.co.\n\nWant a 15-second screen recording?\n\nBest,\nAlex",
-        },
-        "initial_dm_sms": "Checked foxroofing.co and the page stalled loading on mobile. Want a 15-second screen recording?",
-        "followup_1": "Also noticed no quick quote option before scrolling. Happy to send that short clip if helpful?",
-        "followup_2": "Happy to pass that recording along anytime timing makes sense.",
-    }
     monkeypatch.setattr(
         "urllib.request.urlopen",
-        lambda req, timeout=30: _FakeHTTPResponse(_gemini_envelope(legacy_v3_gemini_resp)),
+        lambda req, timeout=30: _FakeHTTPResponse(
+            _gemini_envelope(
+                _v4_clean_pitch_json(
+                    "FOX Roofing mobile speed",
+                    "foxroofing.co",
+                    "visitors hit slow loads on mobile",
+                )
+            )
+        ),
     )
     legacy_ai = pitch_generator.generate_ai_pitches_for_lead(legacy_lead, cfg=cfg)
-    assert legacy_ai["model"] == "gemini-4-hydrogen"
-    assert legacy_ai["pitches"]["approach_used"] == "Local Contrast"
-    assert "source" not in legacy_ai  # Pure v3.5 return payload untouched
+    assert legacy_ai["ok"] is True
+    assert legacy_ai["source"] in ("gemini_v4", "deterministic_v4_fallback")
 
 
 def test_quarantine_hard_block_zero_api_calls_and_locked_ui(tmp_path, monkeypatch):

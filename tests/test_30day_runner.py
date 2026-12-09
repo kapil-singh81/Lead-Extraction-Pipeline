@@ -47,9 +47,10 @@ def test_validate_daily_cities_rejects_same_country_allows_cross_country(tmp_pat
     assert in_c2 == "Austin"
 
 
-def test_rank_and_select_top_n_50_leads_preserves_contacted():
+def test_v4_top_n_50_leads_preserves_contacted():
+    from core import v4_classifier
+
     cfg = copy.deepcopy(_load_config())
-    cfg["v4_classifier"]["enabled"] = False
     leads = []
 
     # 1 pre-existing contacted lead with very high score must remain untouched
@@ -58,79 +59,66 @@ def test_rank_and_select_top_n_50_leads_preserves_contacted():
             "id": 1,
             "business_name": "Already Contacted Co",
             "status": "contacted",
+            "country_code": "US",
             "dm_email": "owner@alreadycontacted.com",
-            "budget_score": 100,
-            "redesign_score": 100,
-            "priority_score": 99.0,
+            "lead_lane": "lane_prime_rebuild",
+            "deal_opportunity_score": 99.0,
         }
     )
 
-    # 30 leads without email (or with bot email) that have very high scores
+    # 30 leads without email (or with bot email)
     for i in range(2, 32):
         leads.append(
             {
                 "id": i,
                 "business_name": f"NoEmailOrBot {i}",
                 "status": "outreach_ready",
+                "country_code": "US",
                 "dm_email": "noreply@botdomain.com" if i % 2 == 0 else None,
                 "generic_email": None,
-                "budget_score": 90,
-                "redesign_score": 90,
-                "priority_score": 80.0,
+                "lead_lane": "lane_prime_rebuild",
+                "deal_opportunity_score": 95.0,
+                "v4_score_breakdown_json": json.dumps({"contact_eligible": False}),
             }
         )
 
-    # 19 leads with valid non-bot emails and varying combined scores (top 10 by combined score should win)
+    # 19 leads with valid non-bot emails and varying opportunity scores (top 10 must win)
     for idx, i in enumerate(range(32, 51)):
         leads.append(
             {
                 "id": i,
                 "business_name": f"ValidEmail Biz {i}",
                 "status": "outreach_ready",
+                "country_code": "US",
                 "dm_email": f"owner{i}@validbiz.com",
-                "budget_score": 40 + idx,
-                "redesign_score": 30 + idx,
-                "priority_score": 50.0 + idx,
+                "lead_lane": "lane_prime_rebuild",
+                "deal_opportunity_score": 50.0 + idx,
+                "v4_score_breakdown_json": json.dumps({"contact_eligible": True}),
             }
         )
 
-    selected, deprioritized = test_30day_runner.rank_and_select_top_n(leads, top_n=10, config=cfg)
+    uncontacted = [l for l in leads if l["status"] != "contacted"]
+    buckets = v4_classifier.select_v4_top_n(uncontacted, top_n=10, config=cfg)
+    selected = buckets["selected"]
+    deprioritized = buckets["deprioritized"]
     assert len(selected) == 10
     assert len(deprioritized) == 39  # 49 uncontacted - 10 selected
-
-    # Top 10 must be the 10 highest-scoring valid-email leads (ids 41..50)
     assert {l["id"] for l in selected} == set(range(41, 51))
     assert all(l["is_top10_selected"] == 1 for l in selected)
-    assert all(l["status"] == "outreach_ready" for l in selected)
-
-    # Passed non-selected leads go to 'backup' (never deleted)
     assert all(l["is_top10_selected"] == 0 for l in deprioritized)
-    assert all(l["status"] == "backup" for l in deprioritized)
-
-    # Leads that did not clear requirements go to 'disqualified'
-    failed_leads = [
-        {"id": 99, "business_name": "No Contact", "status": "missing_info"},
-        {"id": 100, "business_name": "Healthy Site", "status": "disqualified"},
-    ]
-    sel2, non_sel2 = test_30day_runner.rank_and_select_top_n(leads[:12] + failed_leads, top_n=5, config=cfg)
-    assert len(sel2) == 5
-    assert all(l["status"] == "disqualified" for l in non_sel2 if l["id"] in (99, 100))
-
-    # Contacted lead is untouched
-    contacted_lead = next(l for l in leads if l["id"] == 1)
-    assert contacted_lead["status"] == "contacted"
+    assert leads[0]["status"] == "contacted"
 
 
 def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_path: Path, monkeypatch):
+    from core import v4_outreach, visual_auditor
+
     db_path = str(tmp_path / "batch_30d.db")
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_path
     cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
-    cfg["v3_visual_breakdown"]["capture_desktop_for_gated"] = False
-    cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = False
-    cfg["v4_classifier"]["enabled"] = False
-    # Use 1 industry (50 leads) for fast focused batch verification while exercising full pipeline
-    cfg["industries"] = {"us_home_services": cfg["industries"]["us_home_services"]}
+    cfg["v4_auditor"]["visual_audit"]["request_delay_sec"] = 0
+    cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = True
+    cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
 
     shots_dir = tmp_path / "shots"
     shots_dir.mkdir(parents=True, exist_ok=True)
@@ -146,10 +134,8 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
         start_num = 1 if len(scrape_calls) == 1 else 31
         for n in range(start_num, start_num + count):
             if n <= 8:
-                # 8 valid non-bot email leads (should all land in Top 10)
                 email = f"owner{n}@roofing{n}.com"
             elif n <= 12:
-                # 4 bot-email leads with high scores (must NEVER get visual breakdown; rank below valid emails)
                 email = f"noreply@roofing{n}.com"
             else:
                 email = None
@@ -161,9 +147,13 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
                     "niche": "Roofing contractor",
                     "city": "Austin, TX",
                     "country": "US",
+                    "country_code": "US",
+                    "industry_key": "us_home_services",
                     "website_url": f"https://roofing{n}.example.com",
                     "clean_domain": f"roofing{n}.example.com",
                     "dm_email": email,
+                    "rating": 4.7,
+                    "review_count": 60,
                     "status": "new",
                 },
                 db_path=db_path,
@@ -172,32 +162,41 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
 
     monkeypatch.setattr(c1_scraper, "run_maps_scraper", fake_run_maps_scraper)
 
-    browser_launches = []
+    context_launches = []
 
-    async def fake_launch_mobile_browser(playwright_obj, config):
-        browser_launches.append(1)
-        mock_browser = MagicMock()
-        mock_browser.close = AsyncMock()
-        mock_ctx = MagicMock()
-        mock_ctx.close = AsyncMock()
-        return mock_browser, mock_ctx
+    class _FakeBrowser:
+        async def new_context(self, **_kwargs):
+            context_launches.append(1)
+            ctx = MagicMock()
+            ctx.close = AsyncMock()
+            return ctx
+
+        async def close(self):
+            return None
+
+    class _FakePWCM:
+        async def __aenter__(self):
+            pw = MagicMock()
+            pw.chromium = MagicMock()
+            pw.chromium.launch = AsyncMock(return_value=_FakeBrowser())
+            return pw
+
+        async def __aexit__(self, *args):
+            return False
 
     async def fake_audit_single_site(context, lead, config, semaphore, screenshots_dir=None):
         shot_file = Path(screenshots_dir) / f"lead_{lead['id']}.jpg"
         shot_file.write_bytes(b"fake-mobile-shot")
-        has_bot = str(lead.get("dm_email") or "").startswith("noreply@")
-        # Give bot-email leads slightly lower combined scores than valid emails, or test email priority
-        b_score = 75 if has_bot else 60
-        r_score = 70 if has_bot else 60
         database.update_lead_audit(
             lead["id"],
             {
                 "audit_completed": True,
+                "audit_confidence": "clean",
                 "flaw_codes": ["slow_load"],
                 "flaw_labels": ["Slow Load"],
                 "screenshot_path": str(shot_file),
-                "budget_score": b_score,
-                "redesign_score": r_score,
+                "budget_score": 60,
+                "redesign_score": 60,
                 "deal_tier": "tier_1_rebuild",
             },
             "outreach_ready",
@@ -207,42 +206,31 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
         )
         return True
 
-    monkeypatch.setattr(auditor, "_launch_mobile_browser", fake_launch_mobile_browser)
+    monkeypatch.setattr(auditor, "async_playwright", lambda: _FakePWCM())
     monkeypatch.setattr(auditor, "audit_single_site", fake_audit_single_site)
     monkeypatch.setattr(auditor, "process_no_website_leads", lambda *a, **kw: 0)
 
     vision_called_for = []
 
-    def fake_run_visual_breakdown(lead, config, desktop_screenshot_path=None):
+    def fake_visual_call(lead, config, force=False, **_kwargs):
+        gate = visual_auditor.is_eligible_for_v4_visual_audit(lead, config, force=force)
+        if not gate.get("eligible"):
+            return None
         vision_called_for.append((lead["id"], lead.get("dm_email")))
         return {
-            "luxury_fit_score": 5,
-            "above_the_fold_clarity": "Clear phone number is buried below a tall stock banner.",
+            "luxury_aesthetic_score": 4,
+            "first_5_sec_clarity": 4,
+            "visual_trust_impression": "generic_template",
+            "is_already_modern_agency_grade": False,
             "concrete_visual_flaws": ["Tall banner hides estimate button on phone"],
             "missing_trust_signals": ["Local project photos"],
+            "above_the_fold_clarity": "Clear phone number is buried below a tall stock banner.",
+            "overlay_obscured_capture": False,
         }
 
-    monkeypatch.setattr(auditor, "run_visual_breakdown", fake_run_visual_breakdown)
+    monkeypatch.setattr(visual_auditor, "run_v4_visual_audit", fake_visual_call)
     monkeypatch.setattr(email_sender, "load_local_env", lambda *a, **kw: None)
-
-    pitch_called_for = []
-
-    def fake_generate_ai_pitches(lead, cfg=None, screenshot_file_path=None, **kwargs):
-        pitch_called_for.append(lead["id"])
-        return {
-            "model": "gemini-4-hydrogen",
-            "key_slot": "key_1",
-            "pitches": {
-                "approach_used": "Loss Aversion",
-                "initial_email": {"subject": "test", "body": "Test body for your site?"},
-                "initial_dm_sms": "Test dm?",
-                "followup_1": "Test f1?",
-                "followup_2": "Test f2.",
-            },
-        }
-
     monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
-    monkeypatch.setattr(pitch_generator, "generate_ai_pitches_for_lead", fake_generate_ai_pitches)
 
     completed_industries = []
     summary = test_30day_runner.run_30day_batch(
@@ -257,39 +245,29 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
     assert len(scrape_calls) == 2
     assert completed_industries == ["us_home_services"]
     ind_sum = summary["industries"]["us_home_services"]
-    assert ind_sum == {
-        "label": "US Home Services",
-        "country_code": "US",
-        "city": "Austin, TX",
-        "backup_city": None,
-        "extracted": 50,
-        "audited": 50,
-        "top10_selected": 10,
-        "visual_breakdowns_done": 8,  # only the 8 valid non-bot email leads in Top 10!
-        "pitches_generated": 10,  # generated strictly for Top-10 selected leads
-        "deprioritized": 40,
-    }
+    assert ind_sum["extracted"] == 50
+    assert ind_sum["audited"] == 50
+    assert ind_sum["top10_selected"] == 8  # Only 8 have valid non-bot emails eligible under US contact gate
+    assert ind_sum["visual_breakdowns_done"] == 8
+    assert ind_sum["pitches_generated"] == 8
+    assert ind_sum["deprioritized"] == 42
 
-    # 2. 50 leads audited in chunks of 25 -> 2 recycled mobile browser launches
-    assert len(browser_launches) == 2
+    # 2. 50 leads audited in chunks of 25 -> 2 recycled browser contexts
+    assert len(context_launches) == 2
 
-    # 3. Vision was NEVER called for deprioritized 40 or noreply@ bot-email leads
+    # 3. Vision was NEVER called for noreply@ bot-email or no-email leads
     assert len(vision_called_for) == 8
     assert all(email and not email.startswith("noreply@") for _, email in vision_called_for)
-    assert len(pitch_called_for) == 10
 
-    # 4. Verify DB state + dated Vision boost (60 -> 75) + Vision flaw receipt
+    # 4. Verify DB state + Option-B selection
     conn = database.get_connection(db_path)
     try:
         top10_rows = conn.execute("SELECT * FROM leads WHERE is_top10_selected = 1").fetchall()
-        backup_rows = conn.execute("SELECT * FROM leads WHERE status = 'backup'").fetchall()
-        assert len(top10_rows) == 10
-        assert len(backup_rows) == 40
+        cutoff_rows = conn.execute("SELECT * FROM leads WHERE status = 'deprioritized_cutoff'").fetchall()
+        assert len(top10_rows) == 8
+        assert len(cutoff_rows) == 42
         vision_row = next(r for r in top10_rows if r["visual_breakdown_json"])
-        assert vision_row["redesign_score"] == 75
-        assert vision_row["visual_grade"] == "dated"
-        assert "Dated Page Design (Vision)" in vision_row["audit_json"]
-        assert "Vision: Dated page design" in vision_row["audit_receipts_json"]
+        assert "Tall banner hides estimate button on phone" in vision_row["visual_breakdown_json"]
     finally:
         conn.close()
 
@@ -370,9 +348,9 @@ def test_backup_city_fallback_and_30day_isolated_dashboard_mode(tmp_path: Path, 
     monkeypatch.setattr(auditor, "process_no_website_leads", lambda *a, **kw: 0)
 
     async def fake_audit_skip(*a, **kw):
-        return 0
+        return None
 
-    monkeypatch.setattr(test_30day_runner, "_audit_leads_with_recycled_context", fake_audit_skip)
+    monkeypatch.setattr(auditor, "run_site_auditor", fake_audit_skip)
 
     summary = test_30day_runner.run_30day_batch(
         us_city="Austin, TX",
@@ -724,57 +702,56 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
     cfg = copy.deepcopy(_load_config())
     cfg["v4_classifier"]["enabled"] = False
 
-    # 1. Ranking: Tier 1 without email (Indian phone) & Tier 1 without email (US) beat Tier 2 with email,
-    #    and deal_tier='disqualified' goes to status='disqualified' (not outreach_ready/backup).
+    # 1. Ranking: Prime Rebuild without email (Indian mobile) beats Conversion Fix with email,
+    #    and quarantined lane goes to quarantined bucket (not outreach_ready/deprioritized).
     leads = [
         {
             "id": 1,
-            "business_name": "IN Tier2 Email",
+            "business_name": "IN ConvFix Email",
             "country_code": "IN",
             "industry_key": "in_aesthetic_clinics",
             "status": "outreach_ready",
-            "deal_tier": "tier_2_patch_only",
+            "lead_lane": "lane_conversion_fix",
             "dm_email": "clinic@tier2.in",
             "clean_phone": "+919876543210",
-            "budget_score": 90,
-            "redesign_score": 30,
-            "priority_score": 12.0,
+            "deal_opportunity_score": 48.0,
+            "v4_score_breakdown_json": json.dumps({"contact_eligible": True}),
         },
         {
             "id": 2,
-            "business_name": "IN Tier1 Mobile Only",
+            "business_name": "IN Prime Mobile Only",
             "country_code": "IN",
             "industry_key": "in_aesthetic_clinics",
             "status": "outreach_ready",
-            "deal_tier": "tier_1_rebuild",
+            "lead_lane": "lane_prime_rebuild",
             "dm_email": None,
             "generic_email": None,
             "clean_phone": "+919888001489",
-            "budget_score": 60,
-            "redesign_score": 67,
-            "priority_score": 15.0,
+            "deal_opportunity_score": 76.0,
+            "v4_score_breakdown_json": json.dumps({"contact_eligible": True}),
         },
         {
             "id": 3,
-            "business_name": "IN Disqualified Tier Email",
+            "business_name": "IN Quarantined Email",
             "country_code": "IN",
             "industry_key": "in_aesthetic_clinics",
-            "status": "outreach_ready",
-            "deal_tier": "disqualified",
+            "status": "quarantined",
+            "lead_lane": "lane_quarantine_blocked",
             "dm_email": "info@disq.in",
             "clean_phone": "+919811112222",
-            "budget_score": 85,
-            "redesign_score": 8,
-            "priority_score": 7.0,
+            "deal_opportunity_score": 0.0,
+            "v4_score_breakdown_json": json.dumps({"contact_eligible": False}),
         },
     ]
 
-    selected, non_selected = test_30day_runner.rank_and_select_top_n(leads, top_n=1, config=cfg)
+    from core import v4_classifier
+
+    buckets = v4_classifier.select_v4_top_n(leads, top_n=1, config=cfg)
+    selected = buckets["selected"]
     assert len(selected) == 1
-    assert selected[0]["id"] == 2  # Tier 1 Mobile Only wins Top 1 over Tier 2 Email
-    by_id = {l["id"]: l for l in non_selected}
-    assert by_id[1]["status"] == "backup"
-    assert by_id[3]["status"] == "disqualified"
+    assert selected[0]["id"] == 2  # Prime Rebuild Mobile Only wins Top 1 over Conversion Fix Email
+    assert [l["id"] for l in buckets["deprioritized"]] == [1]
+    assert [l["id"] for l in buckets["quarantined"]] == [3]
 
     # 2. Indian phone classification, automatic WhatsApp activation, and Vision eligibility without email
     assert auditor.classify_phone_line("+919888001489") == "Mobile"

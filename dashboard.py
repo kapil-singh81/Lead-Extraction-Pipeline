@@ -31,7 +31,7 @@ from core.email_sender import (
     validate_recipient_email,
 )
 from core.pitch_generator import (
-    generate_pitches,
+    extract_phone_digits,
     generate_ai_pitches_for_lead,
     describe_gemini_api_keys,
     resolve_ai_pitch_models,
@@ -1343,24 +1343,35 @@ def unpack_audit(
     # Parse AI pitches before building WhatsApp launch URL
     lead_copy["ai_pitches"] = parse_ai_pitches(lead_copy.get("ai_pitches_json"))
 
-    # On-demand calculation only: compute pitches when viewing single card or drawer
+    # On-demand calculation only: resolve WhatsApp digits/launch URL without legacy v2 slots
     if include_pitches:
-        pitches_data = generate_pitches(lead_copy)
-        lead_copy["pitches"] = pitches_data
-
-        rec_key = pitches_data.get("recommended", "naive_curiosity")
-        rec_approach = pitches_data.get("approaches", {}).get(rec_key, {})
-        lead_copy["recommended_pitch"] = rec_approach
+        digits = extract_phone_digits(lead_copy)
+        lead_copy["pitches"] = {"digits": digits} if digits else None
+        lead_copy["recommended_pitch"] = None
 
         # Prefer AI-generated Initial DM / SMS for WhatsApp launch when already generated
         ai_dm_sms = (
             ((lead_copy.get("ai_pitches") or {}).get("pitches") or {}).get("initial_dm_sms") or ""
         ).strip()
-        digits = (pitches_data.get("digits") or "").strip()
         if ai_dm_sms and digits:
             lead_copy["whatsapp_launch_url"] = f"https://wa.me/{digits}?text={quote(ai_dm_sms)}"
+        elif digits:
+            det_dm = ""
+            try:
+                v4_det = v4_outreach.generate_v4_outreach(
+                    lead_copy,
+                    load_config(),
+                    require_contact=False,
+                    use_ai=False,
+                )
+                det_dm = str(((v4_det.get("pitch") or {}).get("initial_dm_sms")) or "").strip()
+            except Exception:
+                det_dm = ""
+            lead_copy["whatsapp_launch_url"] = (
+                f"https://wa.me/{digits}?text={quote(det_dm)}" if det_dm else f"https://wa.me/{digits}"
+            )
         else:
-            lead_copy["whatsapp_launch_url"] = rec_approach.get("wa_url")
+            lead_copy["whatsapp_launch_url"] = None
     else:
         lead_copy["pitches"] = None
         lead_copy["recommended_pitch"] = None

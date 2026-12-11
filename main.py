@@ -1,12 +1,11 @@
 import argparse
-import asyncio
 import json
 import logging
 import os
 import sys
 from typing import Any, Callable, Dict, Optional
 
-from core import auditor, database, pipeline_core, workspaces
+from core import database, pipeline_core, workspaces
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -63,21 +62,6 @@ def parse_arguments() -> argparse.Namespace:
         type=int,
         default=None,
         help="Maximum leads to extract per query across all geo-grid tiles"
-    )
-    parser.add_argument(
-        "--skip-scrape",
-        action="store_true",
-        help="Skip Stage 1 Maps extraction"
-    )
-    parser.add_argument(
-        "--skip-audit",
-        action="store_true",
-        help="Skip Stage 2 site auditing and qualification"
-    )
-    parser.add_argument(
-        "--re-audit",
-        action="store_true",
-        help="Re-audit all existing leads in the database that have websites instead of only new leads"
     )
     parser.add_argument(
         "--industry",
@@ -200,12 +184,6 @@ def main() -> None:
 
         log_level_name = (cfg.get("app") or {}).get("log_level", "INFO").upper()
         logging.getLogger().setLevel(getattr(logging, log_level_name, logging.INFO))
-
-        if args.re_audit:
-            db_path = (cfg.get("app") or {}).get("db_path", "data/lead_pipeline.db")
-            database.init_db(db_path)
-            asyncio.run(auditor.run_audit_pipeline(cfg, re_audit=True))
-            return
 
         grid_arg = getattr(args, "grid", None)
         if grid_arg:

@@ -221,7 +221,7 @@ def test_run_30day_batch_auto_backup_hook_and_dry_run_guard(tmp_path):
     db_path = str(tmp_path / "batch_hook.db")
     database.init_db(db_path)
     cfg["app"]["db_path"] = db_path
-    cfg["test_30day"]["industries"] = []
+    cfg["industries"] = {}
 
     # 1. dry_run=False & v4_hardening.enabled=True triggers automatic backup + preflight
     with patch.object(

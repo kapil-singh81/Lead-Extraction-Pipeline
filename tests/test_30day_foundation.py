@@ -17,9 +17,6 @@ def _load_config() -> dict:
 
 def test_config_test_30day_structure():
     cfg = _load_config()
-    t30 = cfg["test_30day"]
-    assert t30["daily_queue_size"] == 80
-
     orch_30d = cfg["orchestrators"]["test_30day"]
     assert orch_30d["default_extract_limit"] == 50
     assert orch_30d["top_n_cutoff"] == 10

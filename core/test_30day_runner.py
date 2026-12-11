@@ -38,16 +38,15 @@ def _resolve_config_and_db(
 ) -> Tuple[Dict[str, Any], str]:
     email_sender.load_local_env()
     base_cfg = copy.deepcopy(config) if isinstance(config, dict) else copy.deepcopy(database.get_default_config())
-    t30_cfg = base_cfg.get("test_30day") or {}
     ws_30d = workspaces.resolve_workspace("test_30day", base_cfg)
     general_db_path = (base_cfg.get("app") or {}).get("db_path") or "data/lead_pipeline.db"
-    resolved_db = db_path or t30_cfg.get("db_path") or ws_30d["db_path"]
+    resolved_db = db_path or ws_30d["db_path"]
     base_cfg.setdefault("app", {})["db_path"] = resolved_db
 
     ev_shots = base_cfg.setdefault("v3_evidence", {}).setdefault("screenshots", {})
     cur_shots = str(ev_shots.get("dir") or "").strip()
     if not cur_shots or cur_shots == "data/screenshots":
-        ev_shots["dir"] = t30_cfg.get("screenshots_dir") or ws_30d["screenshot_dir"]
+        ev_shots["dir"] = ws_30d["screenshot_dir"]
 
     database.init_db(resolved_db)
     database.copy_nanpa_prefixes_if_empty(resolved_db, general_db_path)
@@ -166,64 +165,6 @@ def validate_daily_cities(db_path: str, us_city: str, in_city: str) -> Tuple[str
     return us_spec["display"], in_spec["display"]
 
 
-def promote_backup_lead(
-    db_path: str,
-    industry_key: str,
-    config: Optional[Dict[str, Any]] = None,
-) -> Optional[Dict[str, Any]]:
-    """
-    Promotes the highest-scoring 'backup' lead for the given industry_key
-    to 'outreach_ready' + is_top10_selected=1 when a Top-10 lead is disqualified.
-    """
-    ikey = str(industry_key or "").strip()
-    if not ikey:
-        return None
-
-    conn = database.get_connection(db_path)
-    try:
-        rows = conn.execute(
-            """
-            SELECT * FROM leads
-            WHERE status = 'backup'
-              AND industry_key = ?
-              AND LOWER(COALESCE(deal_tier, '')) != 'disqualified'
-            """,
-            (ikey,),
-        ).fetchall()
-        candidates = [dict(r) for r in rows]
-        if not candidates:
-            return None
-
-        def _backup_rank(lead: Dict[str, Any]) -> Tuple[int, int, int, float, int]:
-            has_email = 1 if str(lead.get("dm_email") or lead.get("generic_email") or "").strip() else 0
-            is_prime = 1 if str(lead.get("lead_lane") or "").strip() == "lane_prime_rebuild" else 0
-            is_tier1 = 1 if str(lead.get("deal_tier") or "").strip().lower() == "tier_1_rebuild" else 0
-            score = float(
-                lead.get("deal_opportunity_score")
-                if lead.get("deal_opportunity_score") is not None
-                else (lead.get("priority_score") or 0.0)
-            )
-            return (has_email, is_prime, is_tier1, score, -int(lead.get("id") or 0))
-
-        winner = max(candidates, key=_backup_rank)
-        with conn:
-            conn.execute(
-                """
-                UPDATE leads
-                SET status = 'outreach_ready',
-                    is_top10_selected = 1,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (winner["id"],),
-            )
-        winner["status"] = "outreach_ready"
-        winner["is_top10_selected"] = 1
-        return winner
-    finally:
-        conn.close()
-
-
 def _record_cities_for_spec(conn: sqlite3.Connection, country_code: str, spec: Dict[str, Any], batch_id: str) -> None:
     for city_item in spec["all_cities"]:
         if not database.has_used_30day_city(conn, country_code, city_item):
@@ -258,9 +199,6 @@ def _ensure_resume_cities(db_path: str, batch_id: str, us_city: str, in_city: st
 
 def _resolve_active_30day_industries(cfg: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
     """Resolves active 30-day industries strictly from config['industries']."""
-    legacy_list = (cfg.get("test_30day") or {}).get("industries")
-    if isinstance(legacy_list, list) and len(legacy_list) == 0:
-        return []
     resolved: List[Tuple[str, Dict[str, Any]]] = []
     for ikey, spec in workspaces.get_enabled_industries(cfg):
         entry = dict(spec)
@@ -396,34 +334,20 @@ def run_30day_batch(
             job_spec.query = query_candidates[0]
 
         job_res = runner_fn(job_spec, run_cfg) or {}
-        if dry_run:
-            summary_row = {
-                "label": entry.get("label") or industry_key,
-                "country_code": country_code,
-                "city": primary_city,
-                "backup_city": backup_city,
-                "extracted": 0,
-                "audited": 0,
-                "top10_selected": 0,
-                "visual_breakdowns_done": 0,
-                "pitches_generated": 0,
-                "deprioritized": 0,
-            }
-        else:
-            summary_row = {
-                "label": entry.get("label") or industry_key,
-                "country_code": country_code,
-                "city": primary_city,
-                "backup_city": backup_city,
-                "extracted": int(job_res.get("scraped_count") or 0),
-                "audited": int(job_res.get("audited_count") or 0),
-                "top10_selected": int(job_res.get("top_n_selected_count") or 0),
-                "visual_breakdowns_done": int(job_res.get("vision_audited_count") or 0),
-                "pitches_generated": int(job_res.get("outreach_prepared_count") or 0),
-                "deprioritized": int(job_res.get("deprioritized_count") or 0),
-            }
-            if job_res.get("lane_counts") is not None:
-                summary_row["lane_counts"] = job_res["lane_counts"]
+        summary_row = {
+            "label": entry.get("label") or industry_key,
+            "country_code": country_code,
+            "city": primary_city,
+            "backup_city": backup_city,
+            "extracted": 0 if dry_run else int(job_res.get("scraped_count") or 0),
+            "audited": 0 if dry_run else int(job_res.get("audited_count") or 0),
+            "top10_selected": 0 if dry_run else int(job_res.get("top_n_selected_count") or 0),
+            "visual_breakdowns_done": 0 if dry_run else int(job_res.get("vision_audited_count") or 0),
+            "pitches_generated": 0 if dry_run else int(job_res.get("outreach_prepared_count") or 0),
+            "deprioritized": 0 if dry_run else int(job_res.get("deprioritized_count") or 0),
+        }
+        if not dry_run and job_res.get("lane_counts") is not None:
+            summary_row["lane_counts"] = job_res["lane_counts"]
 
         industry_summary[industry_key] = summary_row
         for k in totals:

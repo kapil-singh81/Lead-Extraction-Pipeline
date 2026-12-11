@@ -193,16 +193,12 @@ def build_job_spec_from_industry(
 
     if top_n_override is not None:
         top_n_cutoff = int(top_n_override) if int(top_n_override) > 0 else None
-    elif "top_n_cutoff" in orch_cfg:
-        orch_top = orch_cfg.get("top_n_cutoff")
-        if orch_top is not None and spec.get("top_n_cutoff") is not None:
-            raw_spec_top = int(spec["top_n_cutoff"])
-            top_n_cutoff = raw_spec_top if raw_spec_top > 0 else None
-        else:
-            top_n_cutoff = int(orch_top) if orch_top is not None and int(orch_top) > 0 else None
     else:
-        raw_spec_top = spec.get("top_n_cutoff")
-        top_n_cutoff = int(raw_spec_top) if raw_spec_top is not None and int(raw_spec_top) > 0 else None
+        raw_top = spec.get("top_n_cutoff") if (
+            "top_n_cutoff" not in orch_cfg
+            or (orch_cfg.get("top_n_cutoff") is not None and spec.get("top_n_cutoff") is not None)
+        ) else orch_cfg.get("top_n_cutoff")
+        top_n_cutoff = int(raw_top) if raw_top is not None and int(raw_top) > 0 else None
 
     context_refresh_every = max(1, int(orch_cfg.get("context_refresh_every") or 25))
     cfg_va_enabled = bool(((config or {}).get("v4_auditor") or {}).get("visual_audit", {}).get("enabled", True))
@@ -453,15 +449,14 @@ def _stage_audit(
         )
     )
     leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
-    if v4_classifier.should_use_v4_classifier(effective_cfg):
-        unclassified = [
-            l
-            for l in leads
-            if str(l.get("status") or "").lower() != "new" and not str(l.get("lead_lane") or "").strip()
-        ]
-        if unclassified:
-            v4_classifier.reclassify_leads_v4_batch(unclassified, effective_cfg, db_path=ws["db_path"])
-            leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
+    unclassified = [
+        l
+        for l in leads
+        if str(l.get("status") or "").lower() != "new" and not str(l.get("lead_lane") or "").strip()
+    ]
+    if unclassified:
+        v4_classifier.reclassify_leads_v4_batch(unclassified, effective_cfg, db_path=ws["db_path"])
+        leads = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
     return sum(
         1
         for l in leads
@@ -478,7 +473,7 @@ def _stage_vision(
     hooks: Optional[Dict[str, Callable[..., Any]]] = None,
 ) -> int:
     va_cfg = visual_auditor.get_v4_visual_audit_cfg(effective_cfg)
-    if not job_spec.vision_enabled or not bool(va_cfg.get("enabled", True)) or not bool(va_cfg.get("run_pre_cutoff", True)):
+    if not job_spec.vision_enabled or not bool(va_cfg.get("run_pre_cutoff", True)):
         return 0
 
     fallback_all = bool(hooks)
@@ -510,7 +505,7 @@ def _stage_vision(
         db_path=ws["db_path"],
     )
     succeeded = int((stats or {}).get("succeeded", 0) or 0)
-    if succeeded > 0 and v4_classifier.should_use_v4_classifier(effective_cfg):
+    if succeeded > 0:
         refreshed = _fetch_job_leads(ws["db_path"], run_id, fallback_all_when_empty=fallback_all, job_spec=job_spec)
         v4_classifier.reclassify_leads_v4_batch(refreshed, effective_cfg, db_path=ws["db_path"])
     return succeeded

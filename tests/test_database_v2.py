@@ -726,7 +726,7 @@ def test_config_resolution_and_country_prefix(tmp_path, monkeypatch):
         monkeypatch.setattr(
             sys,
             "argv",
-            ["main.py", "--config", "config.json", "--country", "UK", "--skip-audit"],
+            ["main.py", "--config", "config.json", "--country", "UK"],
         )
         main.main()
 

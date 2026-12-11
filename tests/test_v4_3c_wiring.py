@@ -69,9 +69,7 @@ def test_run_30day_batch_executes_vision_then_reclassify_then_top_n_and_updates_
 
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_path
-    cfg["test_30day"]["db_path"] = db_path
-    cfg["test_30day"]["leads_per_industry"] = 3
-    cfg["test_30day"]["top_n_per_industry"] = 2
+    cfg["workspaces"]["named"]["test_30day"]["db_path"] = db_path
     cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
     cfg["industries"]["us_home_services"]["extract_limit"] = 3
     cfg["industries"]["us_home_services"]["top_n_cutoff"] = 2

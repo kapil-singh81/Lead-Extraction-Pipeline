@@ -344,7 +344,6 @@ def test_main_applies_grid_location_and_max_results(tmp_path, monkeypatch):
             "on",
             "--max-results",
             "200",
-            "--skip-audit",
         ],
     )
     main.main()

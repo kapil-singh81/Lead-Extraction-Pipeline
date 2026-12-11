@@ -479,9 +479,6 @@
       }
     }
   },
-  "test_30day": {
-    "daily_queue_size": 80
-  },
   "v4_auditor": {
     "proxy_url": null,
     "stealth_launch": true,

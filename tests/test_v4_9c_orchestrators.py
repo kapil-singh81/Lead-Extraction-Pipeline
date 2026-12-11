@@ -21,8 +21,6 @@ def _make_isolated_config(tmp_path: Path) -> dict:
     cfg["workspaces"]["named"]["normal"]["screenshot_dir"] = str(tmp_path / "screenshots")
     cfg["workspaces"]["named"]["test_30day"]["db_path"] = str(tmp_path / "test_30day.db")
     cfg["workspaces"]["named"]["test_30day"]["screenshot_dir"] = str(tmp_path / "screenshots_30day")
-    cfg["test_30day"]["db_path"] = str(tmp_path / "test_30day.db")
-    cfg["test_30day"]["screenshots_dir"] = str(tmp_path / "screenshots_30day")
     cfg["v4_hardening"]["enabled"] = False
     return cfg
 
@@ -92,7 +90,7 @@ def test_30day_orchestrator_respects_dynamic_industries_config_changes(tmp_path)
         us_city="Austin, TX",
         in_city="Jaipur",
         config=cfg,
-        db_path=cfg["test_30day"]["db_path"],
+        db_path=cfg["workspaces"]["named"]["test_30day"]["db_path"],
         dry_run=True,
         job_runner=fake_runner,
     )

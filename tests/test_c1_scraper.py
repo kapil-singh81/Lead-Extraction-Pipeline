@@ -144,7 +144,7 @@ def test_main_applies_log_level_from_config(tmp_path, monkeypatch):
         json.dump(cfg, f)
 
     monkeypatch.setattr(main, "run_normal_extraction", lambda *a, **kw: {"status": "completed"})
-    monkeypatch.setattr(sys, "argv", ["main.py", "--config", test_cfg, "--skip-audit"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--config", test_cfg])
 
     main.main()
     assert logging.getLogger().level == logging.DEBUG

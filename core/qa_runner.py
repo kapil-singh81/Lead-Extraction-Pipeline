@@ -275,9 +275,6 @@ def run_qa_interactive(
             break
         except ValueError:
             print_fn("[WARN] Please enter a valid positive integer.")
-            if raw_limit == "":
-                extract_limit = default_limit
-                break
 
     default_vision = bool(orch_cfg.get("vision_enabled", True))
     vision_prompt = "Run Gemini Vision audit? [Y/n]: " if default_vision else "Run Gemini Vision audit? [y/N]: "

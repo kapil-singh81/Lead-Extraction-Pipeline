@@ -1,0 +1,96 @@
+{% set pitches = lead.pitches or {} %}
+{% set email_obj = pitches.get('initial_email') or {} %}
+{% set subj_opts = email_obj.get('subject_options') or [] %}
+<div class="panel" data-tabs-scope="1">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+    <div>
+      <h4 class="panel-title" style="margin:0;">Outreach Cockpit</h4>
+      {% if pitches.get('model_used') or pitches.get('approach_used') %}
+        <div class="mono" style="font-size:11px;color:var(--text-muted);">{{ pitches.get('approach_used', '') }} &middot; {{ pitches.get('model_used', pitches.get('source', '')) }}</div>
+      {% endif %}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm"
+              hx-get="/leads/{{ lead.id }}/email-modal?ws={{ ws.id }}"
+              hx-target="#email-modal-container"
+              hx-swap="innerHTML">Send Email &rarr;</button>
+      {% if lead.wa_digits %}
+        <button type="button" class="btn btn-sm" data-wa-auto="1" data-lead-id="{{ lead.id }}" data-wa-digits="{{ lead.wa_digits }}">WhatsApp</button>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if pitch_msg %}<div class="alert alert-ok">{{ pitch_msg }}</div>{% endif %}
+  {% if pitch_err %}<div class="alert alert-err">{{ pitch_err }}</div>{% endif %}
+
+  <form method="post" hx-post="/leads/{{ lead.id }}/generate-pitch?ws={{ ws.id }}" hx-target="#pitch-tabs-slot" hx-swap="innerHTML" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px;">
+    <select name="preferred_model" class="select" style="font-size:12px;">
+      <option value="">Auto Model Cascade</option>
+      {% for m in ai_controls.models %}
+        <option value="{{ m }}">{{ m }}</option>
+      {% endfor %}
+    </select>
+    <select name="preferred_key_slot" class="select" style="font-size:12px;">
+      <option value="auto">Auto API Key</option>
+      {% for k in ai_controls.key_options %}
+        <option value="{{ k.slot }}">{{ k.label }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-primary btn-sm">{{ 'Regenerate' if pitches else 'Generate Pitch' }}</button>
+    {% if can_override_modern %}
+      <button type="submit" name="allow_modern_override" value="1" class="btn btn-sm btn-danger">Override Modern &amp; Generate</button>
+    {% endif %}
+  </form>
+
+  <div class="tabs-row">
+    <button type="button" class="tab-btn is-active" data-tab-target="tab-email">Email</button>
+    <button type="button" class="tab-btn" data-tab-target="tab-fu1">Follow-Up 1</button>
+    <button type="button" class="tab-btn" data-tab-target="tab-fu2">Follow-Up 2</button>
+    <button type="button" class="tab-btn" data-tab-target="tab-dm">WhatsApp / DM</button>
+  </div>
+
+  <form method="post" hx-post="/leads/{{ lead.id }}/save-pitch?ws={{ ws.id }}" hx-target="#pitch-tabs-slot" hx-swap="innerHTML">
+    <div data-tab-panel="tab-email">
+      {% if subj_opts %}
+        <div class="subject-pills">
+          {% for opt in subj_opts %}
+            <button type="button" class="subject-pill {% if loop.first %}is-active{% endif %}" data-fill-subject="{{ opt }}">{{ opt }}</button>
+          {% endfor %}
+        </div>
+      {% endif %}
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
+        <input type="text" name="subject" class="input" style="flex:1;" placeholder="Email subject..." value="{{ email_obj.get('subject', '') }}" />
+        <button type="button" class="btn btn-sm" data-copy-selector="input[name='subject']">Copy Subject</button>
+      </div>
+      <textarea name="body" class="textarea" rows="6" placeholder="Email body...">{{ email_obj.get('body', '') }}</textarea>
+      <div style="display:flex;justify-content:space-between;margin-top:8px;">
+        <button type="button" class="btn btn-sm" data-copy-selector="textarea[name='body']">Copy Body</button>
+        <button type="submit" class="btn btn-sm">Save Edits</button>
+      </div>
+    </div>
+
+    <div data-tab-panel="tab-fu1" hidden>
+      <textarea name="followup_1" class="textarea" rows="5" placeholder="Follow-up #1 (+2 days)...">{{ pitches.get('followup_1', '') }}</textarea>
+      <div style="display:flex;justify-content:space-between;margin-top:8px;">
+        <button type="button" class="btn btn-sm" data-copy-selector="textarea[name='followup_1']">Copy FU1</button>
+        <button type="submit" class="btn btn-sm">Save Edits</button>
+      </div>
+    </div>
+
+    <div data-tab-panel="tab-fu2" hidden>
+      <textarea name="followup_2" class="textarea" rows="5" placeholder="Follow-up #2 (+3 days)...">{{ pitches.get('followup_2', '') }}</textarea>
+      <div style="display:flex;justify-content:space-between;margin-top:8px;">
+        <button type="button" class="btn btn-sm" data-copy-selector="textarea[name='followup_2']">Copy FU2</button>
+        <button type="submit" class="btn btn-sm">Save Edits</button>
+      </div>
+    </div>
+
+    <div data-tab-panel="tab-dm" hidden>
+      <textarea name="initial_dm_sms" class="textarea" rows="5" placeholder="WhatsApp / DM pitch...">{{ pitches.get('initial_dm_sms', '') }}</textarea>
+      <div style="display:flex;justify-content:space-between;margin-top:8px;">
+        <button type="button" class="btn btn-sm" data-copy-selector="textarea[name='initial_dm_sms']">Copy DM</button>
+        <button type="submit" class="btn btn-sm">Save Edits</button>
+      </div>
+    </div>
+  </form>
+</div>

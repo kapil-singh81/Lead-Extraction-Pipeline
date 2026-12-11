@@ -1,238 +1,81 @@
-<div class="email-modal-header">
-  <div class="email-modal-title-wrap">
-    <h3>✉️ Review &amp; Confirm Email</h3>
-    <span class="email-modal-subtitle">
-      {{ lead.business_name }}{% if lead.city %} • {{ lead.city }}{% endif %}
-    </span>
-    {% if dry_run_mode %}
-    <span class="email-dryrun-badge">DRY RUN</span>
-    {% endif %}
-  </div>
-  <button type="button" class="btn-close-modal" onclick="closeEmailModal()" title="Close modal">✕</button>
-</div>
-
-{% if sent_summary %}
-<div class="email-modal-confirmed">
-  <div class="email-send-banner status-ok" role="status">
-    <span>✓</span>
-    <span>{{ email_send_status }}</span>
-  </div>
-
-  <div class="email-sent-summary-card">
-    <div class="summary-kv"><strong>From:</strong> <span>{{ sent_summary.sender_email }}</span></div>
-    <div class="summary-kv"><strong>To:</strong> <span>{{ sent_summary.recipient_email }}</span></div>
-    <div class="summary-kv"><strong>Strategy:</strong> <span>{{ sent_summary.strategy }}</span></div>
-    <div class="summary-kv"><strong>Subject:</strong> <span>{{ sent_summary.subject }}</span></div>
-    <div class="summary-kv">
-      <strong>Attachments:</strong>
-      <span>{{ sent_summary.attachments | join(', ') if sent_summary.attachments else 'None (plain text)' }}</span>
+<div class="modal-backdrop" onclick="if(event.target===this)window.lpCloseEmailModal()">
+  <div class="modal-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <h3 style="margin:0;">Send Email &middot; {{ lead.business_name }}</h3>
+      <button type="button" class="btn btn-sm" data-modal-close="1">&times; Close</button>
     </div>
-  </div>
 
-  <div class="email-modal-footer">
-    <button type="button" class="btn-send-email" onclick="closeEmailModal()">Close</button>
-  </div>
-</div>
+    {% if not ws.allow_live_send %}
+      <div class="alert alert-warn">Sandbox Workspace: Live email sending is disabled here. Merge into Normal first.</div>
+    {% endif %}
+    {% if modal_error %}<div class="alert alert-err">{{ modal_error }}</div>{% endif %}
 
-{% else %}
+    <form method="post"
+          hx-post="/leads/{{ lead.id }}/send-email?ws={{ ws.id }}"
+          hx-target="#lead-overlay-body"
+          hx-encoding="multipart/form-data"
+          style="display:grid;gap:10px;">
+      <div>
+        <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Sender Account</label>
+        <select name="sender_email" class="select" style="width:100%;">
+          <option value="">Auto Rotate Available Account</option>
+          {% for acct in accounts %}
+            {% set used = daily_counts.get(acct.user, 0) %}
+            <option value="{{ acct.user }}" {% if selected_sender == acct.user %}selected{% endif %}>
+              {{ acct.user }} ({{ used }}/{{ max_daily }} today)
+            </option>
+          {% endfor %}
+        </select>
+      </div>
 
-{% set ai_ctrl = get_ai_pitch_controls() %}
-{% set cur_ai_model = selected_ai_model | default('auto') %}
-{% set cur_ai_key = selected_ai_key_slot | default('auto') %}
+      <div>
+        <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Recipient Email</label>
+        <input type="email" name="to_email" list="email-choices-{{ lead.id }}" class="input" style="width:100%;"
+               required value="{{ selected_to or lead.best_email or '' }}" placeholder="recipient@business.com" />
+        <datalist id="email-choices-{{ lead.id }}">
+          {% for ce in lead.contact_emails %}
+            <option value="{{ ce.email }}">{{ ce.source }}</option>
+          {% endfor %}
+        </datalist>
+      </div>
 
-{% if auto_ai_warning %}
-<div class="ai-pitch-warning" role="status">
-  <span>ℹ️</span>
-  <span>{{ auto_ai_warning }}</span>
-</div>
-{% endif %}
-{% if email_send_error %}
-<div class="ai-pitch-warning" role="alert">
-  <span>⚠️</span>
-  <span>{{ email_send_error }}</span>
-</div>
-{% endif %}
-{% if email_duplicate_warning %}
-<div class="ai-pitch-warning" role="alert">
-  <span>⚠️</span>
-  <span>{{ email_duplicate_warning }}</span>
-</div>
-{% endif %}
-
-<div class="modal-ai-bar" aria-label="AI Pitch Generation Controls">
-  <div class="modal-ai-bar-fields">
-    <label class="ai-control-field" for="modal-ai-model-select">
-      <span class="ai-control-label">AI Model</span>
-      <select id="modal-ai-model-select"
-              name="ai_model"
-              class="ai-control-select"
-              data-explicit="{{ '1' if selected_ai_model is defined else '0' }}"
-              onchange="saveAiPitchPrefs(this)">
-        <option value="auto" {% if cur_ai_model == 'auto' %}selected{% endif %}>Auto (Priority Cascade)</option>
-        {% for m in ai_ctrl['models'] %}
-        <option value="{{ m }}" {% if cur_ai_model == m %}selected{% endif %}>{{ m }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label class="ai-control-field" for="modal-ai-key-select">
-      <span class="ai-control-label">Gemini API</span>
-      <select id="modal-ai-key-select"
-              name="ai_key_slot"
-              class="ai-control-select"
-              data-explicit="{{ '1' if selected_ai_key_slot is defined else '0' }}"
-              onchange="saveAiPitchPrefs(this)">
-        {% if ai_ctrl['key_options'] %}
-        <option value="auto" {% if cur_ai_key == 'auto' %}selected{% endif %}>Auto (Round-Robin)</option>
-        {% for k in ai_ctrl['key_options'] %}
-        <option value="{{ k.slot }}" {% if cur_ai_key == k.slot %}selected{% endif %}>
-          {{ k.label }}{% if k.status_note %} [{{ k.status_note }}]{% endif %}
-        </option>
-        {% endfor %}
-        {% else %}
-        <option value="auto" selected>No Gemini API key in .env</option>
+      <div>
+        <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Subject</label>
+        {% if subject_options %}
+          <div class="subject-pills">
+            {% for opt in subject_options %}
+              <button type="button" class="subject-pill" data-fill-subject="{{ opt }}">{{ opt }}</button>
+            {% endfor %}
+          </div>
         {% endif %}
-      </select>
-    </label>
-  </div>
-  <div class="modal-ai-bar-actions">
-    {% if lead.ai_pitches %}
-    <span class="ai-meta-badge">{{ lead.ai_pitches.model }}{% if lead.ai_pitches.key_slot %} • {{ lead.ai_pitches.key_slot }}{% endif %}</span>
-    {% endif %}
-    <button type="button"
-            class="btn-ai-copy btn-modal-ai-regen"
-            hx-post="/leads/{{ lead.id }}/email-modal-ai"
-            hx-include="#modal-ai-model-select, #modal-ai-key-select, #modal-sender-select, #modal-to-email-input, #modal-subject-input, #modal-body-textarea, #modal-strategy-input"
-            hx-target="#email-modal-body"
-            hx-swap="innerHTML"
-            hx-disabled-elt="this"
-            hx-indicator="this">
-      <span class="ai-btn-idle-label">{{ "✨ Regenerate AI" if lead.ai_pitches else "✨ Generate AI" }}</span>
-      <span class="ai-btn-loading-label ai-pitch-spinner modal-ai-spinner" aria-hidden="true">
-        <span class="ai-circle-spinner"></span>
-        <span>Generating...</span>
-      </span>
-    </button>
-  </div>
-</div>
+        <input type="text" name="subject" class="input" style="width:100%;" required value="{{ default_subject }}" />
+      </div>
 
-<div class="ai-pitch-lock-inline" role="status" aria-live="polite" hidden>
-  <span class="ai-circle-spinner" aria-hidden="true"></span>
-  <span>Generating AI pitch — other AI generation requests are paused until complete.</span>
-</div>
+      <div>
+        <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Message (includes Best / Kapil signature)</label>
+        <textarea name="body" class="textarea" rows="8" required>{{ default_body }}</textarea>
+      </div>
 
-{% if email_presets %}
-<div class="email-preset-bar" aria-label="Pitch presets">
-  <span class="email-preset-caption">Load preset:</span>
-  {% for p_key, preset in email_presets.items() %}
-  <button type="button"
-          class="email-preset-pill {% if active_preset == p_key %}active{% endif %}"
-          data-preset-key="{{ preset.key }}"
-          data-preset-strategy="{{ preset.strategy }}"
-          onclick="applyEmailModalPreset(this)">
-    <span>{{ preset.label }}</span>
-    <span class="preset-subj-src" hidden>{{ preset.subject }}</span>
-    <span class="preset-body-src" hidden>{{ preset.body }}</span>
-  </button>
-  {% endfor %}
-</div>
-{% endif %}
+      <div>
+        <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">
+          Attachments (max {{ max_attachments }} files, {{ max_total_mb | int }} MB total)
+        </label>
+        <input type="file" name="files" multiple class="input" style="width:100%;" />
+      </div>
 
-<form class="email-modal-form"
-      hx-post="/leads/{{ lead.id }}/send-email"
-      hx-encoding="multipart/form-data"
-      hx-target="#email-modal-body"
-      hx-swap="innerHTML"
-      hx-disabled-elt="find button[type='submit']">
-  <input type="hidden" name="source_context" value="modal">
-  <input type="hidden" name="strategy" id="modal-strategy-input" value="{{ composer_strategy | default('manual') }}">
-
-  <div class="email-composer-row">
-    <label class="email-field-label">From (Sender)
-      {% if sender_options %}
-      <select name="sender_email" id="modal-sender-select">
-        {% for opt in sender_options %}
-        <option value="{{ opt.email }}" {% if opt.email == selected_sender %}selected{% endif %}>
-          {{ opt.email }} ({{ opt.sent_today }}/{{ opt.max_daily }} sent today){% if opt.at_cap %} [CAPPED]{% endif %}
-        </option>
-        {% endfor %}
-      </select>
-      {% else %}
-      <input type="text" id="modal-sender-select" value="No SMTP account configured in .env" disabled>
+      {% if duplicate_cooldown %}
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--warn);">
+          <input type="checkbox" name="allow_duplicate" value="1" />
+          Allow duplicate follow-up within 24h cooldown
+        </label>
       {% endif %}
-    </label>
 
-    <label class="email-field-label">To (Recipient)
-      <input type="email" name="to_email" id="modal-to-email-input" value="{{ composer_to_email | default('') }}"
-             list="modal-lead-emails-{{ lead.id }}"
-             placeholder="Enter or pick recipient email..." required>
-    </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+        <button type="button" class="btn" data-modal-close="1">Cancel</button>
+        <button type="submit" class="btn btn-primary" {% if not ws.allow_live_send %}disabled{% endif %}>
+          Confirm &amp; Send Email
+        </button>
+      </div>
+    </form>
   </div>
-
-  {% if lead.lead_emails %}
-  <datalist id="modal-lead-emails-{{ lead.id }}">
-    {% for addr in lead.lead_emails %}
-    <option value="{{ addr }}"></option>
-    {% endfor %}
-  </datalist>
-  {% endif %}
-
-  <div class="email-subject-row">
-    <label class="email-field-label" style="flex: 1;">Subject
-      <input type="text" name="subject" id="modal-subject-input" value="{{ composer_subject | default('') }}"
-             placeholder="Email subject line..." required>
-    </label>
-    <div class="email-strategy-indicator">
-      <span class="email-field-label">Strategy</span>
-      <span class="ai-meta-badge" id="modal-strategy-badge">{{ composer_strategy | default('manual') }}</span>
-    </div>
-  </div>
-  {% if ai_subject_options %}
-  <div class="email-subject-pills" aria-label="AI subject styles">
-    <span class="email-preset-caption">Subject style:</span>
-    {% for opt in ai_subject_options %}
-    <button type="button"
-            class="email-subject-pill {% if opt.text == composer_subject %}active{% endif %}"
-            data-subject-type="{{ opt.type }}"
-            data-subject="{{ opt.text }}"
-            title="{{ opt.text }}"
-            onclick="applyEmailSubjectOption(this)">{{ opt.label }}</button>
-    {% endfor %}
-  </div>
-  {% endif %}
-
-  <label class="email-field-label">Message Body (Plain Text)
-    <textarea name="body" id="modal-body-textarea" rows="7" placeholder="Write or review your email body..." required>{{ composer_body | default('') }}</textarea>
-  </label>
-
-  <div class="email-attachments-box">
-    <div class="email-attachments-header">
-      <span class="email-field-label" style="margin: 0;">📎 Attachments</span>
-      <span class="email-composer-hint">Max {{ max_attachments | default(3) }} files, {{ max_total_attachment_mb | default(10) }} MB total</span>
-    </div>
-
-    {% if lead.has_screenshot %}
-    <label class="email-dup-checkbox">
-      <input type="checkbox" name="attach_screenshot" value="1" {% if attach_screenshot_checked %}checked{% endif %}>
-      <span>Attach Mobile Audit Screenshot (<code>mobile_audit_{{ lead.id }}.jpg</code>)</span>
-    </label>
-    {% endif %}
-
-    <div class="email-file-picker-row">
-      <input type="file" name="attachments" multiple onchange="updateSelectedAttachmentNames(this)">
-      <span class="email-selected-files" id="modal-selected-files-list">No extra files selected</span>
-    </div>
-  </div>
-
-  <div class="email-modal-footer">
-    <label class="email-dup-checkbox">
-      <input type="checkbox" name="allow_duplicate" value="1" {% if allow_duplicate_checked %}checked{% endif %}>
-      <span>Allow duplicate follow-up within 24h</span>
-    </label>
-
-    <div class="email-modal-actions">
-      <button type="button" class="btn-modal-cancel" onclick="closeEmailModal()">Cancel</button>
-      <button type="submit" class="btn-send-email">Confirm &amp; Send Email</button>
-    </div>
-  </div>
-</form>
-{% endif %}
+</div>

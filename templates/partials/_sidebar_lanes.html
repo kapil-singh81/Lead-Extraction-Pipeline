@@ -1,0 +1,46 @@
+<div>
+  <div class="nav-label hide-collapsed">Workspace</div>
+  <nav class="nav-list">
+    <a class="nav-link {% if active_nav == 'queue' %}is-active{% endif %}" href="/?ws={{ ws.id }}">
+      <span class="hide-collapsed">Daily Queue</span>
+      <span class="nav-count">{{ lane_counts.get('all', 0) }}</span>
+    </a>
+    <a class="nav-link {% if active_nav == 'followups' %}is-active{% endif %}" href="/followups?ws={{ ws.id }}">
+      <span class="hide-collapsed">Follow-Ups Due</span>
+      <span class="nav-count">{{ due_today_count }}</span>
+    </a>
+    <a class="nav-link {% if active_nav == 'contacted' %}is-active{% endif %}" href="/contacted?ws={{ ws.id }}">
+      <span class="hide-collapsed">Contacted</span>
+    </a>
+    <a class="nav-link {% if active_nav == 'leads' %}is-active{% endif %}" href="/leads?ws={{ ws.id }}">
+      <span class="hide-collapsed">All Leads</span>
+    </a>
+    <a class="nav-link {% if active_nav == 'analytics' %}is-active{% endif %}" href="/analytics?ws={{ ws.id }}">
+      <span class="hide-collapsed">Analytics</span>
+    </a>
+    <a class="nav-link {% if active_nav == 'erase' %}is-active{% endif %}" href="/workspace/erase?ws={{ ws.id }}">
+      <span class="hide-collapsed">Erase Workspace</span>
+    </a>
+  </nav>
+</div>
+
+<div style="margin-top:14px;">
+  <div class="nav-label hide-collapsed">Outreach Lanes</div>
+  <nav class="nav-list">
+    {% for lane_id, lane_label, _key in lanes %}
+      <a class="nav-link {% if active_nav == 'queue' and lane == lane_id %}is-active{% endif %}"
+         href="/?ws={{ ws.id }}&lane={{ lane_id }}&country={{ country }}&industry={{ industry }}">
+        <span class="hide-collapsed">{{ lane_label }}</span>
+        <span class="nav-count">{{ lane_counts.get(lane_id, 0) }}</span>
+      </a>
+    {% endfor %}
+  </nav>
+</div>
+
+<div class="goal-box hide-collapsed">
+  <div style="display:flex;justify-content:space-between;font-size:12px;">
+    <strong>Today's Goal</strong>
+    <span class="mono">{{ done_today }} / {{ daily_goal }}</span>
+  </div>
+  <div class="goal-bar"><div class="goal-fill" style="width:{{ goal_pct }}%;"></div></div>
+</div>

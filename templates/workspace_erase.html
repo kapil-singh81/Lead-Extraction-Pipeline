@@ -1,98 +1,33 @@
 {% extends "base.html" %}
-
-{% block title %}Erase Workspace Database | LeadPipeline{% endblock %}
-{% block header_title %}Locked Database Erase{% endblock %}
-{% block header_subtitle %}Password-gated and confirmation-verified cleanup for any workspace SQLite database{% endblock %}
-
+{% block title %}Erase Workspace &middot; Lead Pipeline v4{% endblock %}
 {% block content %}
-<div class="ws-erase-wrapper">
-  <div class="ws-erase-card">
-    <div class="ws-erase-warning-box" role="alert">
-      <strong>Destructive Action Warning</strong>
-      <p>
-        Erasing a workspace database permanently deletes all leads, outreach logs, and workspace screenshots
-        for the selected workspace. Automatic pre-erase WAL backups are created when enabled for production and saved sandboxes.
-      </p>
-    </div>
-
-    {% if not erase_password_configured %}
-    <div class="ws-feedback-banner is-err" role="alert">
-      Erasure is currently <strong>locked</strong> until <code>{{ erase_password_env }}</code> is configured in your environment.
-    </div>
-    {% else %}
-    <div class="ws-feedback-banner is-ok">
-      Environment guard active: <code>{{ erase_password_env }}</code> is configured (never displayed here).
-    </div>
-    {% endif %}
-
-    {% if erase_error %}
-    <div class="ws-feedback-banner is-err" role="alert">{{ erase_error }}</div>
-    {% endif %}
-
-    {% if erase_result and erase_result.erased %}
-    <div class="ws-feedback-banner is-ok" role="status">
-      <strong>Database erased cleanly:</strong> workspace <code>{{ erase_result.workspace_id }}</code> was reset.
-      {% if erase_result.backup_path %}
-      <br><small>Pre-erase WAL backup saved to: <code>{{ erase_result.backup_path }}</code></small>
-      {% endif %}
-    </div>
-    {% endif %}
-
-    <form method="POST" action="/workspace/erase" class="ws-erase-form">
-      <div class="ws-form-group">
-        <label for="erase-workspace-id">Target Workspace</label>
-        <select id="erase-workspace-id"
-                name="workspace_id"
-                class="search-input ws-full-control"
-                onchange="updateErasePhraseHint(this.value)">
-          {% for ws_item in erase_workspaces %}
-          <option value="{{ ws_item.id }}" {% if ws_item.id == selected_workspace_id %}selected{% endif %}>
-            {{ ws_item.label }} ({{ ws_item.id }}) — {{ ws_item.lead_count }} leads — {{ ws_item.db_path }}
-          </option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div class="ws-form-group">
-        <label for="erase-password">Admin Erase Password (<code>{{ erase_password_env }}</code>)</label>
-        <input id="erase-password"
-               type="password"
-               name="password"
-               class="search-input ws-full-control"
-               required
-               autocomplete="off"
-               placeholder="Enter erase password">
-      </div>
-
-      <div class="ws-form-group">
-        <label for="erase-confirmation">
-          Type exact confirmation phrase:
-          <code id="erase-phrase-hint">ERASE {{ selected_workspace_id }}</code>
-        </label>
-        <input id="erase-confirmation"
-               type="text"
-               name="confirmation_text"
-               class="search-input ws-full-control"
-               required
-               autocomplete="off"
-               placeholder="ERASE {{ selected_workspace_id }}">
-      </div>
-
-      <div class="ws-erase-actions">
-        <a href="/" class="btn-action" style="text-decoration: none;">Cancel</a>
-        <button type="submit" class="ws-btn ws-btn-danger">Permanently Erase Workspace DB</button>
-      </div>
-    </form>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Erase Workspace Database</h1>
+    <div style="font-size:13px;color:var(--text-secondary);">Fail-closed workspace wipe protected by DB_ERASE_PASSWORD and explicit confirmation.</div>
   </div>
 </div>
-
-<script>
-  function updateErasePhraseHint(wsId) {
-    var phrase = 'ERASE ' + (wsId || '');
-    var hintEl = document.getElementById('erase-phrase-hint');
-    var inputEl = document.getElementById('erase-confirmation');
-    if (hintEl) hintEl.textContent = phrase;
-    if (inputEl) inputEl.placeholder = phrase;
-  }
-</script>
+<div class="panel" style="max-width:520px;">
+  {% if flash_msg %}<div class="alert alert-ok">{{ flash_msg }}</div>{% endif %}
+  {% if flash_err %}<div class="alert alert-err">{{ flash_err }}</div>{% endif %}
+  <form method="post" action="/workspace/erase" style="display:grid;gap:12px;">
+    <div>
+      <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Workspace to Erase</label>
+      <select name="workspace_id" class="select" style="width:100%;">
+        {% for item in workspaces %}
+          <option value="{{ item.id }}">{{ item.label }} ({{ item.id }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Erase Password (DB_ERASE_PASSWORD)</label>
+      <input type="password" name="password" class="input" style="width:100%;" required />
+    </div>
+    <div>
+      <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Type <code>ERASE</code> to confirm</label>
+      <input type="text" name="confirmation_text" class="input" style="width:100%;" placeholder="ERASE" required />
+    </div>
+    <button type="submit" class="btn btn-danger">Erase Selected Workspace</button>
+  </form>
+</div>
 {% endblock %}

@@ -82,6 +82,15 @@
   });
 
   document.addEventListener("click", async (e) => {
+    const tableRow = e.target.closest("tr[data-card-url]");
+    if (tableRow && !e.target.closest("a, button, form, input, select, textarea")) {
+      const cardUrl = tableRow.getAttribute("data-card-url");
+      if (cardUrl && window.htmx) {
+        window.htmx.ajax("GET", cardUrl, { target: "#lead-overlay-body", swap: "innerHTML" });
+      }
+      return;
+    }
+
     const tabBtn = e.target.closest("[data-tab-target]");
     if (tabBtn) {
       const scope = tabBtn.closest("[data-tabs-scope]") || document;

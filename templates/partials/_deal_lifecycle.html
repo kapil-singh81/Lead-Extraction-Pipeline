@@ -13,22 +13,22 @@
     </div>
 
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
-      <form method="post" hx-post="/leads/{{ lead.id }}/followup?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot" hx-swap="innerHTML" style="display:inline;">
+      <form method="post" hx-post="/leads/{{ lead.id }}/followup?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot-{{ lead.id }}" hx-swap="innerHTML" style="display:inline;">
         <input type="hidden" name="action" value="followup_sent" />
         <button type="submit" class="btn btn-sm">Mark Follow-Up Sent</button>
       </form>
-      <form method="post" hx-post="/leads/{{ lead.id }}/followup?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot" hx-swap="innerHTML" style="display:inline;">
+      <form method="post" hx-post="/leads/{{ lead.id }}/followup?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot-{{ lead.id }}" hx-swap="innerHTML" style="display:inline;">
         <input type="hidden" name="action" value="replied" />
         <button type="submit" class="btn btn-sm">Mark Replied (Halt)</button>
       </form>
-      <form method="post" hx-post="/leads/{{ lead.id }}/followup?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot" hx-swap="innerHTML" style="display:inline;">
-        <input type="hidden" name="action" value="stop" />
+      <form method="post" hx-post="/leads/{{ lead.id }}/followup?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot-{{ lead.id }}" hx-swap="innerHTML" style="display:inline;">
+        <input type="hidden" name="action" value="opted_out" />
         <button type="submit" class="btn btn-sm">Stop Follow-Ups</button>
       </form>
     </div>
   </div>
 
-  <form method="post" hx-post="/leads/{{ lead.id }}/deal-stage?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot" hx-swap="innerHTML"
+  <form method="post" hx-post="/leads/{{ lead.id }}/deal-stage?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot-{{ lead.id }}" hx-swap="innerHTML"
         style="display:grid;grid-template-columns:180px 140px 1fr auto;gap:8px;align-items:end;">
     <div>
       <label style="display:block;font-size:11px;color:var(--text-muted);margin-bottom:3px;">Deal Stage</label>
@@ -49,7 +49,7 @@
     <button type="submit" class="btn btn-sm btn-primary">Save CRM</button>
   </form>
 
-  <form method="post" hx-post="/leads/{{ lead.id }}/log-outreach?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot" hx-swap="innerHTML"
+  <form method="post" hx-post="/leads/{{ lead.id }}/log-outreach?ws={{ ws.id }}" hx-target="#deal-lifecycle-slot-{{ lead.id }}" hx-swap="innerHTML"
         style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
     <strong style="font-size:12px;">Log Touch:</strong>
     <select name="channel" class="select">
@@ -88,7 +88,7 @@
             <td>
               <button type="button" class="btn btn-sm"
                       hx-delete="/leads/{{ lead.id }}/outreach/{{ ev.id }}?ws={{ ws.id }}"
-                      hx-target="#deal-lifecycle-slot"
+                      hx-target="#deal-lifecycle-slot-{{ lead.id }}"
                       hx-swap="innerHTML">Delete</button>
             </td>
           </tr>

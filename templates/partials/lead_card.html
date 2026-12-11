@@ -1,14 +1,43 @@
-<div class="lead-card">
+{% set ctx_mode = card_context | default('overlay') %}
+<div class="lead-card" id="lead-card-{{ lead.id }}">
   {% if flash_msg %}<div class="alert alert-ok">{{ flash_msg }}</div>{% endif %}
   {% if flash_err %}<div class="alert alert-err">{{ flash_err }}</div>{% endif %}
+
+  {% if ctx_mode == 'followup' %}
+    {% set fu_num = lead.due_followup_number | default(1 if (lead.followup_stage or 0) == 0 else 2) %}
+    {% set fu_ev = 'followup_1_sent' if fu_num == 1 else 'followup_2_sent' %}
+    <div class="followup-strip">
+      <div style="font-size:13px;">
+        <strong>Follow-Up #{{ fu_num }} Due</strong>
+        <span class="badge">{{ lead.followup_channel or 'email' }}</span>
+        {% if lead.next_followup_due_at %}<span class="mono" style="font-size:11px;">{{ lead.next_followup_due_at }}</span>{% endif %}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button type="button" class="btn btn-sm btn-ok"
+                hx-post="/leads/{{ lead.id }}/followup-event?ws={{ ws.id }}"
+                hx-vals='{"event":"{{ fu_ev }}","channel":"{{ lead.followup_channel or "email" }}","context":"followup"}'
+                hx-target="#followup-slot-{{ lead.id }}" hx-swap="innerHTML">&#10003; Log FU{{ fu_num }} Sent</button>
+        <button type="button" class="btn btn-sm"
+                hx-post="/leads/{{ lead.id }}/followup-event?ws={{ ws.id }}"
+                hx-vals='{"event":"replied","context":"followup"}'
+                hx-target="#followup-slot-{{ lead.id }}" hx-swap="innerHTML">&#128172; Replied</button>
+        <button type="button" class="btn btn-sm"
+                hx-post="/leads/{{ lead.id }}/followup-event?ws={{ ws.id }}"
+                hx-vals='{"event":"bounced","context":"followup"}'
+                hx-target="#followup-slot-{{ lead.id }}" hx-swap="innerHTML">&#9888; Bounced</button>
+        <button type="button" class="btn btn-sm btn-danger"
+                hx-post="/leads/{{ lead.id }}/followup-event?ws={{ ws.id }}"
+                hx-vals='{"event":"opted_out","context":"followup"}'
+                hx-target="#followup-slot-{{ lead.id }}" hx-swap="innerHTML">&#128683; Opt-Out</button>
+      </div>
+    </div>
+  {% endif %}
 
   <div class="lc-header">
     <div>
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px;">
         <span class="badge badge-accent">{{ (lead.lead_lane or 'unclassified') | replace('lane_', '') | replace('_', ' ') | title }}</span>
-        {% if lead.opportunity_diagnosis %}
-          <span class="badge">{{ lead.opportunity_diagnosis | replace('_', ' ') }}</span>
-        {% endif %}
+        {% if lead.opportunity_diagnosis %}<span class="badge">{{ lead.opportunity_diagnosis | replace('_', ' ') }}</span>{% endif %}
         <span class="badge">Certainty: {{ lead.audit_confidence or lead.fault_confidence or 'standard' }}</span>
         <span class="badge">Status: {{ lead.status or 'new' }}</span>
       </div>
@@ -31,36 +60,43 @@
           </div>
         {% endif %}
       </div>
-      <button type="button" class="btn btn-sm" onclick="window.lpCloseOverlay()">&times; Close</button>
+      {% if ctx_mode == 'overlay' %}
+        <button type="button" class="btn btn-sm" onclick="window.lpCloseOverlay()">&times; Close</button>
+      {% else %}
+        <button type="button" class="btn btn-sm"
+                hx-get="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}&context=overlay"
+                hx-target="#lead-overlay-body" hx-swap="innerHTML">Expand</button>
+      {% endif %}
     </div>
   </div>
 
+  {% set action_target = '#lead-overlay-body' if ctx_mode == 'overlay' else '#lead-card-' ~ lead.id %}
+  {% set action_swap = 'innerHTML' if ctx_mode == 'overlay' else 'outerHTML' %}
   <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-    <form method="post" hx-post="/leads/{{ lead.id }}/status?ws={{ ws.id }}" hx-target="#lead-overlay-body" style="display:inline;">
+    <form method="post" hx-post="/leads/{{ lead.id }}/status?ws={{ ws.id }}&context={{ ctx_mode }}" hx-target="{{ action_target }}" hx-swap="{{ action_swap }}" style="display:inline;">
       <input type="hidden" name="status" value="contacted" />
       <button type="submit" class="btn btn-sm">Mark Contacted</button>
     </form>
-    <form method="post" hx-post="/leads/{{ lead.id }}/status?ws={{ ws.id }}" hx-target="#lead-overlay-body" style="display:inline;">
+    <form method="post" hx-post="/leads/{{ lead.id }}/status?ws={{ ws.id }}&context={{ ctx_mode }}" hx-target="{{ action_target }}" hx-swap="{{ action_swap }}" style="display:inline;">
       <input type="hidden" name="status" value="skipped" />
       <button type="submit" class="btn btn-sm">Skip</button>
     </form>
-    <form method="post" hx-post="/leads/{{ lead.id }}/status?ws={{ ws.id }}" hx-target="#lead-overlay-body" style="display:inline;">
+    <form method="post" hx-post="/leads/{{ lead.id }}/status?ws={{ ws.id }}&context={{ ctx_mode }}" hx-target="{{ action_target }}" hx-swap="{{ action_swap }}" style="display:inline;">
       <input type="hidden" name="status" value="deferred" />
       <button type="submit" class="btn btn-sm">Defer</button>
     </form>
     <button type="button" class="btn btn-sm"
-            hx-post="/leads/{{ lead.id }}/reaudit?ws={{ ws.id }}"
-            hx-target="#lead-overlay-body"
-            hx-indicator="#reaudit-spinner">
-      Re-Audit <span id="reaudit-spinner" class="htmx-indicator">...</span>
+            hx-post="/leads/{{ lead.id }}/reaudit?ws={{ ws.id }}&context={{ ctx_mode }}"
+            hx-target="{{ action_target }}" hx-swap="{{ action_swap }}"
+            hx-indicator="#reaudit-spinner-{{ lead.id }}">
+      Re-Audit <span id="reaudit-spinner-{{ lead.id }}" class="htmx-indicator">...</span>
     </button>
     <button type="button" class="btn btn-sm"
             hx-get="/leads/{{ lead.id }}/edit?ws={{ ws.id }}"
-            hx-target="#lead-edit-slot"
-            hx-swap="innerHTML">Edit Contact / URLs</button>
+            hx-target="#lead-edit-slot-{{ lead.id }}" hx-swap="innerHTML">Edit Contact / URLs</button>
   </div>
 
-  <div id="lead-edit-slot"></div>
+  <div id="lead-edit-slot-{{ lead.id }}"></div>
 
   <div class="lc-grid">
     <div style="display:flex;flex-direction:column;gap:14px;">
@@ -95,17 +131,17 @@
             <div>
               <strong>Emails:</strong>
               {% for ce in lead.contact_emails %}
-                <div class="mono" style="font-size:12px;">{{ ce.email }} <span class="badge">{{ ce.source }}</span></div>
+                <div class="mono" style="font-size:12px;">
+                  {{ ce }}
+                  <span class="badge">{% if ce == (lead.dm_email or '')|lower %}DM{% elif ce == (lead.generic_email or '')|lower %}Generic{% else %}Found{% endif %}</span>
+                </div>
               {% endfor %}
             </div>
           {% else %}
             <div style="color:var(--text-muted);">No email found.</div>
           {% endif %}
           {% if lead.phone %}
-            <div>
-              <strong>Phone:</strong> <span class="mono">{{ lead.phone }}</span>
-              {% if lead.line_type %}<span class="badge">{{ lead.line_type }}</span>{% endif %}
-            </div>
+            <div><strong>Phone:</strong> <span class="mono">{{ lead.phone }}</span>{% if lead.line_type %} <span class="badge">{{ lead.line_type }}</span>{% endif %}</div>
           {% endif %}
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
             {% if lead.wa_digits %}
@@ -140,40 +176,33 @@
             {% endfor %}
           </div>
         {% endif %}
-
         {% if lead.faults %}
           <ul style="margin:0 0 10px 16px;padding:0;font-size:13px;">
-            {% for f in lead.faults[:6] %}
-              <li>{{ f }}</li>
-            {% endfor %}
+            {% for f in lead.faults[:6] %}<li>{{ f }}</li>{% endfor %}
           </ul>
         {% elif lead.status_reason %}
           <p style="margin:0 0 10px;font-size:13px;color:var(--text-secondary);">{{ lead.status_reason }}</p>
         {% endif %}
-
         {% if lead.visual_data %}
           <div style="padding:10px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border);margin-bottom:8px;font-size:12px;">
             <strong>Vision Audit:</strong>
-            {% if lead.visual_data.get('visual_quality_score') is not none %}
-              Score <span class="mono">{{ lead.visual_data.get('visual_quality_score') }}/10</span> &middot;
-            {% endif %}
+            {% if lead.visual_data.get('visual_quality_score') is not none %}Score <span class="mono">{{ lead.visual_data.get('visual_quality_score') }}/10</span> &middot;{% endif %}
             {{ lead.visual_data.get('summary') or lead.visual_data.get('visual_impression') or 'Visual audit attached.' }}
           </div>
         {% endif %}
-
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
           {% if lead.tech_stack %}<span class="badge">Tech: {{ lead.tech_stack }}</span>{% endif %}
           {% if lead.maps_sponsored %}<span class="badge badge-warn">Maps Sponsored Ad</span>{% endif %}
         </div>
       </div>
 
-      <div id="pitch-tabs-slot">
+      <div id="pitch-tabs-slot-{{ lead.id }}">
         {% include "partials/_pitch_tabs.html" %}
       </div>
     </div>
   </div>
 
-  <div id="deal-lifecycle-slot">
+  <div id="deal-lifecycle-slot-{{ lead.id }}">
     {% include "partials/_deal_lifecycle.html" %}
   </div>
 </div>

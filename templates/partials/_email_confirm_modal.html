@@ -34,7 +34,7 @@
                required value="{{ selected_to or lead.best_email or '' }}" placeholder="recipient@business.com" />
         <datalist id="email-choices-{{ lead.id }}">
           {% for ce in lead.contact_emails %}
-            <option value="{{ ce.email }}">{{ ce.source }}</option>
+            <option value="{{ ce }}">{{ ce }}</option>
           {% endfor %}
         </datalist>
       </div>

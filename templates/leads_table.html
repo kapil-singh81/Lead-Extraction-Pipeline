@@ -3,27 +3,150 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1 class="page-title">All Leads Directory</h1>
-    <div style="font-size:13px;color:var(--text-secondary);">{{ pagination.total }} total leads in {{ ws.label }} (full table/card view in Pass 2).</div>
+    <h1 class="page-title">All Leads Archive</h1>
+    <div style="font-size:13px;color:var(--text-secondary);">{{ ws.label }} &middot; {{ pagination.total }} matching leads</div>
+  </div>
+  <div class="pill-switch" role="group" aria-label="Layout toggle">
+    <a class="{% if view == 'table' %}is-active{% endif %}"
+       href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view=table">Table View</a>
+    <a class="{% if view == 'grid' %}is-active{% endif %}"
+       href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view=grid">Cards Grid</a>
   </div>
 </div>
-<div class="panel">
-  {% if leads %}
-    <table class="clean-table">
-      <thead><tr><th>Business</th><th>Lane</th><th>Score</th><th>Status</th></tr></thead>
-      <tbody>
-        {% for lead in leads %}
-          <tr style="cursor:pointer;" hx-get="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}" hx-target="#lead-overlay-body" hx-swap="innerHTML">
-            <td><strong>{{ lead.business_name }}</strong></td>
-            <td>{{ (lead.lead_lane or 'unclassified') | replace('lane_', '') | replace('_', ' ') }}</td>
-            <td class="mono">{{ lead.deal_opportunity_score or lead.priority_score or 0 }}</td>
-            <td><span class="badge">{{ lead.status or 'new' }}</span></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin:0;color:var(--text-secondary);">No leads found in this workspace.</p>
-  {% endif %}
+
+<div class="tab-strip">
+  {% for st_key, st_lbl in status_tabs %}
+    <a class="tab-chip {% if status == st_key %}is-active{% endif %}"
+       href="/leads?ws={{ ws.id }}&status={{ st_key }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}">
+      {{ st_lbl }} <span class="mono">{{ status_counts.get(st_key, 0) }}</span>
+    </a>
+  {% endfor %}
 </div>
+
+<form class="filter-bar" method="get" action="/leads">
+  <input type="hidden" name="ws" value="{{ ws.id }}" />
+  <input type="hidden" name="status" value="{{ status }}" />
+  <input type="hidden" name="view" value="{{ view }}" />
+  <div class="pill-switch">
+    {% for cc, lbl in [('ALL', 'All'), ('US', 'US'), ('IN', 'India')] %}
+      <a class="{% if country == cc %}is-active{% endif %}"
+         href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ cc }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}">{{ lbl }}</a>
+    {% endfor %}
+  </div>
+  <input type="search" name="q" value="{{ q }}" class="input" placeholder="Search business, city, domain..." style="min-width:200px;" />
+  <select name="lane" class="select">
+    <option value="all" {% if lane == 'all' %}selected{% endif %}>All Lanes</option>
+    <option value="lane_prime_rebuild" {% if lane == 'lane_prime_rebuild' %}selected{% endif %}>Prime Rebuild</option>
+    <option value="lane_conversion_fix" {% if lane == 'lane_conversion_fix' %}selected{% endif %}>Conversion Fix</option>
+    <option value="lane_no_site_or_broken" {% if lane == 'lane_no_site_or_broken' %}selected{% endif %}>No-Site Separate</option>
+    <option value="lane_quarantine_blocked" {% if lane == 'lane_quarantine_blocked' %}selected{% endif %}>Quarantined</option>
+  </select>
+  <select name="industry" class="select">
+    <option value="ALL" {% if industry == 'ALL' %}selected{% endif %}>All Industries</option>
+    {% for key, spec in industries %}
+      <option value="{{ key }}" {% if industry == key %}selected{% endif %}>{{ spec.label or key }}</option>
+    {% endfor %}
+  </select>
+  <select name="channel" class="select">
+    <option value="all" {% if channel == 'all' %}selected{% endif %}>Any Channel</option>
+    <option value="email" {% if channel == 'email' %}selected{% endif %}>Has Email</option>
+    <option value="whatsapp" {% if channel == 'whatsapp' %}selected{% endif %}>Has WhatsApp</option>
+    <option value="form" {% if channel == 'form' %}selected{% endif %}>Has Form</option>
+  </select>
+  <select name="top_n" class="select">
+    <option value="all" {% if top_n == 'all' %}selected{% endif %}>All Ranked</option>
+    <option value="top10" {% if top_n == 'top10' %}selected{% endif %}>Top-N Only</option>
+  </select>
+  <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+  <a class="btn btn-sm" href="/leads?ws={{ ws.id }}&view={{ view }}">Clear Filters</a>
+</form>
+
+{% if leads %}
+  {% if view == 'grid' %}
+    {% set card_context = 'grid' %}
+    <div class="cards-stack">
+      {% for lead in leads %}
+        {% set history = [] %}
+        {% include "partials/lead_card.html" %}
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="table-wrap">
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Business</th>
+            <th>Status</th>
+            <th>v4 Score</th>
+            <th>City / Industry</th>
+            <th>Website</th>
+            <th>Channels</th>
+            <th>Diagnosis &amp; Faults</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for lead in leads %}
+            <tr class="row-clickable" data-card-url="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}&context=overlay">
+              <td class="mono">#{{ lead.id }}</td>
+              <td>
+                <strong>{{ lead.business_name }}</strong>
+                {% if lead.rating %}
+                  <div style="font-size:12px;color:var(--text-secondary);">&#9733; {{ lead.rating }} ({{ lead.review_count or 0 }})</div>
+                {% endif %}
+              </td>
+              <td><span class="badge">{{ lead.status or 'new' }}</span></td>
+              <td>
+                <div class="score-pill" style="display:inline-block;">{{ lead.deal_opportunity_score or lead.priority_score or 0 }}</div>
+                {% if lead.lead_lane %}
+                  <div style="margin-top:4px;"><span class="badge badge-accent">{{ lead.lead_lane | replace('lane_', '') | replace('_', ' ') }}</span></div>
+                {% endif %}
+              </td>
+              <td>
+                <div>{{ lead.city or '-' }}{% if lead.country_code %} ({{ lead.country_code }}){% endif %}</div>
+                <div style="font-size:12px;color:var(--text-secondary);">{{ lead.niche or lead.industry_key or '-' }}</div>
+              </td>
+              <td>
+                {% if lead.safe_website_url %}
+                  <a href="{{ lead.safe_website_url }}" target="_blank" rel="noopener">{{ lead.clean_domain or lead.safe_website_url }}</a>
+                {% else %}
+                  <span style="color:var(--text-muted);">No website</span>
+                {% endif %}
+              </td>
+              <td>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;">
+                  {% if lead.best_email %}<span class="badge">Email</span>{% endif %}
+                  {% if lead.wa_digits %}<span class="badge">WhatsApp</span>{% endif %}
+                  {% if lead.safe_form_url %}<span class="badge">Form</span>{% endif %}
+                </div>
+              </td>
+              <td style="font-size:12px;max-width:260px;">
+                {% if lead.opportunity_diagnosis %}<span class="badge">{{ lead.opportunity_diagnosis | replace('_', ' ') }}</span>{% endif %}
+                {% if lead.faults %}<div style="color:var(--text-secondary);margin-top:4px;">{{ lead.faults[0] }}</div>{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+
+  <div class="pagination">
+    <span style="font-size:13px;color:var(--text-secondary);">
+      Page {{ pagination.page }} of {{ pagination.total_pages }} ({{ pagination.total }} total)
+    </span>
+    <div style="display:flex;gap:8px;">
+      {% if pagination.page > 1 %}
+        <a class="btn btn-sm" href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}&page={{ pagination.page - 1 }}">&larr; Prev</a>
+      {% endif %}
+      {% if pagination.page < pagination.total_pages %}
+        <a class="btn btn-sm" href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}&page={{ pagination.page + 1 }}">Next &rarr;</a>
+      {% endif %}
+    </div>
+  </div>
+{% else %}
+  <div class="panel-surface" style="padding:36px;text-align:center;color:var(--text-secondary);">
+    No leads match these filters.
+  </div>
+{% endif %}
 {% endblock %}

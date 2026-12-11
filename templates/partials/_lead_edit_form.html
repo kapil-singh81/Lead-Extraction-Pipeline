@@ -37,7 +37,7 @@
     <input type="text" name="form_url" class="input" style="width:100%;" value="{{ lead.form_url or '' }}" />
   </div>
   <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;gap:8px;">
-    <button type="button" class="btn btn-sm" onclick="document.getElementById('lead-edit-slot').innerHTML=''">Cancel</button>
+    <button type="button" class="btn btn-sm" onclick="document.getElementById('lead-edit-slot-{{ lead.id }}').innerHTML=''">Cancel</button>
     <button type="submit" class="btn btn-primary btn-sm">Save Lead Changes</button>
   </div>
 </form>

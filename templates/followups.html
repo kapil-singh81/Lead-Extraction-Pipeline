@@ -3,25 +3,61 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1 class="page-title">Follow-Ups Due Today</h1>
-    <div style="font-size:13px;color:var(--text-secondary);">{{ due_leads | length }} leads scheduled for today (full view in Pass 2).</div>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+      <h1 class="page-title">Follow-Ups Due Today</h1>
+      <span class="badge badge-accent mono">{{ total_due }} Due Today ({{ today_iso }})</span>
+      {% if followup_notice %}<span class="badge badge-warn">{{ followup_notice }}</span>{% endif %}
+    </div>
+    <div style="font-size:13px;color:var(--text-secondary);margin-top:4px;">{{ ws.label }} &middot; Direct outreach touches strictly scheduled for today</div>
   </div>
 </div>
-<div class="panel">
-  {% if due_leads %}
-    <div class="cards-grid">
-      {% for lead in due_leads %}
-        <article class="q-card" hx-get="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}" hx-target="#lead-overlay-body" hx-swap="innerHTML">
-          <div class="q-card-top">
-            <h3 class="q-card-title">{{ lead.business_name }}</h3>
-            <span class="badge">{{ lead.followup_stage or 'due' }}</span>
-          </div>
-          <div class="q-meta">{{ lead.city or '' }} &middot; {{ lead.followup_channel or 'email' }}</div>
-        </article>
-      {% endfor %}
-    </div>
-  {% else %}
-    <p style="margin:0;color:var(--text-secondary);">No follow-ups due today.</p>
-  {% endif %}
+
+<div class="filter-bar">
+  <div class="pill-switch" role="group" aria-label="Country">
+    {% for cc, lbl in [('ALL', 'All'), ('US', 'US'), ('IN', 'India')] %}
+      <a class="{% if country == cc %}is-active{% endif %}"
+         href="/followups?ws={{ ws.id }}&country={{ cc }}&channel={{ channel }}">{{ lbl }}</a>
+    {% endfor %}
+  </div>
+
+  <div class="tab-strip" style="margin:0;">
+    {% for ch_id, ch_lbl in [('all', 'All'), ('email', 'Email'), ('whatsapp', 'WhatsApp'), ('facebook', 'FB'), ('linkedin', 'LinkedIn'), ('other', 'Other')] %}
+      <a class="tab-chip {% if channel == ch_id %}is-active{% endif %}"
+         href="/followups?ws={{ ws.id }}&country={{ country }}&channel={{ ch_id }}">
+        {{ ch_lbl }} <span class="mono">{{ channel_counts.get(ch_id, 0) }}</span>
+      </a>
+    {% endfor %}
+  </div>
 </div>
+
+{% if due_leads %}
+  <div class="cards-stack">
+    {% for lead in due_leads %}
+      <div id="followup-slot-{{ lead.id }}">
+        {% set history = lead.outreach_history or [] %}
+        {% include "partials/lead_card.html" %}
+      </div>
+    {% endfor %}
+  </div>
+
+  {% if pagination.total_pages > 1 %}
+    <div class="pagination">
+      <span style="font-size:13px;color:var(--text-secondary);">Page {{ pagination.page }} of {{ pagination.total_pages }} ({{ pagination.total }} due)</span>
+      <div style="display:flex;gap:8px;">
+        {% if pagination.page > 1 %}
+          <a class="btn btn-sm" href="/followups?ws={{ ws.id }}&country={{ country }}&channel={{ channel }}&page={{ pagination.page - 1 }}">&larr; Prev</a>
+        {% endif %}
+        {% if pagination.page < pagination.total_pages %}
+          <a class="btn btn-sm" href="/followups?ws={{ ws.id }}&country={{ country }}&channel={{ channel }}&page={{ pagination.page + 1 }}">Next &rarr;</a>
+        {% endif %}
+      </div>
+    </div>
+  {% endif %}
+{% else %}
+  <div class="panel-surface" style="padding:40px;text-align:center;">
+    <h3 style="margin:0 0 6px;">All caught up for {{ today_iso }}</h3>
+    <p style="margin:0 0 14px;color:var(--text-secondary);">No follow-ups match the selected filters right now.</p>
+    <a class="btn btn-primary btn-sm" href="/?ws={{ ws.id }}">Return to Daily Queue</a>
+  </div>
+{% endif %}
 {% endblock %}

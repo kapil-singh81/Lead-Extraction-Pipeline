@@ -23,7 +23,7 @@
   {% if pitch_msg %}<div class="alert alert-ok">{{ pitch_msg }}</div>{% endif %}
   {% if pitch_err %}<div class="alert alert-err">{{ pitch_err }}</div>{% endif %}
 
-  <form method="post" hx-post="/leads/{{ lead.id }}/generate-pitch?ws={{ ws.id }}" hx-target="#pitch-tabs-slot" hx-swap="innerHTML" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px;">
+  <form method="post" hx-post="/leads/{{ lead.id }}/generate-pitch?ws={{ ws.id }}" hx-target="#pitch-tabs-slot-{{ lead.id }}" hx-swap="innerHTML" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px;">
     <select name="preferred_model" class="select" style="font-size:12px;">
       <option value="">Auto Model Cascade</option>
       {% for m in ai_controls.models %}
@@ -49,7 +49,7 @@
     <button type="button" class="tab-btn" data-tab-target="tab-dm">WhatsApp / DM</button>
   </div>
 
-  <form method="post" hx-post="/leads/{{ lead.id }}/save-pitch?ws={{ ws.id }}" hx-target="#pitch-tabs-slot" hx-swap="innerHTML">
+  <form method="post" hx-post="/leads/{{ lead.id }}/save-pitch?ws={{ ws.id }}" hx-target="#pitch-tabs-slot-{{ lead.id }}" hx-swap="innerHTML">
     <div data-tab-panel="tab-email">
       {% if subj_opts %}
         <div class="subject-pills">

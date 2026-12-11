@@ -4,26 +4,135 @@
 <div class="page-head">
   <div>
     <h1 class="page-title">Contacted Archive</h1>
-    <div style="font-size:13px;color:var(--text-secondary);">{{ total }} contacted leads recorded (full table/card toggle in Pass 2).</div>
+    <div style="font-size:13px;color:var(--text-secondary);">{{ ws.label }} &middot; {{ stats.get('total', 0) }} contacted leads</div>
+  </div>
+  <div class="pill-switch" role="group" aria-label="Layout toggle">
+    <a class="{% if view == 'table' %}is-active{% endif %}"
+       href="/contacted?ws={{ ws.id }}&country={{ country }}&channel={{ channel }}&q={{ q }}&view=table">Table View</a>
+    <a class="{% if view == 'grid' %}is-active{% endif %}"
+       href="/contacted?ws={{ ws.id }}&country={{ country }}&channel={{ channel }}&q={{ q }}&view=grid">Cards Grid</a>
   </div>
 </div>
-<div class="panel">
-  {% if contacted_leads %}
-    <table class="clean-table">
-      <thead><tr><th>Business</th><th>City</th><th>Status</th><th>Stage</th></tr></thead>
-      <tbody>
-        {% for lead in contacted_leads %}
-          <tr style="cursor:pointer;" hx-get="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}" hx-target="#lead-overlay-body" hx-swap="innerHTML">
-            <td><strong>{{ lead.business_name }}</strong></td>
-            <td>{{ lead.city or '' }}</td>
-            <td><span class="badge">{{ lead.status }}</span></td>
-            <td><span class="badge">{{ lead.deal_stage or 'none' }}</span></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p style="margin:0;color:var(--text-secondary);">No contacted leads yet.</p>
-  {% endif %}
+
+{% set ch_rep = stats.get('channel_replies') or {} %}
+{% set mc = stats.get('multi_channel_counts') or {} %}
+<div class="kpi-grid">
+  <a class="kpi-card {% if channel == 'all' %}is-active{% endif %}"
+     href="/contacted?ws={{ ws.id }}&country={{ country }}&view={{ view }}&channel=all">
+    <span class="kpi-label">Total Contacted</span>
+    <span class="kpi-val">{{ stats.get('total', 0) }}</span>
+    <span class="kpi-sub">All outreach touches</span>
+  </a>
+  {% for ch_key, ch_lbl in [('whatsapp', 'WhatsApp'), ('phone', 'Phone Calls'), ('email', 'Emails'), ('form', 'Forms'), ('facebook', 'Facebook')] %}
+    {% set st = ch_rep.get(ch_key) or {} %}
+    <a class="kpi-card {% if channel == ch_key %}is-active{% endif %}"
+       href="/contacted?ws={{ ws.id }}&country={{ country }}&view={{ view }}&channel={{ ch_key }}">
+      <span class="kpi-label">{{ ch_lbl }}</span>
+      <span class="kpi-val">{{ st.get('contacted_leads', mc.get(ch_key, 0)) }}</span>
+      <span class="kpi-sub">{{ st.get('replied_leads', 0) }} replied ({{ st.get('reply_rate_pct', 0) }}%)</span>
+    </a>
+  {% endfor %}
+  {% for extra_key, extra_lbl in [('sms', 'SMS'), ('linkedin', 'LinkedIn')] %}
+    {% if mc.get(extra_key, 0) > 0 %}
+      {% set st = ch_rep.get(extra_key) or {} %}
+      <a class="kpi-card {% if channel == extra_key %}is-active{% endif %}"
+         href="/contacted?ws={{ ws.id }}&country={{ country }}&view={{ view }}&channel={{ extra_key }}">
+        <span class="kpi-label">{{ extra_lbl }}</span>
+        <span class="kpi-val">{{ st.get('contacted_leads', mc.get(extra_key, 0)) }}</span>
+        <span class="kpi-sub">{{ st.get('replied_leads', 0) }} replied ({{ st.get('reply_rate_pct', 0) }}%)</span>
+      </a>
+    {% endif %}
+  {% endfor %}
 </div>
+
+<form class="filter-bar" method="get" action="/contacted">
+  <input type="hidden" name="ws" value="{{ ws.id }}" />
+  <input type="hidden" name="channel" value="{{ channel }}" />
+  <input type="hidden" name="view" value="{{ view }}" />
+  <div class="pill-switch">
+    {% for cc, lbl in [('ALL', 'All'), ('US', 'US'), ('IN', 'India')] %}
+      <a class="{% if country == cc %}is-active{% endif %}"
+         href="/contacted?ws={{ ws.id }}&country={{ cc }}&channel={{ channel }}&q={{ q }}&view={{ view }}">{{ lbl }}</a>
+    {% endfor %}
+  </div>
+  <input type="search" name="q" value="{{ q }}" class="input" placeholder="Search business, city, phone, notes..." style="min-width:240px;" />
+  <button type="submit" class="btn btn-primary btn-sm">Search</button>
+  {% if channel != 'all' or q or country != 'ALL' %}
+    <a class="btn btn-sm" href="/contacted?ws={{ ws.id }}&view={{ view }}">Reset ({{ channel }})</a>
+  {% endif %}
+</form>
+
+{% if contacted_leads %}
+  {% if view == 'grid' %}
+    {% set card_context = 'contacted' %}
+    <div class="cards-stack">
+      {% for lead in contacted_leads %}
+        {% set history = [] %}
+        {% include "partials/lead_card.html" %}
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="table-wrap">
+      <table class="clean-table">
+        <thead>
+          <tr>
+            <th>Business</th>
+            <th>Deal Stage</th>
+            <th>Channels Touched</th>
+            <th>Last Touch</th>
+            <th>Notes &amp; Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for lead in contacted_leads %}
+            <tr class="row-clickable" data-card-url="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}&context=overlay">
+              <td>
+                <strong>{{ lead.business_name }}</strong>
+                <div style="font-size:12px;color:var(--text-secondary);">{{ lead.city or '' }}{% if lead.country_code %} ({{ lead.country_code }}){% endif %}</div>
+              </td>
+              <td><span class="badge badge-accent">{{ (lead.deal_stage or 'none') | replace('_', ' ') | title }}</span></td>
+              <td>
+                <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                  {% for ev in lead.outreach_events %}
+                    <span class="badge {% if ev.has_replied %}badge-ok{% endif %}">
+                      {{ ev.channel }} ({{ ev.touch_count }}){% if ev.has_replied %} &middot; Replied{% endif %}
+                    </span>
+                  {% else %}
+                    <span class="badge">{{ lead.last_channel or 'logged' }}</span>
+                  {% endfor %}
+                </div>
+              </td>
+              <td>
+                <div class="mono" style="font-size:12px;">{{ (lead.contacted_at or '')[:16] }}</div>
+                <div style="font-size:11px;color:var(--text-muted);">{{ lead.last_channel or '-' }}</div>
+              </td>
+              <td style="font-size:12px;color:var(--text-secondary);">
+                {% if lead.deal_value %}<span class="badge badge-ok mono">${{ lead.deal_value | int }}</span> {% endif %}
+                {{ lead.manual_notes or lead.contact_notes or '-' }}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+
+  <div class="pagination">
+    <span style="font-size:13px;color:var(--text-secondary);">
+      Page {{ pagination.page }} of {{ pagination.total_pages }} ({{ pagination.total }} matching)
+    </span>
+    <div style="display:flex;gap:8px;">
+      {% if pagination.page > 1 %}
+        <a class="btn btn-sm" href="/contacted?ws={{ ws.id }}&country={{ country }}&channel={{ channel }}&q={{ q }}&view={{ view }}&page={{ pagination.page - 1 }}">&larr; Prev</a>
+      {% endif %}
+      {% if pagination.page < pagination.total_pages %}
+        <a class="btn btn-sm" href="/contacted?ws={{ ws.id }}&country={{ country }}&channel={{ channel }}&q={{ q }}&view={{ view }}&page={{ pagination.page + 1 }}">Next &rarr;</a>
+      {% endif %}
+    </div>
+  </div>
+{% else %}
+  <div class="panel-surface" style="padding:36px;text-align:center;color:var(--text-secondary);">
+    No contacted leads match the current filters.
+  </div>
+{% endif %}
 {% endblock %}

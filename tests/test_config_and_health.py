@@ -16,9 +16,17 @@ def _make_minimal_config(db_path: Path, shots_dir: Path) -> Dict[str, Any]:
         },
         "scraper_c1": {
             "target_queries": ["plumber dallas"],
-            "target_city": "Dallas TX",
             "default_phone_prefix": "+1",
             "max_results_per_query": 50,
+            "geo_grid": {"enabled": "auto"},
+            "use_profile": True,
+        },
+        "orchestrators": {
+            "normal": {
+                "workspace_id": "normal",
+                "default_extract_limit": 40,
+                "vision_enabled": True,
+            },
         },
         "auditor": {
             "concurrency_limit": 2,
@@ -167,10 +175,10 @@ def test_wizard_updates_only_basic_settings_and_preserves_comments_and_advanced_
             "",                                     # SMTP_HOST (keep smtp.gmail.com)
             "587",                                  # SMTP_PORT
             "4",                                    # Concurrency limit
-            "IN",                                   # Default country
-            "+91",                                  # Default calling code
-            "Mumbai Maharashtra",                   # Default target location
-            "dentist mumbai, dermatologist mumbai", # Default search queries
+            "60",                                   # Normal lead count
+            "n",                                    # Normal Vision OFF
+            "on",                                   # Geo-grid mode
+            "n",                                    # Saved Chrome profile OFF
             "y",                                    # Confirm save
             "n",                                    # Skip immediate health check
         ]
@@ -185,14 +193,10 @@ def test_wizard_updates_only_basic_settings_and_preserves_comments_and_advanced_
 
     updated_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert updated_cfg["auditor"]["concurrency_limit"] == 4
-    assert updated_cfg["app"]["target_country"] == "IN"
-    assert updated_cfg["app"]["country_prefix_map"]["IN"] == "+91"
-    assert updated_cfg["scraper_c1"]["default_phone_prefix"] == "+91"
-    assert updated_cfg["scraper_c1"]["target_city"] == "Mumbai Maharashtra"
-    assert updated_cfg["scraper_c1"]["target_queries"] == [
-        "dentist mumbai",
-        "dermatologist mumbai",
-    ]
+    assert updated_cfg["orchestrators"]["normal"]["default_extract_limit"] == 60
+    assert updated_cfg["orchestrators"]["normal"]["vision_enabled"] is False
+    assert updated_cfg["scraper_c1"]["geo_grid"]["enabled"] == "on"
+    assert updated_cfg["scraper_c1"]["use_profile"] is False
     # Advanced settings untouched
     assert updated_cfg["auditor"]["page_timeout_ms"] == 25000
     assert updated_cfg["auditor"]["thresholds"] == {"max_load_time_seconds": 6.0}
@@ -213,9 +217,10 @@ def test_wizard_modify_mode_keeps_existing_values_on_enter(tmp_path: Path, monke
     shots_dir = tmp_path / "screenshots"
     cfg = _make_minimal_config(db_path, shots_dir)
     cfg["auditor"]["concurrency_limit"] = 3
-    cfg["app"]["target_country"] = "CA"
-    cfg["scraper_c1"]["default_phone_prefix"] = "+1"
-    cfg["scraper_c1"]["target_city"] = "Toronto ON"
+    cfg["orchestrators"]["normal"]["default_extract_limit"] = 45
+    cfg["orchestrators"]["normal"]["vision_enabled"] = True
+    cfg["scraper_c1"]["geo_grid"]["enabled"] = "auto"
+    cfg["scraper_c1"]["use_profile"] = True
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
@@ -240,10 +245,10 @@ def test_wizard_modify_mode_keeps_existing_values_on_enter(tmp_path: Path, monke
             "",   # Keep existing Gemini key
             "",   # Keep existing SMTP
             "5",  # Update concurrency
-            "",   # Keep country CA
-            "",   # Keep prefix +1
-            "",   # Keep city Toronto ON
-            "",   # Keep queries
+            "",   # Keep Normal lead count
+            "",   # Keep Vision ON
+            "",   # Keep Geo-Grid auto
+            "",   # Keep Chrome profile ON
             "y",  # Save
             "n",  # Skip health check
         ]
@@ -258,8 +263,10 @@ def test_wizard_modify_mode_keeps_existing_values_on_enter(tmp_path: Path, monke
 
     updated_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert updated_cfg["auditor"]["concurrency_limit"] == 5
-    assert updated_cfg["app"]["target_country"] == "CA"
-    assert updated_cfg["scraper_c1"]["target_city"] == "Toronto ON"
+    assert updated_cfg["orchestrators"]["normal"]["default_extract_limit"] == 45
+    assert updated_cfg["orchestrators"]["normal"]["vision_enabled"] is True
+    assert updated_cfg["scraper_c1"]["geo_grid"]["enabled"] == "auto"
+    assert updated_cfg["scraper_c1"]["use_profile"] is True
     parsed_env = config_and_health.parse_env_dict(env_path)
     assert parsed_env["GEMINI_API_KEYS"] == "AIzaExistingKey123456"
     assert parsed_env["SMTP_USER"] == "existing@gmail.com"

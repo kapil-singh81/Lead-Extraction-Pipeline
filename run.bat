@@ -129,7 +129,7 @@ exit /b !EXIT_CODE!
 :menu
 call :check_venv
 if errorlevel 1 (
-    set "ENV_STATUS_LINE=[WARN] Environment Status: NOT SET UP (select [1] to install venv, Playwright, DB, and NANPA)"
+    set "ENV_STATUS_LINE=[WARN] Environment Status: NOT READY (select [9] to repair dependencies inside existing venv)"
 ) else (
     set "ENV_STATUS_LINE=[+] Environment Status: READY (local venv and dependencies verified)"
 )
@@ -179,7 +179,7 @@ set "SEED_NANPA=1"
 call :do_setup
 if errorlevel 1 (
     echo.
-    echo [ERROR] Option [1] setup failed. Review the error messages above before continuing.
+    echo [ERROR] Option [9] setup/repair failed. Review the error messages above before continuing.
 )
 echo.
 pause
@@ -459,113 +459,49 @@ exit /b %errorlevel%
 
 :prompt_setup_if_missing
 echo.
-echo [ERROR] Virtual environment 'venv' is missing or not configured for this device.
-echo Please run option [1] Setup ^(or 'run.bat setup'^) first to initialize the environment.
+echo [ERROR] Existing virtual environment 'venv' is missing or incomplete for this device.
+echo Ensure 'venv' exists, then run Option [9] ^(or 'run.bat setup'^) to repair dependencies inside it.
 echo.
-set "AUTO_SETUP="
-set /p "AUTO_SETUP=Run Setup automatically right now? (Y/N): "
-if /i "!AUTO_SETUP!"=="Y" goto run_auto_setup
-if /i "!AUTO_SETUP!"=="YES" goto run_auto_setup
 exit /b 1
-
-:run_auto_setup
-set "NON_INTERACTIVE=1"
-call :do_setup
-exit /b %errorlevel%
 
 :do_setup
 echo.
 echo ==============================================================================
-echo              LEAD EXTRACTION PIPELINE - SYSTEM SETUP ^& CONFIG
+echo         LEAD EXTRACTION PIPELINE - IN-PLACE ENV SETUP ^& REPAIR
 echo ==============================================================================
 echo [i] Project directory: %CD%
 echo.
 
 if not exist "requirements.txt" goto setup_missing_files
 if not exist "config.json" goto setup_missing_files
-goto setup_find_python
+goto setup_check_existing_venv
 
 :setup_missing_files
 echo [ERROR] Missing requirements.txt or config.json in "%CD%".
 echo Please ensure you extracted or cloned the complete repository.
 exit /b 1
 
-:setup_find_python
-echo [*] Checking Python 3.10+ installation...
-set "PY_EXE="
-set "PY_VER="
-set "OLD_PY_VER="
-
-call :probe_python py -3
-if defined PY_EXE goto setup_python_found
-
-call :probe_python python
-if defined PY_EXE goto setup_python_found
-
-call :probe_python python3
-if defined PY_EXE goto setup_python_found
-
-for /d %%D in ("%LocalAppData%\Programs\Python\Python3*") do (
-    if exist "%%~fD\python.exe" (
-        call :probe_python "%%~fD\python.exe"
-        if defined PY_EXE goto setup_python_found
-    )
-)
-for /d %%D in ("%ProgramFiles%\Python3*") do (
-    if exist "%%~fD\python.exe" (
-        call :probe_python "%%~fD\python.exe"
-        if defined PY_EXE goto setup_python_found
-    )
-)
-
-echo [ERROR] Python 3.10+ was not found on this device.
-if defined OLD_PY_VER echo [WARN] Detected incompatible Python version: !OLD_PY_VER! ^(Python 3.10 or newer is required^).
-echo Please install Python 3.10+ ^(recommended: 3.12^) from https://www.python.org/downloads/
-echo During installation, check "Add python.exe to PATH" ^(or install the py launcher^).
-exit /b 1
-
-:setup_python_found
-echo [+] Found Python !PY_VER! at: !PY_EXE!
-
-if not exist "%VENV_PY%" goto setup_check_partial_venv
-
-"%VENV_PY%" -c "import os, pathlib, sys; v=pathlib.Path('venv'); act=pathlib.Path('venv/Scripts/activate.bat').read_text(encoding='utf-8', errors='ignore'); ok=os.path.samefile(sys.prefix, v) and (os.path.normcase(os.path.abspath(v)) in os.path.normcase(act)); raise SystemExit(0 if ok else 1)" >nul 2>&1
-if errorlevel 1 goto setup_rebuild_stale_venv
-
-"%VENV_PY%" -m pip --version >nul 2>&1
-if errorlevel 1 goto setup_rebuild_stale_venv
-
-echo [+] Valid local virtual environment already exists.
-goto setup_venv_ready
-
-:setup_check_partial_venv
-if not exist "%VENV_DIR%" goto setup_create_venv
-echo [WARN] Incomplete 'venv' folder detected. Recreating clean virtual environment...
-rmdir /s /q "%VENV_DIR%"
-goto setup_create_venv
-
-:setup_rebuild_stale_venv
-echo [WARN] Existing 'venv' belongs to another device/path or is corrupted.
-echo [*] Removing stale 'venv' and creating a fresh one for this device...
-rmdir /s /q "%VENV_DIR%"
-if not exist "%VENV_DIR%" goto setup_create_venv
-echo [ERROR] Could not remove old 'venv'. Close any terminals or Python processes using it and retry.
-exit /b 1
-
-:setup_create_venv
-echo [*] Creating virtual environment...
-"%PY_EXE%" -m venv "%VENV_DIR%"
-if errorlevel 1 (
-    echo [ERROR] Failed to create virtual environment.
+:setup_check_existing_venv
+if not exist "%VENV_PY%" (
+    echo [ERROR] Existing virtual environment not found at "%VENV_DIR%".
+    echo Option [9] repairs dependencies inside the existing 'venv' and never creates a new venv.
     exit /b 1
 )
-echo [+] Virtual environment created at: %VENV_DIR%
-
-:setup_venv_ready
 if not exist "venv\Scripts\activate.bat" (
-    echo [ERROR] Virtual environment activation script is missing after creation.
+    echo [ERROR] Virtual environment activation script is missing: venv\Scripts\activate.bat
     exit /b 1
 )
+"%VENV_PY%" -c "import os, pathlib, sys; v=pathlib.Path('venv'); act=pathlib.Path('venv/Scripts/activate.bat').read_text(encoding='utf-8', errors='ignore'); ok=os.path.samefile(sys.prefix, v) and (os.path.normcase(os.path.abspath(v)) in os.path.normcase(act)); raise SystemExit(0 if ok else 1)" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Existing 'venv' points to another directory/device. Repair aborted without deleting 'venv'.
+    exit /b 1
+)
+"%VENV_PY%" -m pip --version >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] pip is unavailable inside existing 'venv'. Repair aborted.
+    exit /b 1
+)
+echo [+] Verified existing local virtual environment: %VENV_DIR%
 
 echo [*] Activating virtual environment...
 call "venv\Scripts\activate.bat"
@@ -574,7 +510,7 @@ echo [*] Upgrading pip...
 "%VENV_PY%" -m pip install --upgrade pip --quiet --disable-pip-version-check
 if errorlevel 1 echo [WARN] pip self-upgrade skipped or failed; continuing with existing pip.
 
-echo [*] Installing requirements from requirements.txt...
+echo [*] Installing/repairing requirements from requirements.txt...
 "%VENV_PY%" -m pip install -r requirements.txt --disable-pip-version-check
 if errorlevel 1 (
     echo [ERROR] Failed to install packages from requirements.txt.
@@ -626,11 +562,11 @@ if "%SEED_NANPA%"=="1" (
         echo.
         echo [ERROR] NANPA phone prefix seeding FAILED!
         echo         Offline US Mobile/Landline detection was NOT updated/seeded.
-        echo         Check your internet connection or firewall and re-run option [1].
+        echo         Check your internet connection or firewall and re-run Option [9].
     )
 )
 
-"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); conn=database.get_connection(cfg.get('app', {}).get('db_path')); n=conn.execute('SELECT COUNT(*) FROM phone_prefixes').fetchone()[0]; conn.close(); print('[WARN] Offline NANPA phone prefix table is empty (0 rows). Re-run option [1] to download & install.' if n == 0 else f'[+] Offline NANPA phone prefix table loaded ({n} prefixes).')"
+"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); conn=database.get_connection(cfg.get('app', {}).get('db_path')); n=conn.execute('SELECT COUNT(*) FROM phone_prefixes').fetchone()[0]; conn.close(); print('[WARN] Offline NANPA phone prefix table is empty (0 rows). Re-run Option [9] to download & install.' if n == 0 else f'[+] Offline NANPA phone prefix table loaded ({n} prefixes).')"
 
 echo.
 if "!NANPA_FAILED!"=="1" (
@@ -638,48 +574,10 @@ if "!NANPA_FAILED!"=="1" (
     echo              SETUP FAILED: NANPA PHONE PREFIX SEEDING FAILED
     echo ==============================================================================
     echo [ERROR] Core setup finished, but NANPA database seeding failed above.
-    echo         Re-run option [1] ^(Setup / Repair Environment^) once resolved.
+    echo         Re-run Option [9] ^(Setup / Repair Environment^) once resolved.
     exit /b 1
 )
 echo ==============================================================================
 echo                         SETUP COMPLETED SUCCESSFULLY
 echo ==============================================================================
-exit /b 0
-
-:: --- Helper Subroutine: Probe a Python executable or launcher ---
-:probe_python
-set "CAND=%~1"
-set "CAND_ARG=%~2"
-set "PROBE_OUT=%TEMP%\lep_py_probe_%RANDOM%.txt"
-if not defined CAND_ARG goto probe_single
-
-%CAND% %CAND_ARG% -c "import sys; raise SystemExit(0 if (sys.version_info >= (3, 10) and 'WindowsApps' not in sys.executable) else 1)" >nul 2>&1
-if errorlevel 1 goto probe_multi_old
-%CAND% %CAND_ARG% -c "import sys; print('PY_EXE=' + sys.executable); print('PY_VER=' + '.'.join(map(str, sys.version_info[:3])))" > "%PROBE_OUT%" 2>nul
-for /f "usebackq tokens=1* delims==" %%a in ("%PROBE_OUT%") do set "%%a=%%b"
-del "%PROBE_OUT%" >nul 2>&1
-exit /b 0
-
-:probe_multi_old
-%CAND% %CAND_ARG% -c "import sys; print('' if 'WindowsApps' in sys.executable else '.'.join(map(str, sys.version_info[:3])))" > "%PROBE_OUT%" 2>nul
-if exist "%PROBE_OUT%" (
-    for /f "usebackq delims=" %%v in ("%PROBE_OUT%") do if not defined OLD_PY_VER set "OLD_PY_VER=%%v"
-    del "%PROBE_OUT%" >nul 2>&1
-)
-exit /b 0
-
-:probe_single
-"%CAND%" -c "import sys; raise SystemExit(0 if (sys.version_info >= (3, 10) and 'WindowsApps' not in sys.executable) else 1)" >nul 2>&1
-if errorlevel 1 goto probe_single_old
-"%CAND%" -c "import sys; print('PY_EXE=' + sys.executable); print('PY_VER=' + '.'.join(map(str, sys.version_info[:3])))" > "%PROBE_OUT%" 2>nul
-for /f "usebackq tokens=1* delims==" %%a in ("%PROBE_OUT%") do set "%%a=%%b"
-del "%PROBE_OUT%" >nul 2>&1
-exit /b 0
-
-:probe_single_old
-"%CAND%" -c "import sys; print('' if 'WindowsApps' in sys.executable else '.'.join(map(str, sys.version_info[:3])))" > "%PROBE_OUT%" 2>nul
-if exist "%PROBE_OUT%" (
-    for /f "usebackq delims=" %%v in ("%PROBE_OUT%") do if not defined OLD_PY_VER set "OLD_PY_VER=%%v"
-    del "%PROBE_OUT%" >nul 2>&1
-)
 exit /b 0

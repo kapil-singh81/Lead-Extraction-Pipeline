@@ -1,6 +1,6 @@
 """
-scripts/config_and_health.py - Interactive basic setup wizard (Option 6) and
-comprehensive system, SQLite WAL, Playwright, Gemini API key, and Gmail/SMTP health checks (Option 7).
+scripts/config_and_health.py - Interactive basic setup wizard (Option 5) and
+comprehensive system, SQLite WAL, Playwright, Gemini API key, and Gmail/SMTP health checks (Option 6).
 """
 
 import argparse
@@ -397,18 +397,26 @@ def _prompt_with_default(label: str, current_display: str) -> str:
     return input(f"  {label} [{current_display}]: ").strip()
 
 
+def _parse_yes_no_input(raw_val: str) -> Optional[bool]:
+    val = (raw_val or "").strip().lower()
+    if val in {"y", "yes", "on", "true", "1"}:
+        return True
+    if val in {"n", "no", "off", "false", "0"}:
+        return False
+    return None
+
+
 def run_basic_setup_wizard(
     config_path: str = "config.json",
     env_path: str = ".env",
     env_example_path: str = ".env.example",
 ) -> int:
     """
-    Plain-English interactive setup/modify wizard covering ONLY basic essentials:
-      1. Gemini API keys (.env)
-      2. Gmail / SMTP connection(s) (.env)
-      3. Auditor concurrency limit (config.json)
-      4. Default country & calling code (config.json)
-      5. Default target location & search queries (config.json)
+    Plain-English interactive setup/modify wizard covering ONLY essential everyday settings:
+      1. Gemini API keys (.env: GEMINI_API_KEYS)
+      2. Gmail / SMTP connection(s) (.env: SMTP_*)
+      3. Auditor concurrency limit (config.json: auditor.concurrency_limit)
+      4. Core run toggles (Normal lead count, Vision ON/OFF, Geo-Grid auto/on/off, Chrome profile ON/OFF)
     Preserves all existing values on Enter and keeps advanced config.json sections untouched.
     """
     cfg_file = Path(config_path) if Path(config_path).is_absolute() else (PROJECT_ROOT / config_path)
@@ -425,7 +433,7 @@ def run_basic_setup_wizard(
     print("=" * 78)
     print("       BASIC SETUP & CONFIGURATION WIZARD (config.json & .env)")
     print("=" * 78)
-    print("  Only essential settings are shown here (advanced tuning stays intact).")
+    print("  Only essential everyday settings are shown here (advanced tuning stays intact).")
     print("  Press Enter at any prompt to KEEP your current setting.")
     print("=" * 78)
 
@@ -437,9 +445,10 @@ def run_basic_setup_wizard(
     if not existing_keys and env_map.get("GEMINI_API_KEY") and not _is_placeholder(env_map["GEMINI_API_KEY"]):
         existing_keys = [env_map["GEMINI_API_KEY"].strip()]
 
-    print("\n1) Gemini API Keys (.env)")
-    print("   Powers the on-click AI Outreach Pitch generator in the dashboard.")
-    print("   You can enter multiple comma-separated keys for automatic rotation.")
+    print("\n1) Gemini API Keys (.env -> GEMINI_API_KEYS)")
+    print("   Powers Vision website grading and AI Outreach copy generation.")
+    print("   Setup: Go to Google AI Studio (aistudio.google.com/apikey) -> Create API key.")
+    print("   Enter multiple comma-separated keys for automatic round-robin rotation.")
     if existing_keys:
         masked_summary = ", ".join(_mask_secret(k) for k in existing_keys)
         print(f"   Current ({len(existing_keys)}): {masked_summary}")
@@ -469,9 +478,10 @@ def run_basic_setup_wizard(
     curr_name = env_map.get("SMTP_FROM_NAME", "")
     has_real_smtp = bool(curr_user and curr_pass and not _is_placeholder(curr_user) and not _is_placeholder(curr_pass))
 
-    print("\n2) Gmail / SMTP Email Connection (.env)")
-    print("   Used by the 'Send Email' button in the cockpit.")
-    print("   For Gmail, enable 2-Step Verification and generate a 16-char App Password.")
+    print("\n2) Gmail / SMTP Email Connection (.env -> SMTP_*)")
+    print("   Used by the dashboard 'Send Email' action.")
+    print("   Setup: Google Account -> Security -> enable 2-Step Verification ->")
+    print("          App Passwords -> generate a 16-char App Password (never use your login password).")
     if has_real_smtp:
         print(f"   Current Primary Inbox: {curr_user} ({curr_host}:{curr_port}, pass={_mask_secret(curr_pass)})")
         smtp_action = input("   Action: [Enter=Keep, M=Modify primary Gmail/SMTP, A=Add extra inbox]: ").strip().lower()
@@ -513,8 +523,8 @@ def run_basic_setup_wizard(
 
     # 3. Auditor Concurrency Limit
     curr_conc = int(cfg.get("auditor", {}).get("concurrency_limit", 2))
-    print("\n3) Auditor Concurrency Limit (config.json)")
-    print("   How many business websites are audited at the same time (recommended: 2 to 4).")
+    print("\n3) Auditor Concurrency Limit (config.json -> auditor.concurrency_limit)")
+    print("   How many business websites are audited in parallel (recommended: 2 to 4).")
     in_conc = _prompt_with_default("Concurrency Limit", str(curr_conc))
     if in_conc:
         try:
@@ -526,55 +536,62 @@ def run_basic_setup_wizard(
         except ValueError:
             print("   [WARN] Invalid number; keeping current value.")
 
-    # 4. Default Country
-    curr_country = str(cfg.get("app", {}).get("target_country", "US")).upper()
-    print("\n4) Default Country Code (ISO 2-letter, e.g. US, IN, UK, AU, CA) (config.json)")
-    print("   Used for phone number parsing, regional formatting, and ad library links.")
-    in_country = _prompt_with_default("Default Country", curr_country)
-    new_country = in_country.upper() if in_country else curr_country
-    if new_country and len(new_country) == 2 and new_country.isalpha():
-        cfg.setdefault("app", {})["target_country"] = new_country
-    else:
-        if in_country:
-            print("   [WARN] Expected 2-letter country code; keeping current value.")
-        new_country = curr_country
+    # 4. Core Run Toggles
+    norm_orch = cfg.setdefault("orchestrators", {}).setdefault("normal", {})
+    curr_limit = int(norm_orch.get("default_extract_limit") or 40)
+    curr_vision = bool(norm_orch.get("vision_enabled", True))
+    geo_cfg = cfg.setdefault("scraper_c1", {}).setdefault("geo_grid", {})
+    curr_grid = str(geo_cfg.get("enabled", "auto")).strip().lower()
+    if curr_grid not in {"auto", "on", "off"}:
+        curr_grid = "auto"
+    curr_profile = bool(cfg.get("scraper_c1", {}).get("use_profile", True))
 
-    # 5. Default Country Calling Code
-    prefix_map = cfg.setdefault("app", {}).setdefault("country_prefix_map", {"US": "+1"})
-    curr_prefix = str(
-        prefix_map.get(new_country)
-        or cfg.get("scraper_c1", {}).get("default_phone_prefix")
-        or "+1"
+    print("\n4) Core Run Toggles (config.json)")
+    print("   Defaults for Option [1] Normal Extraction & Scraper behavior.")
+
+    in_limit = _prompt_with_default("Normal Mode Lead Count (orchestrators.normal.default_extract_limit)", str(curr_limit))
+    if in_limit:
+        try:
+            parsed_limit = int(in_limit)
+            if parsed_limit >= 1:
+                norm_orch["default_extract_limit"] = parsed_limit
+            else:
+                print("   [WARN] Lead count must be >= 1; keeping current value.")
+        except ValueError:
+            print("   [WARN] Invalid number; keeping current value.")
+
+    in_vision = _prompt_with_default(
+        "Gemini Vision Audit (orchestrators.normal.vision_enabled: Y/N)",
+        "Y" if curr_vision else "N",
     )
-    print("\n5) Default Country Calling Code (e.g. +1, +91, +44, +61) (config.json)")
-    print("   Prepended when local business numbers lack an international dialing prefix.")
-    in_prefix = _prompt_with_default("Default Calling Code", curr_prefix)
-    if in_prefix:
-        norm_prefix = in_prefix if in_prefix.startswith("+") else f"+{in_prefix}"
-        if re.match(r"^\+\d{1,4}$", norm_prefix):
-            cfg.setdefault("scraper_c1", {})["default_phone_prefix"] = norm_prefix
-            prefix_map[new_country] = norm_prefix
+    if in_vision:
+        parsed_vis = _parse_yes_no_input(in_vision)
+        if parsed_vis is not None:
+            norm_orch["vision_enabled"] = parsed_vis
         else:
-            print("   [WARN] Expected calling code like +1 or +91; keeping current value.")
-    else:
-        cfg.setdefault("scraper_c1", {})["default_phone_prefix"] = curr_prefix
-        prefix_map[new_country] = curr_prefix
+            print("   [WARN] Enter Y or N; keeping current value.")
 
-    # 6. Default Target Location & Search Queries
-    curr_city = str(cfg.get("scraper_c1", {}).get("target_city") or "").strip()
-    curr_queries = cfg.get("scraper_c1", {}).get("target_queries") or []
-    print("\n6) Default Target Location & Search Queries (config.json)")
-    print("   Used when launching the scraper without typing a custom query/location.")
-    in_city = _prompt_with_default("Default Target Location (e.g. Dallas TX)", curr_city or "(not set)")
-    if in_city:
-        cfg.setdefault("scraper_c1", {})["target_city"] = in_city
+    in_grid = _prompt_with_default(
+        "Google Maps Geo-Grid Mode (scraper_c1.geo_grid.enabled: auto/on/off)",
+        curr_grid,
+    )
+    if in_grid:
+        norm_grid = in_grid.lower()
+        if norm_grid in {"auto", "on", "off"}:
+            geo_cfg["enabled"] = norm_grid
+        else:
+            print("   [WARN] Expected auto, on, or off; keeping current value.")
 
-    curr_q_display = ", ".join(curr_queries) if curr_queries else "(none)"
-    in_queries = _prompt_with_default("Default Search Queries (comma-separated)", curr_q_display)
-    if in_queries:
-        parsed_q = [q.strip() for q in in_queries.split(",") if q.strip()]
-        if parsed_q:
-            cfg.setdefault("scraper_c1", {})["target_queries"] = parsed_q
+    in_profile = _prompt_with_default(
+        "Use Saved Chrome Profile (scraper_c1.use_profile: Y/N)",
+        "Y" if curr_profile else "N",
+    )
+    if in_profile:
+        parsed_prof = _parse_yes_no_input(in_profile)
+        if parsed_prof is not None:
+            cfg.setdefault("scraper_c1", {})["use_profile"] = parsed_prof
+        else:
+            print("   [WARN] Enter Y or N; keeping current value.")
 
     # Confirm before writing
     print()
@@ -582,9 +599,10 @@ def run_basic_setup_wizard(
     print("  PENDING CONFIGURATION SUMMARY")
     print(f"  .env updates            : {', '.join(sorted(env_updates.keys())) if env_updates else 'None'}")
     print(f"  Concurrency Limit       : {cfg['auditor']['concurrency_limit']}")
-    print(f"  Default Country         : {cfg['app']['target_country']} ({cfg['scraper_c1']['default_phone_prefix']})")
-    print(f"  Default Target Location : {cfg['scraper_c1'].get('target_city') or '(not set)'}")
-    print(f"  Default Queries         : {', '.join(cfg['scraper_c1'].get('target_queries') or [])}")
+    print(f"  Normal Lead Count       : {norm_orch['default_extract_limit']}")
+    print(f"  Normal Vision Enabled   : {'ON' if norm_orch['vision_enabled'] else 'OFF'}")
+    print(f"  Geo-Grid Mode           : {geo_cfg['enabled']}")
+    print(f"  Saved Chrome Profile    : {'ON' if cfg['scraper_c1'].get('use_profile', True) else 'OFF'}")
     print("-" * 78)
     confirm = input("Save these settings to config.json and .env? [Y/n]: ").strip().lower()
     if confirm in {"n", "no"}:
@@ -596,7 +614,7 @@ def run_basic_setup_wizard(
         write_env_updates(env_file, env_updates)
     print("[+] Settings saved cleanly to config.json and .env.")
 
-    run_check = input("\nRun Option [7] Health Check now to test your API keys & Gmail connection? [Y/n]: ").strip().lower()
+    run_check = input("\nRun Option [6] Health Check now to test your API keys & Gmail connection? [Y/n]: ").strip().lower()
     if run_check not in {"n", "no"}:
         print()
         return 0 if run_health_checks(config_path=str(cfg_file), env_path=str(env_file))["critical_failures"] == 0 else 1

@@ -30,10 +30,6 @@
   },
   "queue": {
     "daily_queue_size": 80,
-    "base_scores": {
-      "min_phone_digits": 10,
-      "exclude_toll_free_from_outreach": true
-    },
     "required_outreach_fields": {
       "require_business_name": true,
       "require_completed_audit": true,
@@ -95,31 +91,6 @@
       "height": 800
     },
     "timeout_sec": 25
-  },
-  "v3_lifecycle": {
-    "stages": [
-      "contacted",
-      "replied",
-      "mockup_sent",
-      "call_booked",
-      "closed_won",
-      "closed_lost"
-    ],
-    "terminal_stages": [
-      "closed_won",
-      "closed_lost"
-    ],
-    "followup_cadence_days": [
-      2,
-      5,
-      10
-    ],
-    "strategies": [
-      "ai_vision",
-      "ai_text",
-      "v2_template",
-      "manual"
-    ]
   },
   "v3_evidence": {
     "screenshots": {

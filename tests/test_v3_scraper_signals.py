@@ -24,7 +24,7 @@ def test_config_v3_scraper_signals_and_ad_points():
 
 def test_db_migration_and_safe_merge_rules(tmp_path):
     db_file = str(tmp_path / "step7_migration.db")
-    # Create pre-Step-7 leads table without maps_sponsored or review_highlights_json
+    # Create pre-Step-7 leads table without maps_sponsored
     conn = sqlite3.connect(db_file)
     conn.execute(
         """
@@ -57,13 +57,7 @@ def test_db_migration_and_safe_merge_rules(tmp_path):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(leads);").fetchall()}
     conn.close()
     assert "maps_sponsored" in cols
-    assert "review_highlights_json" in cols
 
-    hl_initial = json.dumps({
-        "snippets": ["Super responsive team and transparent pricing."],
-        "praised_themes": ["fast_response", "trustworthy_service"],
-        "pain_themes": [],
-    })
     lead_id = database.insert_lead(
         {
             "place_id": "0x111:0x222",
@@ -72,7 +66,6 @@ def test_db_migration_and_safe_merge_rules(tmp_path):
             "clean_domain": "summitplumbing.com",
             "status": "new",
             "maps_sponsored": 0,
-            "review_highlights_json": hl_initial,
         },
         db_path=db_file,
     )
@@ -86,29 +79,25 @@ def test_db_migration_and_safe_merge_rules(tmp_path):
     assert other_city_match is None
     assert database.get_lead_by_id(lead_id, db_path=db_file)["maps_sponsored"] == 0
 
-    # Same city upgrades maps_sponsored 0 -> 1 and preserves existing highlights when incoming is None
+    # Same city upgrades maps_sponsored 0 -> 1
     matched_id = database.merge_scraped_lead_signals(
         business_name="Summit Plumbing",
         city="Dallas TX",
         maps_sponsored=1,
-        review_highlights_json=None,
         db_path=db_file,
     )
     assert matched_id == lead_id
     row = database.get_lead_by_id(lead_id, db_path=db_file)
     assert row["maps_sponsored"] == 1
-    assert row["review_highlights_json"] == hl_initial
 
     # Attempting to merge maps_sponsored=0 must NEVER downgrade 1 -> 0
     database.merge_scraped_lead_signals(
         place_id="0x111:0x222",
         maps_sponsored=0,
-        review_highlights_json=None,
         db_path=db_file,
     )
     row_after = database.get_lead_by_id(lead_id, db_path=db_file)
     assert row_after["maps_sponsored"] == 1
-    assert row_after["review_highlights_json"] == hl_initial
 
 
 def test_strict_sponsored_badge_no_false_positives_and_url_rejection():

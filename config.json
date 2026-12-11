@@ -13,8 +13,7 @@
       "CA": "+1",
       "IN": "+91",
       "UK": "+44",
-      "GB": "+44",
-      "AU": "+61"
+      "GB": "+44"
     },
     "excluded_domains": [
       "facebook.com",

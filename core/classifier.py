@@ -1,25 +1,8 @@
-import json
 import logging
 import re
 from typing import Dict, Any, Tuple, Optional, List
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{2,63}$")
-
-
-def _parse_json_dict(raw_val: Any) -> Dict[str, Any]:
-    """Parses a dict or JSON-encoded object string safely, returning {} on None or invalid input."""
-    if isinstance(raw_val, dict):
-        return raw_val
-    if isinstance(raw_val, str):
-        s = raw_val.strip()
-        if not s:
-            return {}
-        try:
-            parsed = json.loads(s)
-            return parsed if isinstance(parsed, dict) else {}
-        except Exception:
-            return {}
-    return {}
 
 
 def _is_chain_flag(val: Any) -> bool:

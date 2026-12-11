@@ -45,14 +45,6 @@ _KEY_ERROR_REASONS = {
     "API_KEY_IP_ADDRESS_BLOCKED",
 }
 
-_US_STATE_ABBRS = {
-    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
-    "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
-    "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
-    "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
-    "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
-}
-
 
 class GeminiAPIError(Exception):
     """Sanitized error from Gemini API invocation."""
@@ -211,48 +203,6 @@ def normalize_key_slot_choice(key_slot_choice: Optional[str], key_count: int) ->
     return idx
 
 
-def _strip_markdown_fences(raw_text: str) -> str:
-    s = (raw_text or "").strip()
-    if s.startswith("```"):
-        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n?", "", s)
-        s = re.sub(r"\n?```\s*$", "", s).strip()
-    return s
-
-
-def _scrub_raw_jargon(text: str) -> str:
-    """Removes raw scraper decimals, pixel/byte/ms units, and developer jargon from owner-facing prompts."""
-    s = str(text or "")
-    replacements = [
-        (r"\bmobile viewport meta tag\b", "mobile layout setup"),
-        (r"\bviewport meta tag\b", "mobile layout setup"),
-        (r"\bviewport tag\b", "mobile layout setup"),
-        (r"\btap-to-call tel:\s*link\b", "call button"),
-        (r"\btap-to-call link\b", "call button"),
-        (r"\btap-to-call\b", "tap to dial"),
-        (r"\bpage weight\b", "page size"),
-        (r"\bpayload\b", "page files"),
-        (r"\bttfb\b", "server response"),
-        (r"\bdom\b", "page structure"),
-        (r"\blcp\b", "page load"),
-        (r"\bcls\b", "layout shift"),
-        (r"\bconversion\b", "customer"),
-        (r"\binquiries\b", "calls"),
-        (r"\bfriction\b", "problems"),
-        (r"\boptimization\b", "improvements"),
-        (r"\boptimize\b", "improve"),
-        (r"\bseamless(?:ly)?\b", "smooth"),
-        (r"\bstreamline\b", "simplify"),
-        (r"\b\d+\.\d+\s?(?:s|sec|secs|seconds)\b", "several seconds"),
-        (r"\b\d+\.\d+\s?(?:mb|kb)\b", "heavy files"),
-        (r"\b\d+(?:\.\d+)?\s?px\b", "small mobile"),
-        (r"\b\d+\s?(?:mb|kb)\b", "heavy"),
-        (r"\b\d+\s?ms\b", "noticeable delay"),
-    ]
-    for pat, repl in replacements:
-        s = re.sub(pat, repl, s, flags=re.IGNORECASE)
-    return " ".join(s.split()).strip(" .;")
-
-
 def _parse_gemini_http_error(
     http_err: urllib.error.HTTPError,
     model: str,
@@ -315,75 +265,6 @@ def _parse_gemini_http_error(
         error_reason=tag or None,
         is_key_error=is_key_error,
     )
-
-
-def _lookup_industry_angle(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> str:
-    """Returns a 1-line industry angle from config['industries'] when industry_key matches."""
-    industry_key = str((lead or {}).get("industry_key") or "").strip()
-    if not industry_key or industry_key == "other":
-        return ""
-    cfg = config
-    if cfg is None:
-        from core import database
-        cfg = database.get_default_config()
-    unified = (cfg or {}).get("industries")
-    if isinstance(unified, dict) and isinstance(unified.get(industry_key), dict):
-        angle = str(unified[industry_key].get("niche_angle") or "").strip()
-        if angle:
-            return _scrub_raw_jargon(angle)
-    return ""
-
-
-def clean_city_name(city: Optional[str]) -> str:
-    """
-    Normalizes scraped city casing (e.g. 'delhi' -> 'Delhi', 'new delhi' -> 'New Delhi')
-    while preserving trailing 2-letter US state abbreviations like 'Dallas, TX'.
-    """
-    if not city:
-        return ""
-    s = " ".join(str(city).split()).strip()
-    if not s or s.lower() in {"none", "null", "undefined", "n/a"}:
-        return ""
-    tokens = s.split(" ")
-    out_tokens: List[str] = []
-    for idx, tok in enumerate(tokens):
-        stripped = tok.rstrip(",.")
-        suffix = tok[len(stripped):]
-        if idx > 0 and idx == len(tokens) - 1 and stripped.upper() in _US_STATE_ABBRS:
-            out_tokens.append(f"{stripped.upper()}{suffix}")
-        else:
-            out_tokens.append(
-                re.sub(r"[A-Za-z]+", lambda m: m.group(0)[0].upper() + m.group(0)[1:].lower(), tok)
-            )
-    return " ".join(out_tokens)
-
-
-def clean_contractor_name(raw_name: Optional[str]) -> str:
-    """
-    Cleans business names for natural outreach: strips tagline separators and trailing legal suffixes.
-    """
-    if not raw_name:
-        return "your team"
-
-    name = str(raw_name).strip()
-    if not name or name.lower() in {"none", "null", "undefined", "n/a"}:
-        return "your team"
-
-    parts = re.split(r"\s+\|\s+|\s+[–—]\s+|\s+-\s+", name)
-    if parts and len(parts[0].strip()) > 2:
-        name = parts[0].strip()
-
-    suffix_pattern = re.compile(
-        r"[,]?\s+\b(?:LLC|L\.L\.C\.|INC\.?|CORP\.?|CORPORATION|LTD\.?|CO\.?|COMPANY|PLLC|LLP|PC)\s*$",
-        re.IGNORECASE,
-    )
-    prev = None
-    while prev != name:
-        prev = name
-        name = suffix_pattern.sub("", name).strip()
-
-    name = re.sub(r"[,;:\-]+$", "", name).strip()
-    return name if len(name) >= 2 else str(raw_name).strip()
 
 
 def extract_phone_digits(lead: Dict[str, Any]) -> Optional[str]:

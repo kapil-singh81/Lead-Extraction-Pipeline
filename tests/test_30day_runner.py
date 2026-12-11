@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from core import auditor, c1_scraper, database, email_sender, pitch_generator, test_30day_runner
+from core import auditor, c1_scraper, database, email_sender, test_30day_runner, v4_outreach
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -227,7 +227,7 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
 
     monkeypatch.setattr(visual_auditor, "run_v4_visual_audit", fake_visual_call)
     monkeypatch.setattr(email_sender, "load_local_env", lambda *a, **kw: None)
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
 
     completed_industries = []
     summary = test_30day_runner.run_30day_batch(

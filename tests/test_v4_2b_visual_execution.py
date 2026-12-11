@@ -11,7 +11,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database, pitch_generator, visual_auditor
+from core import database, v4_outreach, visual_auditor
 
 
 def _load_config():
@@ -93,7 +93,7 @@ def test_dual_and_single_image_payload_construction(tmp_path, monkeypatch):
         captured_requests.append((req.full_url, body))
         return _FakeHTTPResp(_gemini_envelope(score=3, impression="cheap_dated"))
 
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda c: ["test-key-1"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["test-key-1"])
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
     lead_dual = {
@@ -136,7 +136,7 @@ def test_gate_enforcement_zero_api_calls_on_ineligible_leads(tmp_path, monkeypat
     mobile, desktop = _make_shots(tmp_path)
 
     urlopen_spy = MagicMock()
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda c: ["test-key-1"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["test-key-1"])
     monkeypatch.setattr("urllib.request.urlopen", urlopen_spy)
 
     blocked = {
@@ -176,7 +176,7 @@ def test_model_priority_cascade_key_rotation_and_exhaustion(tmp_path, monkeypatc
     cfg = _load_config()
     mobile, _ = _make_shots(tmp_path)
 
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda c: ["k1", "k2"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["k1", "k2"])
 
     lead = {
         "id": 20,
@@ -370,7 +370,7 @@ def test_run_pre_cutoff_visual_batch_persistence_caching_and_pacing(tmp_path, mo
         api_calls.append(req.full_url)
         return _FakeHTTPResp(_gemini_envelope(score=4))
 
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda c: ["test-key-batch"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["test-key-batch"])
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
     summary = visual_auditor.run_pre_cutoff_visual_batch(

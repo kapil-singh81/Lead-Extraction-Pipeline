@@ -29,7 +29,6 @@
     ]
   },
   "v3_email_sender": {
-    "enabled": true,
     "dry_run": false,
     "default_smtp_host": "smtp.gmail.com",
     "default_smtp_port": 465,
@@ -107,19 +106,6 @@
       ],
       "min_us_states_for_chain": 3
     }
-  },
-  "v3_ai_pitches": {
-    "enabled": true,
-    "models": [
-      "gemini-4-hydrogen",
-      "gemini-3.8-flash",
-      "gemini-3.6-flash",
-      "gemini-3.5-flash-lite"
-    ],
-    "api_keys_env": "GEMINI_API_KEYS",
-    "api_key_env": "GEMINI_API_KEY",
-    "timeout_seconds": 25,
-    "cooldown_seconds": 60
   },
   "v3_scraper_signals": {
     "sponsored_detection": {
@@ -1157,7 +1143,6 @@
     ]
   },
   "v4_outreach": {
-    "enabled": true,
     "sender_name": "Kapil",
     "models": [
       "gemini-4-hydrogen",

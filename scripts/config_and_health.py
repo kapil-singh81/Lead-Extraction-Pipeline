@@ -18,7 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import database, email_sender, pitch_generator, v4_preflight
+from core import database, email_sender, v4_outreach, v4_preflight
 
 _PLACEHOLDER_MARKERS = (
     "your-gemini",
@@ -331,7 +331,7 @@ def run_health_checks(
     # 3. ALL Gemini API Keys Check
     print()
     print("--- Gemini AI Studio API Keys ---")
-    keys = pitch_generator.load_gemini_api_keys(cfg)
+    keys = v4_outreach.load_gemini_api_keys(cfg)
     check_g = gemini_checker or check_single_gemini_key
     gemini_results: List[Dict[str, Any]] = []
     if not keys:

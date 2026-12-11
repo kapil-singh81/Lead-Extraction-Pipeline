@@ -12,7 +12,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, c1_scraper, database, email_sender, pitch_generator, test_30day_runner, visual_auditor
+from core import auditor, c1_scraper, database, email_sender, test_30day_runner, v4_outreach, visual_auditor
 
 
 def _load_config():
@@ -100,7 +100,6 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_file
     cfg["v3_evidence"]["screenshots"]["dir"] = str(shots_dir)
-    cfg["v3_ai_pitches"]["enabled"] = False
     cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
     cfg["industries"]["us_home_services"]["extract_limit"] = 3
     cfg["industries"]["us_home_services"]["top_n_cutoff"] = 2
@@ -156,7 +155,7 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     monkeypatch.setattr(auditor, "process_no_website_leads", lambda *a, **kw: 0)
     monkeypatch.setattr(auditor, "run_site_auditor", fake_site_auditor)
     monkeypatch.setattr(email_sender, "load_local_env", lambda *a, **kw: None)
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda *a, **kw: [])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda *a, **kw: [])
 
     from core import v4_classifier
 

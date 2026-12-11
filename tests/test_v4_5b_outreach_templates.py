@@ -5,7 +5,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from core import pitch_generator, v4_outreach
+from core import v4_outreach
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -328,7 +328,7 @@ def test_gemini_cascade_validation_safety_net_and_fallbacks(monkeypatch):
 
     # 3. Valid Gemini response on gemini-4-hydrogen -> source="gemini_v4"
     active_lead = _sample_lead_for_diag("broken_booking_or_intake", include_city_in_name=False, reviews=20)
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
 
     clean_ai_payload = {
         "subject": "Apex Dental scheduling note",

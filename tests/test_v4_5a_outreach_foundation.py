@@ -107,13 +107,6 @@ def test_config_and_eligibility_gate():
     assert r_in["channel_mode"] == "whatsapp_first"
     assert r_in["contact_channel"] == "mobile_whatsapp"
 
-    # Disabled toggle
-    cfg_off = copy.deepcopy(cfg)
-    cfg_off["v4_outreach"]["enabled"] = False
-    r_off = v4_outreach.check_v4_outreach_eligibility(in_wa_lead, cfg_off)
-    assert r_off["allowed"] is False
-    assert r_off["reason"] == "v4_outreach_disabled"
-
 
 def test_name_cleaning_and_evidence_extraction():
     cfg = _load_config()

@@ -1,13 +1,4 @@
-import pytest
-
-from core import pitch_generator
-
-
-@pytest.fixture(autouse=True)
-def _clean_rotator():
-    pitch_generator.reset_ai_rotator_state()
-    yield
-    pitch_generator.reset_ai_rotator_state()
+from core import v4_outreach
 
 
 def test_load_gemini_api_keys_dedupes_all_env_sources(monkeypatch):
@@ -21,6 +12,6 @@ def test_load_gemini_api_keys_dedupes_all_env_sources(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY_1", "secret-beta")
     monkeypatch.setenv("GEMINI_API_KEY_2", "secret-delta")
 
-    cfg = {"v3_ai_pitches": {"api_keys_env": "GEMINI_API_KEYS", "api_key_env": "GEMINI_API_KEY"}}
-    keys = pitch_generator.load_gemini_api_keys(cfg)
+    cfg = {"v4_outreach": {"api_keys_env": "GEMINI_API_KEYS", "api_key_env": "GEMINI_API_KEY"}}
+    keys = v4_outreach.load_gemini_api_keys(cfg)
     assert keys == ["secret-alpha", "secret-beta", "secret-gamma", "secret-delta"]

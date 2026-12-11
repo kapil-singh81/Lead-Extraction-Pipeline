@@ -4,141 +4,61 @@ Fallback Templates, Grounded Gemini Prompt Builder, Copy Validator & Execution.
 """
 
 import copy
+from datetime import datetime, timezone
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import sys
 import threading
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, pitch_generator
+from core import auditor
+from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 
 
-DEFAULT_V4_OUTREACH: Dict[str, Any] = {
-    "enabled": True,
-    "sender_name": "Kapil",
-    "models": [
-        "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-    ],
-    "min_reviews_for_claim": 30,
-    "limits": {
-        "max_subject_chars": 55,
-        "max_initial_email_words": 115,
-        "max_dm_words": 60,
-        "max_followup_words": 65,
-    },
-    "banned_subject_prefixes": ["re:", "fwd:", "fw:", "urgent:", "action required:"],
-    "banned_device_platform_nouns": [
-        "iphone",
-        "safari",
-        "google maps",
-        "android",
-        "macbook",
-        "chrome browser",
-    ],
-    "banned_ai_phrases": [
-        "hope this email finds you well",
-        "i hope you're doing well",
-        "i hope you are doing well",
-        "stumbled across",
-        "in today's digital landscape",
-        "game-changer",
-        "elevate your online presence",
-        "boost your revenue",
-        "unlock your potential",
-        "cutting-edge solution",
-        "synergy",
-    ],
-    "jargon_tokens": [
-        "dom",
-        "ttfb",
-        "lcp",
-        "cls",
-        "inp",
-        "viewport",
-        "html",
-        "css",
-        "javascript",
-        "px",
-        "ms",
-        "kb",
-        "mb",
-        "seo score",
-    ],
-    "cta_offers": {
-        "teardown": "60-second screen recording showing the exact issue we spotted on your site",
-        "concept": "quick homepage concept showing a cleaner, higher-converting version for your business",
-    },
-    "diagnoses": {
-        "paid_ad_conversion_leak": {
-            "cta_style": "teardown",
-            "day1_focus": "Paid ad traffic is landing on a page with verified conversion friction that drops ready buyers before they inquire.",
-            "followup1_focus": "Highlight a second verified friction point or missing proof element compounding ad drop-off.",
-            "followup2_focus": "Brief closing loop offering to send the short recording whenever timing makes sense.",
-        },
-        "ota_commission_leak": {
-            "cta_style": "teardown",
-            "day1_focus": "Booking CTA redirects direct visitors to a third-party OTA instead of capturing commission-free direct inquiries.",
-            "followup1_focus": "Direct group, repeat, or event inquiries leaking margin on every booking.",
-            "followup2_focus": "Short closing note leaving the offer open without pressure.",
-        },
-        "broken_booking_or_intake": {
-            "cta_style": "teardown",
-            "day1_focus": "Primary booking or inquiry path hits a verified blocker (dead link, login wall, oversized form, obscured button, or missing after-hours capture).",
-            "followup1_focus": "Mention a second verified gap (missing trust proof or contact mismatch) hurting mobile inquiries.",
-            "followup2_focus": "Short closing note offering the 60-second walkthrough if they want to see it.",
-        },
-        "luxury_perception_gap": {
-            "cta_style": "concept",
-            "day1_focus": "Strong real-world reputation sits behind a dated or generic website presentation that undercuts high-ticket positioning.",
-            "followup1_focus": "Point out a specific missing niche proof asset (gallery, portfolio, credentials, or client reviews).",
-            "followup2_focus": "Short closing loop offering to share a quick homepage concept anytime.",
-        },
-        "missing_closing_proof": {
-            "cta_style": "concept",
-            "day1_focus": "Website lacks specific niche closing proof buyers look for before reaching out.",
-            "followup1_focus": "Mention secondary mobile clarity or inquiry friction spotted on the page.",
-            "followup2_focus": "Short closing loop with zero pressure.",
-        },
-        "ssl_trust_warning": {
-            "cta_style": "teardown",
-            "day1_focus": "Visitors opening the website hit a browser security warning before the page loads.",
-            "followup1_focus": "Note how quickly prospective clients bounce when a security warning blocks the site.",
-            "followup2_focus": "Short closing note offering a quick breakdown of the fix.",
-        },
-        "parked_or_dead_site": {
-            "cta_style": "teardown",
-            "day1_focus": "Listed website domain currently lands on a dead or parked page instead of a live business site.",
-            "followup1_focus": "Strong reputation has nowhere online to capture prospective inquiries directly.",
-            "followup2_focus": "Short closing note offering a quick concept or fix walkthrough.",
-        },
-        "directory_only_upgrade": {
-            "cta_style": "concept",
-            "day1_focus": "Listed website sends prospects to a third-party directory or social profile instead of a dedicated brand website.",
-            "followup1_focus": "A dedicated site captures direct inquiries without competitor listings alongside it.",
-            "followup2_focus": "Short closing note offering a quick concept preview.",
-        },
-        "no_website_greenfield": {
-            "cta_style": "concept",
-            "day1_focus": "Established local reputation has no dedicated website yet to convert prospective clients comparing options.",
-            "followup1_focus": "Highlight simple mobile and direct-inquiry capture for prospects searching after hours.",
-            "followup2_focus": "Short closing note leaving the concept offer open.",
-        },
-    },
+_SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,80}$")
+_KEY_ERROR_REASONS = {
+    "API_KEY_INVALID",
+    "API_KEY_EXPIRED",
+    "API_KEY_SERVICE_BLOCKED",
+    "API_KEY_HTTP_REFERRER_BLOCKED",
+    "API_KEY_IP_ADDRESS_BLOCKED",
+}
+_DEFAULT_MODELS: Tuple[str, ...] = (
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
+_DEFAULT_LIMITS: Dict[str, int] = {
+    "max_subject_chars": 55,
+    "max_initial_email_words": 115,
+    "max_dm_words": 60,
+    "max_followup_words": 65,
 }
 
-_QUARANTINE_CONFIDENCES = {"geo_or_waf_blocked", "bot_blocked", "blank_capture"}
+
+def _load_root_v4_outreach_cfg() -> Dict[str, Any]:
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("v4_outreach"), dict):
+            return copy.deepcopy(data["v4_outreach"])
+    except Exception:
+        pass
+    return {}
+
+
+_BASE_V4_OUTREACH_CFG: Dict[str, Any] = _load_root_v4_outreach_cfg()
 _DEFAULT_PLAYBOOK_FALLBACK: Dict[str, str] = {
     "cta_style": "concept",
     "day1_focus": "Website presentation or inquiry path can convert local visitors more clearly.",
@@ -147,24 +67,168 @@ _DEFAULT_PLAYBOOK_FALLBACK: Dict[str, str] = {
 }
 
 
-def should_use_v4_outreach(
-    lead: Dict[str, Any],
-    config: Optional[Dict[str, Any]],
-) -> bool:
-    """Returns True only when v4_outreach is enabled in config and the lead has v4 lane or quarantine signals."""
-    if not isinstance(config, dict) or not isinstance(config.get("v4_outreach"), dict):
-        return False
-    if not bool(config["v4_outreach"].get("enabled", True)):
-        return False
-    lead_dict = lead if isinstance(lead, dict) else {}
-    has_lane = bool(str(lead_dict.get("lead_lane") or "").strip())
-    audit_conf = str(lead_dict.get("audit_confidence") or "").strip().lower()
-    return has_lane or (audit_conf in _QUARANTINE_CONFIDENCES)
+class GeminiAPIError(Exception):
+    """Sanitized error from Gemini API invocation."""
+
+    def __init__(
+        self,
+        message: str,
+        status_code: Optional[int] = None,
+        error_reason: Optional[str] = None,
+        is_key_error: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_reason = error_reason
+        self.is_key_error = is_key_error
+
+
+def _sanitize_secret_text(text: str, secrets: Optional[List[str]] = None) -> str:
+    cleaned = str(text or "")
+    for secret in secrets or []:
+        if secret and len(secret) >= 4:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+def load_gemini_api_keys(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """
+    Loads deduplicated Gemini API keys in priority order from environment variables:
+      1. Comma-separated list in `api_keys_env` (default GEMINI_API_KEYS)
+      2. Primary key in `api_key_env` (default GEMINI_API_KEY)
+      3. Numbered keys `{api_key_env}_1`, `{api_key_env}_2`, ... sorted numerically
+    Never reads keys from config.json.
+    """
+    outreach_cfg = (cfg or {}).get("v4_outreach") or {}
+    keys_env_name = str(outreach_cfg.get("api_keys_env") or "GEMINI_API_KEYS").strip()
+    single_env_name = str(outreach_cfg.get("api_key_env") or "GEMINI_API_KEY").strip()
+
+    raw_candidates: List[str] = []
+    multi_val = os.environ.get(keys_env_name, "")
+    if multi_val:
+        for part in multi_val.split(","):
+            tok = part.strip()
+            if tok:
+                raw_candidates.append(tok)
+
+    single_val = os.environ.get(single_env_name, "").strip()
+    if single_val:
+        raw_candidates.append(single_val)
+
+    numbered_pat = re.compile(rf"^{re.escape(single_env_name)}_(\d+)$")
+    numbered_matches: List[Tuple[int, str]] = []
+    for env_k, env_v in os.environ.items():
+        m = numbered_pat.match(env_k)
+        if m and env_v and env_v.strip():
+            numbered_matches.append((int(m.group(1)), env_v.strip()))
+    for _, val in sorted(numbered_matches, key=lambda item: item[0]):
+        raw_candidates.append(val)
+
+    deduped: List[str] = []
+    seen = set()
+    for k in raw_candidates:
+        if k not in seen:
+            seen.add(k)
+            deduped.append(k)
+    return deduped
+
+
+def normalize_model_choice(model_choice: Optional[str]) -> Optional[str]:
+    """Normalizes an explicit model choice; returns None for Auto/empty."""
+    raw = str(model_choice or "").strip()
+    if not raw or raw.lower() == "auto":
+        return None
+    if not _SAFE_MODEL_NAME_RE.match(raw):
+        raise GeminiAPIError("Invalid Gemini model selection.")
+    return raw
+
+
+def normalize_key_slot_choice(key_slot_choice: Optional[str], key_count: int) -> Optional[int]:
+    """Normalizes an explicit key slot ('key_1' or '1') to 0-based index; returns None for Auto/empty."""
+    raw = str(key_slot_choice or "").strip().lower()
+    if not raw or raw == "auto":
+        return None
+    m = re.match(r"^(?:key_)?(\d+)$", raw)
+    if not m:
+        raise GeminiAPIError(f"Invalid Gemini API key selection: '{raw}'.")
+    idx = int(m.group(1)) - 1
+    if idx < 0 or idx >= key_count:
+        raise GeminiAPIError(f"Selected Gemini API key slot 'key_{idx + 1}' is not configured.")
+    return idx
+
+
+def _parse_gemini_http_error(
+    http_err: urllib.error.HTTPError,
+    model: str,
+    api_key: str,
+) -> GeminiAPIError:
+    """Reads and sanitizes a Gemini HTTP error response to distinguish key errors from model/quota errors."""
+    code = getattr(http_err, "code", None)
+    raw_body = ""
+    try:
+        if hasattr(http_err, "read"):
+            raw_body = http_err.read().decode("utf-8", errors="replace")
+    except Exception:
+        raw_body = ""
+
+    api_msg = ""
+    api_status = ""
+    reason = ""
+    if raw_body:
+        try:
+            err_payload = json.loads(raw_body)
+            err_obj = err_payload.get("error") if isinstance(err_payload, dict) else None
+            if isinstance(err_obj, dict):
+                api_msg = str(err_obj.get("message") or "").strip()
+                api_status = str(err_obj.get("status") or "").strip()
+                details = err_obj.get("details")
+                if isinstance(details, list):
+                    for d in details:
+                        if isinstance(d, dict) and d.get("reason"):
+                            reason = str(d["reason"]).strip()
+                            break
+        except Exception:
+            api_msg = raw_body.strip()
+
+    safe_msg = _sanitize_secret_text(api_msg, [api_key])
+    lower_msg = safe_msg.lower()
+    is_key_error = (
+        code in (401, 403)
+        or reason in _KEY_ERROR_REASONS
+        or "api key not valid" in lower_msg
+        or "invalid api key" in lower_msg
+        or "api_key_invalid" in lower_msg
+    )
+
+    tag = reason or api_status
+    detail_parts = []
+    if tag:
+        detail_parts.append(tag)
+    if safe_msg:
+        concise = " ".join(safe_msg.split())
+        if len(concise) > 120:
+            concise = concise[:117] + "..."
+        detail_parts.append(concise)
+
+    suffix = f" ({': '.join(detail_parts)})" if detail_parts else ""
+    return GeminiAPIError(
+        f"Gemini API HTTP {code} on {model}{suffix}",
+        status_code=code,
+        error_reason=tag or None,
+        is_key_error=is_key_error,
+    )
 
 
 def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Deep-merges config['v4_outreach'] onto DEFAULT_V4_OUTREACH safely."""
-    merged = copy.deepcopy(DEFAULT_V4_OUTREACH)
+    """Deep-merges config['v4_outreach'] onto config.json defaults safely."""
+    merged: Dict[str, Any] = copy.deepcopy(_BASE_V4_OUTREACH_CFG)
+    merged.setdefault("sender_name", "Kapil")
+    merged.setdefault("models", list(_DEFAULT_MODELS))
+    merged.setdefault("min_reviews_for_claim", 30)
+    merged["limits"] = {**_DEFAULT_LIMITS, **(merged.get("limits") or {})}
+    merged.setdefault("cta_offers", {})
+    merged.setdefault("diagnoses", {})
+
     raw = (config or {}).get("v4_outreach")
     if not isinstance(raw, dict):
         return merged
@@ -186,19 +250,6 @@ def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return merged
 
 
-def _safe_parse_json_dict(value: Any) -> Dict[str, Any]:
-    if isinstance(value, dict):
-        return dict(value)
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = json.loads(value)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return {}
-    return {}
-
-
 def check_v4_outreach_eligibility(
     lead: Dict[str, Any],
     config: Optional[Dict[str, Any]] = None,
@@ -206,26 +257,14 @@ def check_v4_outreach_eligibility(
     require_contact: bool = True,
 ) -> Dict[str, Any]:
     """Evaluates whether a lead is eligible for v4 outreach generation under strict quarantine, lane, and contact rules."""
-    cfg = get_v4_outreach_cfg(config)
     lead_dict = lead if isinstance(lead, dict) else {}
 
     lead_lane = str(lead_dict.get("lead_lane") or "").strip()
     opportunity_diagnosis = str(lead_dict.get("opportunity_diagnosis") or "").strip()
     audit_confidence = str(lead_dict.get("audit_confidence") or "").strip().lower()
 
-    if not bool(cfg.get("enabled", True)):
-        return {
-            "allowed": False,
-            "can_override": False,
-            "reason": "v4_outreach_disabled",
-            "lead_lane": lead_lane,
-            "opportunity_diagnosis": opportunity_diagnosis,
-            "channel_mode": "email_first",
-            "contact_channel": "none",
-        }
-
     # Hard quarantine block (NEVER overridable)
-    if lead_lane == "lane_quarantine_blocked" or audit_confidence in _QUARANTINE_CONFIDENCES:
+    if lead_lane == "lane_quarantine_blocked" or audit_confidence in QUARANTINE_CONFIDENCES:
         return {
             "allowed": False,
             "can_override": False,
@@ -338,11 +377,11 @@ def extract_v4_evidence_packet(
     cfg = get_v4_outreach_cfg(config)
     lead_dict = lead if isinstance(lead, dict) else {}
 
-    conv_probe = _safe_parse_json_dict(lead_dict.get("conversion_probe_json"))
-    biz_blob = _safe_parse_json_dict(lead_dict.get("business_faults_json"))
-    audit_obj = _safe_parse_json_dict(lead_dict.get("audit_json"))
-    visual = _safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
-    ad_signals = _safe_parse_json_dict(lead_dict.get("ad_signals_json"))
+    conv_probe = safe_parse_json_dict(lead_dict.get("conversion_probe_json"))
+    biz_blob = safe_parse_json_dict(lead_dict.get("business_faults_json"))
+    audit_obj = safe_parse_json_dict(lead_dict.get("audit_json"))
+    visual = safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
+    ad_signals = safe_parse_json_dict(lead_dict.get("ad_signals_json"))
 
     visual_hygiene = biz_blob.get("visual_hygiene") if isinstance(biz_blob.get("visual_hygiene"), dict) else {}
     maps_cross_check = biz_blob.get("maps_cross_check") if isinstance(biz_blob.get("maps_cross_check"), dict) else {}
@@ -370,7 +409,7 @@ def extract_v4_evidence_packet(
     cta_style = str(playbook_base.get("cta_style") or "concept").strip().lower()
     if cta_style not in (cfg.get("cta_offers") or {}):
         cta_style = "concept"
-    cta_offers = cfg.get("cta_offers") or DEFAULT_V4_OUTREACH["cta_offers"]
+    cta_offers = cfg.get("cta_offers") or {}
     playbook = {
         **playbook_base,
         "cta_style": cta_style,
@@ -530,7 +569,7 @@ def validate_and_clean_v4_pitch(
 ) -> Dict[str, Any]:
     """Cleans benign formatting and deterministically validates outreach slots against v4 rules."""
     cfg = get_v4_outreach_cfg(config)
-    limits = cfg.get("limits") or DEFAULT_V4_OUTREACH["limits"]
+    limits = cfg.get("limits") or _DEFAULT_LIMITS
     ev = evidence_packet if isinstance(evidence_packet, dict) else {}
     raw_pitch = pitch_dict if isinstance(pitch_dict, dict) else {}
 
@@ -852,10 +891,10 @@ def build_v4_fallback_pitch(
     channel_mode: str = "email_first",
     config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Builds diagnosis-matched, contradiction-safe deterministic outreach aligned to core/pitch_generator.py schema."""
+    """Builds diagnosis-matched, contradiction-safe deterministic outreach."""
     cfg = get_v4_outreach_cfg(config)
     ev = evidence_packet if isinstance(evidence_packet, dict) else {}
-    limits = cfg.get("limits") or DEFAULT_V4_OUTREACH["limits"]
+    limits = cfg.get("limits") or _DEFAULT_LIMITS
 
     biz = re.sub(r"\s+", " ", str(ev.get("business_name") or "")).strip() or "your business"
     city = re.sub(r"\s+", " ", str(ev.get("city") or "")).strip()
@@ -1274,7 +1313,7 @@ def build_v4_outreach_prompt(
     """Builds a compact, deterministically grounded Gemini outreach prompt with strict negative guards."""
     cfg = get_v4_outreach_cfg(config)
     ev = evidence_packet if isinstance(evidence_packet, dict) else {}
-    limits = cfg.get("limits") or DEFAULT_V4_OUTREACH["limits"]
+    limits = cfg.get("limits") or _DEFAULT_LIMITS
 
     biz = str(ev.get("business_name") or "").strip() or "Business"
     city = str(ev.get("city") or "").strip()
@@ -1391,7 +1430,7 @@ def parse_v4_gemini_pitch_response(
     evidence_packet: Dict[str, Any],
     config: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Parses Gemini JSON response into the canonical pitch_generator.py schema, or returns None."""
+    """Parses Gemini JSON response into canonical outreach schema, or returns None."""
     ev = evidence_packet if isinstance(evidence_packet, dict) else {}
     cfg = get_v4_outreach_cfg(config)
     parsed: Any = None
@@ -1499,21 +1538,23 @@ def _next_key_start_offset(num_keys: int) -> int:
     return idx
 
 
-def _request_gemini_v4_outreach(
-    prompt: str,
-    config: Dict[str, Any],
+def request_gemini_json(
+    parts: List[Dict[str, Any]],
+    models: List[str],
+    config: Optional[Dict[str, Any]] = None,
+    timeout_sec: float = 30.0,
+    temperature: float = 0.4,
     model_override: Optional[str] = None,
     api_key_override: Optional[str] = None,
-) -> Tuple[Optional[str], Optional[str]]:
+    response_parser: Optional[Callable[[str], Any]] = None,
+    caller_label: str = "v4",
+) -> Tuple[Optional[Any], Optional[str]]:
     """
-    Calls Gemini REST generateContent across configured models with key rotation.
-    Reuses pitch_generator key/error/sanitizer helpers, skips dead keys (401/403),
-    rotates keys on retryable errors (429/5xx/timeout), and cascades models cleanly.
+    Shared Gemini REST generateContent helper across configured models and API keys.
+    Skips dead keys (401/403), rotates on retryable errors (429/5xx/timeout), and cascades models.
     """
     cfg = config or {}
-    outreach_cfg = get_v4_outreach_cfg(cfg)
-
-    loaded_keys = pitch_generator.load_gemini_api_keys(cfg)
+    loaded_keys = load_gemini_api_keys(cfg)
     override_key = str(api_key_override or "").strip()
     if override_key:
         keys: List[str] = [override_key] + [k for k in loaded_keys if k != override_key]
@@ -1521,31 +1562,20 @@ def _request_gemini_v4_outreach(
     else:
         keys = list(loaded_keys)
         if not keys:
-            logging.warning("v4 outreach generation skipped: no Gemini API keys configured.")
+            logging.warning("%s skipped: no Gemini API keys configured.", caller_label)
             return None, None
         start_offset = _next_key_start_offset(len(keys))
         rotated_keys = [keys[(start_offset + i) % len(keys)] for i in range(len(keys))]
 
-    base_models = [
-        str(m).strip()
-        for m in (outreach_cfg.get("models") or DEFAULT_V4_OUTREACH["models"])
-        if str(m).strip()
-    ]
-    if not base_models:
-        base_models = list(DEFAULT_V4_OUTREACH["models"])
-
+    base_models = [str(m).strip() for m in (models or _DEFAULT_MODELS) if str(m).strip()] or list(_DEFAULT_MODELS)
     override_model = str(model_override or "").strip()
-    if override_model:
-        models = [override_model] + [m for m in base_models if m != override_model]
-    else:
-        models = base_models
+    resolved_models = ([override_model] + [m for m in base_models if m != override_model]) if override_model else base_models
 
-    timeout_sec = float(outreach_cfg.get("timeout_sec", 30) or 30)
     payload_bytes = json.dumps(
         {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"parts": parts}],
             "generationConfig": {
-                "temperature": 0.4,
+                "temperature": temperature,
                 "responseMimeType": "application/json",
             },
         }
@@ -1554,37 +1584,32 @@ def _request_gemini_v4_outreach(
     dead_keys: Set[str] = set()
     last_error: Optional[str] = None
 
-    for model in models:
+    for model in resolved_models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for api_key in rotated_keys:
             if api_key in dead_keys:
                 continue
-
             req = urllib.request.Request(
                 url,
                 data=payload_bytes,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                },
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                with urllib.request.urlopen(req, timeout=float(timeout_sec or 30.0)) as resp:
                     raw = resp.read()
                 raw_body = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
             except urllib.error.HTTPError as http_err:
-                api_err = pitch_generator._parse_gemini_http_error(http_err, model, api_key)
-                last_error = pitch_generator._sanitize_secret_text(str(api_err), keys)
-                code = api_err.status_code
-                if api_err.is_key_error or code in (401, 403):
+                api_err = _parse_gemini_http_error(http_err, model, api_key)
+                last_error = _sanitize_secret_text(str(api_err), keys)
+                if api_err.is_key_error or api_err.status_code in (401, 403):
                     dead_keys.add(api_key)
                     continue
-                if code in (400, 404):
+                if api_err.status_code in (400, 404):
                     break
                 continue
             except Exception as exc:
-                last_error = pitch_generator._sanitize_secret_text(str(exc), keys)
+                last_error = _sanitize_secret_text(str(exc), keys)
                 continue
 
             try:
@@ -1592,19 +1617,123 @@ def _request_gemini_v4_outreach(
                 candidates = envelope.get("candidates") or []
                 content_parts = (candidates[0].get("content") or {}).get("parts") or []
                 raw_text = "".join(str(p.get("text") or "") for p in content_parts if isinstance(p, dict)).strip()
+                parsed_out = response_parser(raw_text) if (raw_text and response_parser is not None) else raw_text
             except Exception as exc:
-                last_error = pitch_generator._sanitize_secret_text(str(exc), keys)
-                raw_text = ""
+                last_error = _sanitize_secret_text(str(exc), keys)
+                parsed_out = None
 
-            if raw_text:
-                return raw_text, model
+            if parsed_out:
+                return parsed_out, model
 
-            last_error = f"Empty or malformed candidate envelope from {model}"
-            logging.warning("v4 outreach received empty/malformed envelope from %s; cascading.", model)
+            last_error = f"Empty or malformed response from {model}"
+            logging.warning("%s received empty/malformed response from %s; cascading.", caller_label, model)
             break
 
-    logging.warning("v4 outreach exhausted all models/keys: %s", last_error or "no valid response")
+    logging.warning("%s exhausted all models/keys: %s", caller_label, last_error or "no valid response")
     return None, None
+
+
+def _request_gemini_v4_outreach(
+    prompt: str,
+    config: Dict[str, Any],
+    model_override: Optional[str] = None,
+    api_key_override: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Calls shared Gemini REST JSON runner for v4 outreach."""
+    outreach_cfg = get_v4_outreach_cfg(config or {})
+    return request_gemini_json(
+        parts=[{"text": prompt}],
+        models=outreach_cfg.get("models") or list(_DEFAULT_MODELS),
+        config=config or {},
+        timeout_sec=float(outreach_cfg.get("timeout_sec", 30) or 30),
+        temperature=0.4,
+        model_override=model_override,
+        api_key_override=api_key_override,
+        caller_label="v4 outreach",
+    )
+
+
+def generate_ai_pitches_for_lead(
+    lead: Dict[str, Any],
+    cfg: Optional[Dict[str, Any]] = None,
+    screenshot_file_path: Optional[Path] = None,
+    preferred_model: Optional[str] = None,
+    preferred_key_slot: Optional[str] = None,
+    allow_modern_override: bool = False,
+    model_override: Optional[str] = None,
+    api_key_override: Optional[str] = None,
+    require_contact: bool = False,
+) -> Dict[str, Any]:
+    """
+    Single-lead AI outreach wrapper delegating directly to generate_v4_outreach()
+    with model/key slot validation and standard dashboard response envelope.
+    """
+    explicit_model = normalize_model_choice(preferred_model)
+    eff_model = str(model_override or "").strip() or explicit_model
+    keys = load_gemini_api_keys(cfg)
+    explicit_key_idx = normalize_key_slot_choice(preferred_key_slot, len(keys))
+    if api_key_override and str(api_key_override).strip():
+        eff_key: Optional[str] = str(api_key_override).strip()
+        key_slot_name = "override"
+    elif explicit_key_idx is not None:
+        eff_key = keys[explicit_key_idx]
+        key_slot_name = f"key_{explicit_key_idx + 1}"
+    else:
+        eff_key = None
+        key_slot_name = "auto"
+
+    v4_res = generate_v4_outreach(
+        lead,
+        cfg,
+        allow_modern_override=allow_modern_override,
+        require_contact=require_contact,
+        use_ai=True,
+        model_override=eff_model,
+        api_key_override=eff_key,
+    )
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if v4_res.get("blocked"):
+        can_ovr = bool(v4_res.get("can_override"))
+        err_msg = (
+            "Pitch blocked: site audit is quarantined. Re-audit cleanly before generating outreach."
+            if not can_ovr
+            else "Site marked Modern/Skipped. Click Override & Generate if you still want to pitch it."
+        )
+        return {
+            "ok": False,
+            "blocked": True,
+            "can_override": can_ovr,
+            "block_reason": v4_res.get("block_reason"),
+            "error": err_msg,
+            "lead_lane": v4_res.get("lead_lane"),
+            "opportunity_diagnosis": v4_res.get("opportunity_diagnosis"),
+            "channel_mode": v4_res.get("channel_mode"),
+            "model": None,
+            "key_slot": None,
+            "generated_at": now_iso,
+            "used_screenshot": False,
+            "source": "blocked",
+            "model_used": None,
+            "validation_fallback_reasons": [],
+            "pitches": None,
+        }
+
+    model_used = v4_res.get("model_used")
+    return {
+        "ok": True,
+        "blocked": False,
+        "model": model_used or "deterministic_v4_fallback",
+        "key_slot": key_slot_name if model_used else "fallback",
+        "generated_at": now_iso,
+        "used_screenshot": False,
+        "source": str(v4_res.get("source") or "gemini_v4"),
+        "model_used": model_used,
+        "validation_fallback_reasons": list(v4_res.get("validation_fallback_reasons") or []),
+        "lead_lane": v4_res.get("lead_lane"),
+        "opportunity_diagnosis": v4_res.get("opportunity_diagnosis"),
+        "channel_mode": v4_res.get("channel_mode"),
+        "pitches": v4_res.get("pitch"),
+    }
 
 
 def generate_v4_outreach(

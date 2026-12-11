@@ -9,17 +9,14 @@ import logging
 import os
 import re
 import sys
-import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
-import urllib.error
-import urllib.request
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, database, pitch_generator, v4_classifier
+from core import auditor, database, v4_classifier, v4_outreach
 
 
 def _load_default_visual_audit() -> Dict[str, Any]:
@@ -63,20 +60,6 @@ def get_v4_visual_audit_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                 if v is not None:
                     merged[k] = v
     return merged
-
-
-def _safe_parse_json_dict(raw_val: Any) -> Dict[str, Any]:
-    """Parses dict or JSON string safely into a dict, returning {} on invalid inputs."""
-    if isinstance(raw_val, dict):
-        return raw_val
-    if isinstance(raw_val, str) and raw_val.strip():
-        try:
-            parsed = json.loads(raw_val)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return {}
-    return {}
 
 
 def _file_exists_on_disk(raw_path: str) -> Optional[str]:
@@ -123,7 +106,7 @@ def is_eligible_for_v4_visual_audit(
 
     # 2. Cache Skip
     if va_cfg.get("skip_if_already_audited", True) and not force:
-        existing_vb = _safe_parse_json_dict(lead.get("visual_breakdown_json"))
+        existing_vb = v4_classifier.safe_parse_json_dict(lead.get("visual_breakdown_json"))
         if len(existing_vb) > 0:
             return _deny("already_audited")
 
@@ -135,7 +118,7 @@ def is_eligible_for_v4_visual_audit(
     else:
         if not str(lead.get("website_url") or "").strip():
             return _deny("no_website")
-        audit_dict = _safe_parse_json_dict(lead.get("audit_json"))
+        audit_dict = v4_classifier.safe_parse_json_dict(lead.get("audit_json"))
         if bool(lead.get("is_unreachable")) or bool(audit_dict.get("is_unreachable")):
             return _deny("legacy_unreachable")
         if bool(lead.get("is_bot_gated")) or bool(audit_dict.get("is_bot_gated")):
@@ -211,7 +194,7 @@ def _build_grounding_lines(lead: Dict[str, Any]) -> List[str]:
     if tech_stack and tech_stack.lower() != "unknown":
         lines.append(f"- Verified Tech Stack: {tech_stack}")
 
-    probe = _safe_parse_json_dict(lead.get("conversion_probe_json"))
+    probe = v4_classifier.safe_parse_json_dict(lead.get("conversion_probe_json"))
     if probe:
         probe_facts: List[str] = []
         if probe.get("has_valid_booking_iframe"):
@@ -234,7 +217,7 @@ def _build_grounding_lines(lead: Dict[str, Any]) -> List[str]:
         if probe_facts:
             lines.append(f"- Verified Conversion Probe: {', '.join(probe_facts[:4])}")
 
-    faults_blob = _safe_parse_json_dict(lead.get("business_faults_json"))
+    faults_blob = v4_classifier.safe_parse_json_dict(lead.get("business_faults_json"))
     raw_faults = faults_blob.get("faults")
     if isinstance(raw_faults, list):
         top_msgs: List[str] = []
@@ -516,21 +499,6 @@ def normalize_visual_audit_payload(
     }
 
 
-_RR_LOCK = threading.Lock()
-_RR_OFFSET = 0
-
-
-def _next_key_start_offset(num_keys: int) -> int:
-    """Thread-safe round-robin starting index across Gemini API keys."""
-    global _RR_OFFSET
-    if num_keys <= 1:
-        return 0
-    with _RR_LOCK:
-        idx = _RR_OFFSET % num_keys
-        _RR_OFFSET = (_RR_OFFSET + 1) % num_keys
-    return idx
-
-
 def _encode_screenshot_part(image_path: str) -> Optional[Dict[str, Any]]:
     """Reads an image file and encodes it into a Gemini REST inline_data part."""
     if not isinstance(image_path, str) or not image_path.strip():
@@ -568,92 +536,20 @@ def _request_gemini_visual_audit(
     image_parts: List[Dict[str, Any]],
     config: Optional[Dict[str, Any]],
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """
-    Calls Gemini REST multimodal generateContent across configured models with key rotation.
-    Skips dead keys (401/403) for the remainder of the call, rotates keys on 429/5xx/timeouts,
-    and falls through to the next model on malformed/empty JSON.
-    """
+    """Calls shared Gemini REST JSON runner with multimodal prompt/images for visual audit."""
     cfg = config or {}
     va_cfg = get_v4_visual_audit_cfg(cfg)
-
-    keys = pitch_generator.load_gemini_api_keys(cfg)
-    if not keys:
-        logging.warning("v4 visual audit skipped: no Gemini API keys configured.")
-        return None, None
-
     raw_models = va_cfg.get("models") or DEFAULT_V4_VISUAL_AUDIT["models"]
-    models = [str(m).strip() for m in raw_models if str(m).strip()]
-    if not models:
-        models = list(DEFAULT_V4_VISUAL_AUDIT["models"])
-
-    timeout_sec = float(va_cfg.get("timeout_sec", 30) or 30)
-    payload_bytes = json.dumps(
-        {
-            "contents": [{"parts": [{"text": prompt}, *image_parts]}],
-            "generationConfig": {
-                "temperature": 0.1,
-                "responseMimeType": "application/json",
-            },
-        }
-    ).encode("utf-8")
-
-    dead_keys: Set[str] = set()
-    start_offset = _next_key_start_offset(len(keys))
-    rotated_keys = [keys[(start_offset + i) % len(keys)] for i in range(len(keys))]
-    last_error: Optional[str] = None
-
-    for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        for api_key in rotated_keys:
-            if api_key in dead_keys:
-                continue
-
-            req = urllib.request.Request(
-                url,
-                data=payload_bytes,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                    raw = resp.read()
-                raw_body = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
-            except urllib.error.HTTPError as http_err:
-                api_err = pitch_generator._parse_gemini_http_error(http_err, model, api_key)
-                last_error = pitch_generator._sanitize_secret_text(str(api_err), keys)
-                code = api_err.status_code
-                if api_err.is_key_error or code in (401, 403):
-                    dead_keys.add(api_key)
-                    continue
-                if code in (400, 404):
-                    break
-                continue
-            except Exception as exc:
-                last_error = pitch_generator._sanitize_secret_text(str(exc), keys)
-                continue
-
-            try:
-                envelope = json.loads(raw_body)
-                candidates = envelope.get("candidates") or []
-                content_parts = (candidates[0].get("content") or {}).get("parts") or []
-                raw_text = "".join(str(p.get("text") or "") for p in content_parts if isinstance(p, dict))
-                normalized = normalize_visual_audit_payload(raw_text, cfg)
-            except Exception as exc:
-                last_error = pitch_generator._sanitize_secret_text(str(exc), keys)
-                normalized = None
-
-            if normalized is not None:
-                return normalized, model
-
-            last_error = f"Malformed or empty JSON response from {model}"
-            logging.warning("v4 visual audit received malformed JSON from %s; falling back to next model.", model)
-            break
-
-    logging.warning("v4 visual audit exhausted all models/keys: %s", last_error or "no valid response")
-    return None, None
+    models = [str(m).strip() for m in raw_models if str(m).strip()] or list(DEFAULT_V4_VISUAL_AUDIT["models"])
+    return v4_outreach.request_gemini_json(
+        parts=[{"text": prompt}, *image_parts],
+        models=models,
+        config=cfg,
+        timeout_sec=float(va_cfg.get("timeout_sec", 30) or 30),
+        temperature=0.1,
+        response_parser=lambda raw_text: normalize_visual_audit_payload(raw_text, cfg),
+        caller_label="v4 visual audit",
+    )
 
 
 def _persist_visual_breakdown(

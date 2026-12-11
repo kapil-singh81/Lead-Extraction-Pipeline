@@ -18,7 +18,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database, pitch_generator
+from core import database, v4_outreach
 
 
 DEFAULT_V4_HARDENING: Dict[str, Any] = {
@@ -359,7 +359,7 @@ def run_v4_preflight(
 
     configured_count = 0
     try:
-        keys = pitch_generator.load_gemini_api_keys(cfg_dict)
+        keys = v4_outreach.load_gemini_api_keys(cfg_dict)
         configured_count = sum(1 for k in (keys or []) if isinstance(k, str) and k.strip())
     except Exception:
         configured_count = 0

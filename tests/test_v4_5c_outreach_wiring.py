@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from core import pitch_generator
+from core import v4_outreach
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -55,7 +55,7 @@ def _v4_clean_pitch_json(subject: str, domain: str, body_detail: str) -> dict:
 
 def test_generate_ai_pitches_for_lead_v4_wiring(monkeypatch):
     cfg = _load_real_config()
-    monkeypatch.setattr(pitch_generator, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda *a, **kw: ["fake-key-1"])
 
     ota_lead = {
         "id": 11,
@@ -85,7 +85,7 @@ def test_generate_ai_pitches_for_lead_v4_wiring(monkeypatch):
             )
         ),
     )
-    ai_ota = pitch_generator.generate_ai_pitches_for_lead(ota_lead, cfg=cfg)
+    ai_ota = v4_outreach.generate_ai_pitches_for_lead(ota_lead, cfg=cfg)
     assert ai_ota["ok"] is True
     assert ai_ota["blocked"] is False
     assert ai_ota["source"] == "gemini_v4"

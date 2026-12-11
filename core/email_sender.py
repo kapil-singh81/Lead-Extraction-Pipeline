@@ -21,43 +21,32 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from core import database, v4_operations
 
-DEFAULT_V3_EMAIL_SENDER: Dict[str, Any] = {
-    "enabled": True,
-    "dry_run": False,
-    "default_smtp_host": "smtp.gmail.com",
-    "default_smtp_port": 465,
-    "default_use_ssl": True,
-    "timeout_seconds": 20,
-    "max_daily_sends_per_account": 35,
-    "duplicate_cooldown_hours": 24,
-    "max_attachments": 3,
-    "max_total_attachment_mb": 10,
-    "blocked_local_prefixes": [
-        "noreply",
-        "no-reply",
-        "donotreply",
-        "do-not-reply",
-        "mailer-daemon",
-        "postmaster",
-    ],
-    "blocked_domains": [
-        "wixpress.com",
-        "sentry.io",
-        "example.com",
-        "domain.com",
-        "email.com",
-    ],
-    "blocked_extensions": [
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".svg",
-        ".webp",
-        ".css",
-        ".js",
-    ],
-}
+
+def _load_root_email_sender_cfg() -> Dict[str, Any]:
+    fallback = {
+        "default_smtp_host": "smtp.gmail.com",
+        "default_smtp_port": 465,
+        "default_use_ssl": True,
+        "timeout_seconds": 20,
+        "max_daily_sends_per_account": 35,
+        "duplicate_cooldown_hours": 24,
+        "max_attachments": 3,
+        "max_total_attachment_mb": 10,
+        "blocked_local_prefixes": ["noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon", "postmaster"],
+        "blocked_domains": ["wixpress.com", "sentry.io", "example.com", "domain.com", "email.com"],
+        "blocked_extensions": [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js"],
+    }
+    try:
+        cfg_path = Path(__file__).resolve().parent.parent / "config.json"
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("v3_email_sender"), dict):
+            fallback.update(data["v3_email_sender"])
+    except Exception:
+        pass
+    return fallback
+
+
+_BASE_EMAIL_SENDER_CFG: Dict[str, Any] = _load_root_email_sender_cfg()
 
 _EMAIL_FORMAT_RE = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$")
 _HEADER_INJECTION_CHARS = ("\r", "\n", "\x00")
@@ -189,7 +178,7 @@ def load_smtp_accounts(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, A
     Loads single-inbox and numbered multi-inbox SMTP accounts strictly from env vars,
     deduplicated case-insensitively by email address.
     """
-    sender_cfg = (cfg or {}).get("v3_email_sender") or DEFAULT_V3_EMAIL_SENDER
+    sender_cfg = (cfg or {}).get("v3_email_sender") or _BASE_EMAIL_SENDER_CFG
     accounts: List[Dict[str, Any]] = []
     seen_users = set()
 
@@ -242,7 +231,7 @@ def validate_recipient_email(
     Validates a single recipient email address and rejects header-injection chars,
     multi-recipient strings, angle brackets, blocked prefixes/domains, and asset extensions.
     """
-    cfg = sender_cfg or DEFAULT_V3_EMAIL_SENDER
+    cfg = sender_cfg or _BASE_EMAIL_SENDER_CFG
     if not isinstance(email_addr, str):
         raise EmailSendError("Invalid recipient email address.")
 
@@ -261,7 +250,7 @@ def validate_recipient_email(
 
     blocked_prefixes = [
         str(p).strip().lower()
-        for p in (cfg.get("blocked_local_prefixes") or DEFAULT_V3_EMAIL_SENDER["blocked_local_prefixes"])
+        for p in (cfg.get("blocked_local_prefixes") or _BASE_EMAIL_SENDER_CFG["blocked_local_prefixes"])
         if str(p).strip()
     ]
     for prefix in blocked_prefixes:
@@ -270,7 +259,7 @@ def validate_recipient_email(
 
     blocked_domains = {
         str(d).strip().lower()
-        for d in (cfg.get("blocked_domains") or DEFAULT_V3_EMAIL_SENDER["blocked_domains"])
+        for d in (cfg.get("blocked_domains") or _BASE_EMAIL_SENDER_CFG["blocked_domains"])
         if str(d).strip()
     }
     if domain in blocked_domains or any(domain.endswith(f".{bd}") for bd in blocked_domains):
@@ -278,7 +267,7 @@ def validate_recipient_email(
 
     blocked_exts = [
         str(ext).strip().lower()
-        for ext in (cfg.get("blocked_extensions") or DEFAULT_V3_EMAIL_SENDER["blocked_extensions"])
+        for ext in (cfg.get("blocked_extensions") or _BASE_EMAIL_SENDER_CFG["blocked_extensions"])
         if str(ext).strip()
     ]
     if any(normalized.endswith(ext) for ext in blocked_exts):
@@ -321,7 +310,7 @@ def collect_lead_emails(
                     if isinstance(item, str) and item.strip():
                         candidates.append(item.strip())
 
-    cfg = sender_cfg or DEFAULT_V3_EMAIL_SENDER
+    cfg = sender_cfg or _BASE_EMAIL_SENDER_CFG
     out: List[str] = []
     seen = set()
     for cand in candidates:

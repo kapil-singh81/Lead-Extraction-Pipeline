@@ -1,112 +1,1283 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{% block title %}Lead Pipeline v4{% endblock %}</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Daily Lead Verification Cockpit{% endblock %}</title>
   <script src="/static/theme.js"></script>
-  <link rel="stylesheet" href="/static/style.css" />
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js"></script>
 </head>
 <body>
-  <div id="app-shell" class="app-shell">
-    <aside class="sidebar">
-      <div class="brand-row">
-        <a href="/?ws={{ ws.id }}" class="brand-mark">
-          <span class="brand-dot"></span>
-          <span class="hide-collapsed">Lead Pipeline v4</span>
-        </a>
-        <button id="sidebar-collapse-btn" type="button" class="btn btn-sm" title="Collapse sidebar">&#9776;</button>
+  <div id="app-container" class="app-container">
+    <script>
+      (function() {
+        try {
+          if (window.localStorage && localStorage.getItem('leadpipeline_sidebar_hidden') === '1') {
+            document.getElementById('app-container').classList.add('sidebar-desktop-hidden');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <!-- Sidebar -->
+    <aside id="app-sidebar" class="sidebar" aria-label="Site navigation">
+      <div class="brand">
+        <div class="brand-icon">⚡</div>
+        <div class="brand-text">
+          <h2>LeadPipeline</h2>
+          <span>Micro-CRM / WAL</span>
+        </div>
+        <button type="button"
+                id="btn-sidebar-collapse"
+                class="btn-sidebar-toggle btn-sidebar-panel-toggle"
+                onclick="toggleSidebarPanel()"
+                aria-controls="app-sidebar"
+                aria-expanded="true"
+                aria-label="Hide navigation panel"
+                title="Hide navigation panel">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="6.5" y1="3.5" x2="6.5" y2="14.5" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
       </div>
-      <div id="sidebar-lanes" hx-get="/partials/sidebar-lanes?ws={{ ws.id }}&lane={{ lane }}&country={{ country }}&industry={{ industry }}" hx-trigger="lanesUpdated from:body" hx-swap="innerHTML">
-        {% include "partials/_sidebar_lanes.html" %}
+
+      {% if active_workspace is defined and active_workspace %}
+      <div class="ws-sidebar-switcher">
+        <form method="GET" action="/workspace/switch" class="ws-switch-form">
+          <input type="hidden" name="next" value="{{ request.url.path if request is defined else '/' }}">
+          <label for="ws-select" class="ws-switch-label">Workspace</label>
+          <select id="ws-select"
+                  name="ws"
+                  class="ws-switch-select"
+                  onchange="this.form.submit()"
+                  aria-label="Active workspace database">
+            {% for ws_item in available_workspaces | default([]) %}
+            <option value="{{ ws_item.id }}" {% if ws_item.id == active_workspace.id %}selected{% endif %}>
+              {% if ws_item.kind == 'saved_sandbox' %}Sandbox: {{ ws_item.label }}{% elif ws_item.kind == 'temp_sandbox' %}Temp QA: {{ ws_item.label }}{% else %}{{ ws_item.label }}{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+        </form>
+        {% if active_workspace.kind == 'saved_sandbox' %}
+        <form method="POST" action="/workspace/merge-to-normal" class="ws-sidebar-merge-form">
+          <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+          <button type="submit" class="ws-sidebar-merge-btn" title="Merge non-duplicate leads into Normal DB">
+            Merge to Normal
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <nav class="nav-menu">
+        <a href="/" class="nav-item {% if active_nav == 'queue' %}active{% endif %}">
+          <span>🎯</span> Daily Queue
+        </a>
+        <a href="/followups" class="nav-item {% if active_nav == 'followups' %}active{% endif %}">
+          <span>🔔</span> Follow-Ups Today
+          {% set _fu_cnt = followups_due_today_count if followups_due_today_count is defined else get_followups_due_today_count() %}
+          <span class="nav-count-badge">{{ _fu_cnt }}</span>
+        </a>
+        <a href="/contacted" class="nav-item {% if active_nav == 'contacted' %}active{% endif %}">
+          <span>📞</span> Contacted Leads
+        </a>
+        <a href="/leads" class="nav-item {% if active_nav == 'leads' %}active{% endif %}">
+          <span>📋</span> All Stored Leads
+        </a>
+        <a href="/analytics" class="nav-item {% if active_nav == 'analytics' %}active{% endif %}">
+          <span>📈</span> Analytics
+        </a>
+      </nav>
+
+      <div>
+        {% block sidebar_breakdown %}
+        <div class="sidebar-section-title">Pipeline Breakdown</div>
+        <div id="sidebar-counts" class="stats-list">
+          {% include "partials/sidebar_counts.html" %}
+        </div>
+        {% endblock %}
+      </div>
+
+      <div class="ws-sidebar-footer">
+        <a href="/workspace/erase"
+           class="ws-erase-link {% if active_nav == 'workspace_erase' %}active{% endif %}"
+           title="Password-locked database erase">
+          <span>🔒</span> Erase DB...
+        </a>
       </div>
     </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
 
-    <div class="main-col">
-      <header class="topbar">
-        <div class="topbar-group">
-          <form method="post" action="/workspace/switch" style="display:inline-flex;align-items:center;gap:6px;">
-            <input type="hidden" name="next_url" value="/" />
-            <label for="ws-select" style="font-size:12px;color:var(--text-muted);">Workspace</label>
-            <select id="ws-select" name="workspace_id" class="select" onchange="this.form.submit()">
-              {% for item in workspaces %}
-                <option value="{{ item.id }}" {% if item.id == ws.id %}selected{% endif %}>
-                  {{ item.label }}{% if item.is_temp %} (Temp){% elif item.kind == 'saved_sandbox' %} (Saved){% endif %}
-                </option>
-              {% endfor %}
-            </select>
+    <!-- Main Wrapper -->
+    <main class="main-wrapper">
+      {% if active_workspace is defined and active_workspace and active_workspace.is_temp %}
+      <div class="ws-temp-banner" role="region" aria-label="Temporary Real-World QA Sandbox">
+        <div class="ws-temp-info">
+          <span class="ws-temp-pill">TEMP QA SANDBOX</span>
+          <span class="ws-temp-text">
+            Temporary Real-World QA DB — unsaved data deletes automatically when this session ends.
+          </span>
+        </div>
+        <div class="ws-temp-actions">
+          <form method="POST" action="/workspace/save-temp" class="ws-inline-form">
+            <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+            <input type="text"
+                   name="new_name"
+                   class="ws-inline-input"
+                   placeholder="e.g. austin_medspa_qa"
+                   required
+                   aria-label="Saved sandbox name">
+            <button type="submit" class="ws-btn ws-btn-save">Save DB</button>
           </form>
-          <span id="db-health-dot" class="health-dot" title="Checking DB WAL..."></span>
+          <form method="POST" action="/workspace/merge-to-normal" class="ws-inline-form">
+            <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+            <button type="submit" class="ws-btn ws-btn-merge">Merge to Normal</button>
+          </form>
+        </div>
+      </div>
+      {% endif %}
+      {% if ws_notice %}
+      <div class="ws-feedback-banner is-ok" role="status">{{ ws_notice }}</div>
+      {% elif ws_error %}
+      <div class="ws-feedback-banner is-err" role="alert">{{ ws_error }}</div>
+      {% endif %}
+      <header class="top-bar">
+        <button type="button"
+                id="btn-sidebar-toggle"
+                class="btn-sidebar-toggle btn-sidebar-corner-open"
+                onclick="toggleSidebarPanel()"
+                aria-controls="app-sidebar"
+                aria-expanded="false"
+                aria-label="Show navigation panel"
+                title="Show navigation panel">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="2" y="3" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="6.5" y1="3.5" x2="6.5" y2="14.5" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
+        <div class="page-heading">
+          <h1>{% block header_title %}Daily Verification Queue{% endblock %}</h1>
+          <p>{% block header_subtitle %}Inspect live audit results and confirm pitch angles before outreach{% endblock %}</p>
         </div>
 
-        <div class="topbar-group">
-          <div class="pill-switch" role="group" aria-label="Color mode">
-            <button type="button" data-theme-mode="light">Light</button>
-            <button type="button" data-theme-mode="dark">Dark</button>
+        <div class="top-bar-actions">
+          <div class="theme-switch-group" role="group" aria-label="Theme toggle switch">
+            <button type="button" class="theme-pill-btn" id="top-theme-btn-dark" onclick="setTheme('dark')" title="Switch to Dark Mode (Alt+D)">
+              <span>🌙</span> <span>Dark</span>
+            </button>
+            <button type="button" class="theme-pill-btn" id="top-theme-btn-light" onclick="setTheme('light')" title="Switch to Cream Light Mode (Alt+D)">
+              <span>☀️</span> <span>Light</span>
+            </button>
           </div>
-          <label class="temp-wrap" title="Color temperature (-100 cool to +100 warm)">
-            <span>Temp</span>
-            <input id="theme-temp-slider" type="range" min="-100" max="100" step="5" value="0" />
-            <span id="theme-temp-val" class="mono" style="min-width:30px;text-align:right;">0</span>
-            <button id="theme-temp-reset" type="button" class="btn btn-sm">0</button>
-          </label>
-          <button type="button" class="btn btn-sm" onclick="document.getElementById('shortcuts-modal').hidden=false" title="Keyboard shortcuts">?</button>
+
+          <div class="theme-control-dock" role="group" aria-label="Color temperature slider">
+            <div class="theme-slider-row">
+              <span class="theme-slider-label">Temp</span>
+              <span class="theme-slider-edge" aria-hidden="true">❄️</span>
+              <input type="range"
+                     id="theme-temperature-slider"
+                     class="theme-range-input track-temperature"
+                     min="-100"
+                     max="100"
+                     step="1"
+                     value="0"
+                     aria-label="Theme color temperature from cool to warm"
+                     title="Double-click to reset temperature to Neutral (0)"
+                     oninput="handleTemperatureSlider(this.value)"
+                     ondblclick="resetThemeTemperature()">
+              <span class="theme-slider-edge" aria-hidden="true">🔥</span>
+              <button type="button"
+                      class="theme-slider-readout btn-temp-reset"
+                      id="theme-temperature-value"
+                      onclick="resetThemeTemperature()"
+                      title="Click to reset temperature to Neutral (0)">0</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="progress-tracker">
+          {% block progress %}
+          {% set wal_ok = sqlite_wal_active if sqlite_wal_active is defined else is_sqlite_wal_active() %}
+          <div class="progress-widget">
+            <div class="progress-title">
+              <span id="wal-status-dot"
+                    class="wal-status-dot {{ 'is-active' if wal_ok else 'is-stopped' }}"
+                    title="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"
+                    aria-label="{{ 'SQLite WAL Active' if wal_ok else 'SQLite WAL Stopped' }}"></span>
+              <span>{{ done_today | default(0) }} / {{ daily_queue_size | default(80) }} Contacted Today</span>
+            </div>
+            <div class="progress-bar-bg">
+              {% set q_size = daily_queue_size | default(80) %}
+              {% set pct = [((done_today | default(0)) / q_size * 100) | round | int, 100] | min if q_size > 0 else 100 %}
+              <div class="progress-bar-fill" style="width: {{ pct }}%;"></div>
+            </div>
+          </div>
+          {% endblock %}
         </div>
       </header>
 
-      {% if not ws.allow_live_send %}
-        <div class="sandbox-banner">
-          <div>
-            <strong>Sandbox Mode ({{ ws.label }}):</strong> Live email sending is blocked here.
-          </div>
-          <div class="topbar-group">
-            {% if ws.is_temp %}
-              <form method="post" action="/workspace/save-temp" style="display:inline-flex;gap:6px;">
-                <input type="hidden" name="workspace_id" value="{{ ws.id }}" />
-                <input type="text" name="new_name" class="input" placeholder="Save sandbox name..." required style="width:170px;" />
-                <button type="submit" class="btn btn-sm">Save Sandbox</button>
-              </form>
-            {% endif %}
-            <form method="post" action="/workspace/merge-to-normal" style="display:inline;">
-              <input type="hidden" name="workspace_id" value="{{ ws.id }}" />
-              <button type="submit" class="btn btn-sm btn-primary">Merge &rarr; Normal</button>
-            </form>
-          </div>
-        </div>
-      {% endif %}
-
-      <main class="page-body">
+      <div class="content-container">
         {% block content %}{% endblock %}
-      </main>
-    </div>
-  </div>
-
-  <div id="lead-overlay" class="overlay-backdrop" data-overlay-close="1" hidden>
-    <div class="overlay-panel" onclick="event.stopPropagation()">
-      <div id="lead-overlay-body"></div>
-    </div>
-  </div>
-
-  <div id="email-modal-container"></div>
-
-  <div id="screenshot-lightbox" class="lightbox" data-lightbox-close="1" hidden>
-    <img id="lightbox-img" src="" alt="Full viewport screenshot preview" />
-  </div>
-
-  <div id="shortcuts-modal" class="modal-backdrop" hidden onclick="if(event.target===this)this.hidden=true">
-    <div class="modal-card" style="max-width:420px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h3 style="margin:0;">Keyboard Shortcuts</h3>
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('shortcuts-modal').hidden=true">Close</button>
       </div>
-      <div style="display:grid;gap:8px;font-size:13px;">
-        <div><kbd class="badge mono">Alt + D</kbd> Toggle Light / Dark mode</div>
-        <div><kbd class="badge mono">Esc</kbd> Close Lightbox / Email Modal / Lead Card</div>
-        <div><kbd class="badge mono">?</kbd> Open / Close Shortcuts</div>
+    </main>
+  </div>
+
+  <!-- Shared Slide-Over Lead Drawer Inspector (Kept outside .content-container so HTMX background refreshes keep drawer open) -->
+  <div id="lead-drawer" class="drawer-overlay" onclick="handleDrawerBackdropClick(event)">
+    <div class="drawer-panel">
+      <div id="lead-drawer-content">
+        <div style="padding: 48px; text-align: center; color: var(--text-muted);">
+          <div style="font-size: 28px; margin-bottom: 8px;">⏳</div>
+          <div>Loading complete lead data...</div>
+        </div>
       </div>
     </div>
   </div>
+
+  <!-- Shared Email Review & Confirm Modal (Step 8b) -->
+  <div id="email-confirm-modal" class="email-modal-backdrop" onclick="handleEmailModalBackdropClick(event)" role="dialog" aria-modal="true" aria-label="Review and confirm email">
+    <div class="email-modal-card">
+      <div id="email-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Shared Screenshot Lightbox Modal (Click outside frame or Esc to return) -->
+  <div id="screenshot-lightbox-modal" class="screenshot-lightbox-backdrop" onclick="handleScreenshotBackdropClick(event)" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <div class="screenshot-lightbox-frame" onclick="event.stopPropagation()">
+      <div class="screenshot-lightbox-header">
+        <span id="screenshot-lightbox-title" class="screenshot-lightbox-title">Mobile Screenshot</span>
+        <button type="button" class="screenshot-lightbox-close" onclick="closeScreenshotModal()" aria-label="Close screenshot preview">✕</button>
+      </div>
+      <div class="screenshot-lightbox-body">
+        <img id="screenshot-lightbox-img" src="" alt="Full website screenshot" class="screenshot-lightbox-img">
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // --- 4-Slot Swappable Pitch System & Interactive Telemetry ---
+    window.leadTrackedApproaches = window.leadTrackedApproaches || {};
+
+    function setTrackedPitch(leadId, approachKey) {
+      if (!leadId || !approachKey) return;
+      var cleanId = String(leadId).replace(/^drawer-/, '');
+      window.leadTrackedApproaches[cleanId] = approachKey;
+      try {
+        localStorage.setItem('tracked_pitch_' + cleanId, approachKey);
+      } catch (e) {}
+
+      var inputEl = document.getElementById('tracked-pitch-' + cleanId);
+      if (inputEl) inputEl.value = approachKey;
+      var drawerInputEl = document.getElementById('tracked-pitch-drawer-' + cleanId);
+      if (drawerInputEl) drawerInputEl.value = approachKey;
+    }
+
+    function getPitchesData(leadId) {
+      var dataScript = document.getElementById('pitches-data-' + leadId);
+      if (!dataScript) {
+        var cleanId = String(leadId).replace(/^drawer-/, '');
+        dataScript = document.getElementById('pitches-data-' + cleanId) ||
+                     document.getElementById('pitches-data-drawer-' + cleanId);
+      }
+      if (!dataScript) return null;
+      try {
+        return JSON.parse(dataScript.textContent);
+      } catch (e) {
+        console.error('Error parsing pitches data for', leadId, e);
+        return null;
+      }
+    }
+
+    function updateWhatsAppUrl(leadId, digits, text, title) {
+      var cleanId = String(leadId).replace(/^drawer-/, '');
+      var freshWaUrl = digits ? ('https://wa.me/' + digits + (text ? '?text=' + encodeURIComponent(text) : '')) : null;
+      if (!freshWaUrl) return;
+      var candidates = [
+        document.getElementById('btn-wa-launcher-' + leadId),
+        document.getElementById('btn-wa-launcher-' + cleanId),
+        document.getElementById('btn-wa-launcher-drawer-' + cleanId)
+      ];
+      candidates.forEach(function(btn) {
+        if (btn) {
+          btn.href = freshWaUrl;
+          if (title) btn.setAttribute('title', 'Launch WhatsApp with ' + title + ' message');
+        }
+      });
+    }
+
+    function markBackupPitchUsed(leadId) {
+      var cleanId = String(leadId || '').replace(/^drawer-/, '');
+      [
+        document.getElementById('use-backup-pitch-' + leadId),
+        document.getElementById('use-backup-pitch-' + cleanId),
+        document.getElementById('use-backup-pitch-drawer-' + cleanId)
+      ].forEach(function(el) {
+        if (el) el.value = '1';
+      });
+    }
+
+    function updatePitchWordCount(leadId, text) {
+      var countEl = document.getElementById('pitch-word-count-' + leadId);
+      if (!countEl) return;
+      var trimmed = (text || '').trim();
+      var words = trimmed ? trimmed.split(/\s+/).length : 0;
+      countEl.textContent = words + ' words • Zero Links';
+    }
+
+    function handleSlotTabClick(leadId, slotId) {
+      markBackupPitchUsed(leadId);
+      var data = getPitchesData(leadId);
+      if (!data || !data.slots || !data.slots[slotId]) return;
+
+      var tab = document.getElementById('tab-' + leadId + '-' + slotId);
+      if (!tab) return;
+      var variant = tab.getAttribute('data-active-variant') || 'primary';
+      var approachKey = data.slots[slotId][variant];
+      var approach = data.approaches ? data.approaches[approachKey] : null;
+      if (!approach) return;
+
+      // Update active styling on tabs container
+      var container = document.getElementById('slot-tabs-container-' + leadId);
+      if (container) {
+        container.querySelectorAll('.slot-tab-btn').forEach(function(btn) {
+          btn.classList.toggle('active', btn.id === tab.id);
+        });
+      }
+
+      // Update hidden tracked pitch input
+      setTrackedPitch(leadId, approachKey);
+
+      // Load pitch text into single textarea
+      var textarea = document.getElementById('pitch-textarea-' + leadId);
+      if (textarea) {
+        textarea.value = approach.text || '';
+      }
+
+      // Update dynamic WhatsApp link
+      updateWhatsAppUrl(leadId, data.digits, approach.text, approach.title);
+      updatePitchWordCount(leadId, approach.text);
+    }
+
+    function handleSlotSwapClick(leadId, slotId, event) {
+      if (event && event.stopPropagation) {
+        event.stopPropagation();
+      }
+
+      var data = getPitchesData(leadId);
+      if (!data || !data.slots || !data.slots[slotId]) return;
+
+      var tab = document.getElementById('tab-' + leadId + '-' + slotId);
+      if (!tab) return;
+
+      var currVariant = tab.getAttribute('data-active-variant') || 'primary';
+      var nextVariant = (currVariant === 'primary') ? 'alt' : 'primary';
+      tab.setAttribute('data-active-variant', nextVariant);
+
+      var slotDef = data.slots[slotId];
+      var nextLabel = slotDef[nextVariant + '_label'];
+      var swapTitle = 'Switch to ' + (nextVariant === 'primary' ? slotDef.alt_label : slotDef.primary_label);
+
+      // Update tab title
+      var titleEl = document.getElementById('slot-title-' + leadId + '-' + slotId);
+      if (titleEl) {
+        titleEl.textContent = nextLabel;
+      }
+      var swapBtn = tab.querySelector('.slot-swap-btn');
+      if (swapBtn) {
+        swapBtn.setAttribute('title', swapTitle);
+      }
+
+      // Trigger selection of this swapped approach
+      var approachKey = slotDef[nextVariant];
+      var approach = data.approaches ? data.approaches[approachKey] : null;
+      if (!approach) return;
+
+      // Update active tab class
+      var container = document.getElementById('slot-tabs-container-' + leadId);
+      if (container) {
+        container.querySelectorAll('.slot-tab-btn').forEach(function(btn) {
+          btn.classList.toggle('active', btn.id === tab.id);
+        });
+      }
+
+      setTrackedPitch(leadId, approachKey);
+      markBackupPitchUsed(leadId);
+
+      var textarea = document.getElementById('pitch-textarea-' + leadId);
+      if (textarea) {
+        textarea.value = approach.text || '';
+      }
+
+      updateWhatsAppUrl(leadId, data.digits, approach.text, approach.title);
+      updatePitchWordCount(leadId, approach.text);
+    }
+
+    function copyActivePitchToClipboard(leadId, btnElement) {
+      markBackupPitchUsed(leadId);
+      var textarea = document.getElementById('pitch-textarea-' + leadId);
+      if (!textarea) return;
+      var text = (textarea.value || '').trim();
+
+      var inputEl = document.getElementById('tracked-pitch-' + leadId) ||
+                    document.getElementById('tracked-pitch-' + String(leadId).replace(/^drawer-/, ''));
+      var approachKey = inputEl ? inputEl.value : 'naive_curiosity';
+
+      var cleanId = String(leadId).replace(/^drawer-/, '');
+      try {
+        fetch('/api/leads/' + cleanId + '/track-pitch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'pitch_type=' + encodeURIComponent(approachKey)
+        }).catch(function() {});
+      } catch (e) {}
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function() {
+          showCopySuccess(btnElement);
+        }).catch(function() {
+          fallbackCopyText(text, btnElement);
+        });
+      } else {
+        fallbackCopyText(text, btnElement);
+      }
+    }
+
+    function handleTextareaLiveInput(leadId, textareaEl) {
+      markBackupPitchUsed(leadId);
+      var digits = textareaEl.getAttribute('data-digits');
+      var text = textareaEl.value;
+      updateWhatsAppUrl(leadId, digits, text, 'Customized');
+      updatePitchWordCount(leadId, text);
+    }
+
+    function _findAiDmTextInRoot(root, prefixId, cleanId, isDrawer) {
+      if (!root) return '';
+      var el = root.querySelector('#ai-dm-sms-text-' + prefixId) ||
+               root.querySelector('#ai-dm-sms-text-' + (isDrawer ? ('drawer-' + cleanId) : cleanId)) ||
+               root.querySelector('.ai-dm-sms-source');
+      return el ? (el.textContent || '').trim() : '';
+    }
+
+    function _resolveWaDigits(btn) {
+      if (!btn) return '';
+      var digits = (btn.getAttribute('data-wa-digits') || '').trim();
+      if (!digits && btn.href) {
+        var match = btn.href.match(/wa\.me\/(\d+)/);
+        if (match) digits = match[1];
+      }
+      return digits;
+    }
+
+    function handleOpenWhatsAppClick(evt, btn, prefixId) {
+      if (!btn) return true;
+      var rawPrefix = String(prefixId || btn.getAttribute('data-lead-id') || '');
+      var cleanId = rawPrefix.replace(/^drawer-/, '');
+      var isDrawer = rawPrefix.indexOf('drawer-') === 0 || btn.getAttribute('data-is-drawer') === 'true';
+      var scopeRoot = btn.closest('.lead-card') || document.getElementById('lead-drawer-content') || document;
+      var digits = _resolveWaDigits(btn);
+
+      var existingAiDm = _findAiDmTextInRoot(scopeRoot, rawPrefix, cleanId, isDrawer);
+      if (existingAiDm) {
+        if (digits) {
+          btn.href = 'https://wa.me/' + digits + '?text=' + encodeURIComponent(existingAiDm);
+        }
+        btn.setAttribute('data-has-ai-dm', '1');
+        return true;
+      }
+
+      if (evt && evt.preventDefault) evt.preventDefault();
+      if (!cleanId) return false;
+      if (btn.dataset.generating === '1' || window.__aiPitchLockActive || Date.now() < (window.__aiPitchCooldownUntil || 0)) {
+        return false;
+      }
+
+      var cockpit = scopeRoot.querySelector('.pitch-cockpit-container');
+      var modelSel = scopeRoot.querySelector('#ai-model-select-' + rawPrefix) ||
+                     scopeRoot.querySelector('.ai-control-select[name="ai_model"]');
+      var keySel = scopeRoot.querySelector('#ai-key-select-' + rawPrefix) ||
+                   scopeRoot.querySelector('.ai-control-select[name="ai_key_slot"]');
+      var savedModel = '';
+      var savedKey = '';
+      try {
+        savedModel = localStorage.getItem('ai_pitch_model') || '';
+        savedKey = localStorage.getItem('ai_pitch_key_slot') || '';
+      } catch (e) {}
+      var modelVal = (modelSel && modelSel.value) || savedModel || 'auto';
+      var keyVal = (keySel && keySel.value) || savedKey || 'auto';
+
+      var labelEl = btn.querySelector('.wa-btn-label');
+      var origLabel = labelEl ? labelEl.textContent : btn.textContent;
+      btn.dataset.generating = '1';
+      btn.classList.add('is-generating');
+      btn.setAttribute('aria-busy', 'true');
+      if (labelEl) labelEl.textContent = '⏳ Generating AI DM...';
+
+      if (typeof window.__acquireAiPitchUiLock === 'function') {
+        window.__acquireAiPitchUiLock(cockpit || btn);
+      }
+
+      var formBody = new URLSearchParams();
+      formBody.set('is_drawer', isDrawer ? 'true' : 'false');
+      formBody.set('ai_model', modelVal);
+      formBody.set('ai_key_slot', keyVal);
+
+      fetch('/leads/' + encodeURIComponent(cleanId) + '/generate-ai-pitch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'HX-Request': 'true'
+        },
+        body: formBody.toString()
+      })
+        .then(function(resp) {
+          return resp.text().then(function(html) {
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return html;
+          });
+        })
+        .then(function(html) {
+          var parsedDoc = new DOMParser().parseFromString(html, 'text/html');
+          var newCockpit = parsedDoc.querySelector('.pitch-cockpit-container');
+          var generatedAiDm = _findAiDmTextInRoot(parsedDoc, rawPrefix, cleanId, isDrawer);
+
+          if (newCockpit && cockpit && cockpit.parentNode && document.body.contains(cockpit)) {
+            var replacement = document.importNode(newCockpit, true);
+            cockpit.parentNode.replaceChild(replacement, cockpit);
+            if (typeof htmx !== 'undefined' && htmx.process) {
+              htmx.process(replacement);
+            }
+            applySavedAiPitchPrefs(replacement);
+          }
+
+          if (generatedAiDm) {
+            var waUrl = digits
+              ? ('https://wa.me/' + digits + '?text=' + encodeURIComponent(generatedAiDm))
+              : btn.href;
+            if (document.body.contains(btn)) {
+              btn.href = waUrl;
+              btn.setAttribute('data-has-ai-dm', '1');
+            }
+            window.open(waUrl, '_blank', 'noopener,noreferrer');
+          }
+        })
+        .catch(function(err) {
+          console.error('Failed to generate AI DM before opening WhatsApp:', err);
+        })
+        .finally(function() {
+          if (document.body.contains(btn)) {
+            delete btn.dataset.generating;
+            btn.classList.remove('is-generating');
+            btn.removeAttribute('aria-busy');
+            if (labelEl) labelEl.textContent = origLabel;
+          }
+          if (typeof window.__releaseAiPitchUiLock === 'function') {
+            window.__releaseAiPitchUiLock();
+          }
+        });
+
+      return false;
+    }
+
+    function syncActiveTextareaToWa(btn, leadId) {
+      return handleOpenWhatsAppClick(null, btn, leadId);
+    }
+
+    function fallbackCopyText(text, btnElement) {
+      var textArea = document.createElement("textarea");
+      textArea.value = text;
+      textArea.style.position = "fixed";
+      textArea.style.left = "-999999px";
+      document.body.appendChild(textArea);
+      textArea.focus();
+      textArea.select();
+      try {
+        document.execCommand('copy');
+        showCopySuccess(btnElement);
+      } catch (err) {
+        console.error('Fallback copy error:', err);
+      }
+      document.body.removeChild(textArea);
+    }
+
+    function showCopySuccess(btnElement) {
+      if (!btnElement) return;
+      var originalHtml = btnElement.innerHTML;
+      btnElement.innerHTML = '<span>✓</span>';
+      btnElement.classList.add('copied');
+      btnElement.setAttribute('title', 'Copied to clipboard!');
+      setTimeout(function() {
+        btnElement.innerHTML = originalHtml;
+        btnElement.classList.remove('copied');
+        btnElement.setAttribute('title', 'Copy pitch to clipboard');
+      }, 1400);
+    }
+
+    // Drawer Client Management
+    function openDrawer() {
+      const content = document.getElementById('lead-drawer-content');
+      if (content) {
+        content.innerHTML = '<div style="padding: 48px; text-align: center; color: var(--text-muted);"><div style="font-size: 28px; margin-bottom: 8px;">⏳</div><div>Loading complete lead data...</div></div>';
+      }
+      const drawer = document.getElementById('lead-drawer');
+      if (drawer) {
+        drawer.classList.add('open');
+        document.body.style.overflow = 'hidden';
+      }
+    }
+
+    function closeDrawer() {
+      const drawer = document.getElementById('lead-drawer');
+      if (drawer) {
+        drawer.classList.remove('open');
+        document.body.style.overflow = '';
+      }
+    }
+
+    function handleDrawerBackdropClick(e) {
+      if (e.target.id === 'lead-drawer') {
+        closeDrawer();
+      }
+    }
+
+    function handleRowClick(e) {
+      // If user clicked a direct link or button inside the row, don't trigger the drawer
+      if (e.target.closest('a') || e.target.closest('button')) {
+        return;
+      }
+      openDrawer();
+    }
+
+    function syncSidebarAriaState() {
+      var container = document.getElementById('app-container');
+      var cornerBtn = document.getElementById('btn-sidebar-toggle');
+      var panelBtn = document.getElementById('btn-sidebar-collapse');
+      if (!container) return;
+      var isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+      var isOpen = isMobile
+        ? container.classList.contains('sidebar-mobile-open')
+        : !container.classList.contains('sidebar-desktop-hidden');
+      if (cornerBtn) {
+        cornerBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+      if (panelBtn) {
+        panelBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+    }
+
+    function toggleSidebarPanel() {
+      var container = document.getElementById('app-container');
+      if (!container) return;
+      var isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+      if (isMobile) {
+        container.classList.toggle('sidebar-mobile-open');
+      } else {
+        var nowHidden = container.classList.toggle('sidebar-desktop-hidden');
+        try {
+          if (window.localStorage) {
+            localStorage.setItem('leadpipeline_sidebar_hidden', nowHidden ? '1' : '0');
+          }
+        } catch (e) {}
+      }
+      syncSidebarAriaState();
+    }
+
+    function closeMobileSidebar() {
+      var container = document.getElementById('app-container');
+      if (!container) return;
+      container.classList.remove('sidebar-mobile-open');
+      syncSidebarAriaState();
+    }
+
+    document.addEventListener('DOMContentLoaded', syncSidebarAriaState);
+    window.addEventListener('resize', syncSidebarAriaState);
+
+    (function initWalStatusMonitor() {
+      if (window._walStatusMonitorAttached) return;
+      window._walStatusMonitorAttached = true;
+
+      function setWalDotState(isActive) {
+        var dot = document.getElementById('wal-status-dot');
+        if (!dot) return;
+        dot.classList.toggle('is-active', !!isActive);
+        dot.classList.toggle('is-stopped', !isActive);
+        var label = isActive ? 'SQLite WAL Active' : 'SQLite WAL Stopped';
+        dot.setAttribute('title', label);
+        dot.setAttribute('aria-label', label);
+      }
+
+      function pollWalHealth() {
+        if (document.hidden || typeof fetch === 'undefined') return;
+        fetch('/api/health', { cache: 'no-store' })
+          .then(function(res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function(data) {
+            setWalDotState(Boolean(data && data.ok && data.wal_active));
+          })
+          .catch(function() {
+            setWalDotState(false);
+          });
+      }
+
+      document.addEventListener('htmx:sendError', function() {
+        setWalDotState(false);
+      });
+      document.addEventListener('htmx:afterRequest', function(evt) {
+        if (evt.detail && evt.detail.successful) {
+          setWalDotState(true);
+        }
+      });
+      document.addEventListener('visibilitychange', function() {
+        if (!document.hidden) pollWalHealth();
+      });
+      setInterval(pollWalHealth, 15000);
+    })();
+
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') {
+        closeScreenshotModal();
+        closeMobileSidebar();
+        if (typeof closeRealWorldModal === 'function') closeRealWorldModal();
+        closeEmailModal();
+        closeDrawer();
+      }
+    });
+
+    function openScreenshotModal(triggerEl) {
+      if (!triggerEl) return;
+      var modal = document.getElementById('screenshot-lightbox-modal');
+      var img = document.getElementById('screenshot-lightbox-img');
+      var titleEl = document.getElementById('screenshot-lightbox-title');
+      var shotUrl = triggerEl.getAttribute('data-shot-url') || '';
+      var shotTitle = triggerEl.getAttribute('data-shot-title') || 'Mobile Screenshot';
+      if (img && shotUrl) {
+        img.src = shotUrl;
+        img.alt = shotTitle + ' mobile screenshot';
+      }
+      if (titleEl) {
+        titleEl.textContent = shotTitle;
+      }
+      if (modal) {
+        modal.classList.add('open');
+      }
+    }
+
+    function closeScreenshotModal() {
+      var modal = document.getElementById('screenshot-lightbox-modal');
+      if (modal) {
+        modal.classList.remove('open');
+      }
+    }
+
+    function handleScreenshotBackdropClick(e) {
+      if (e.target && e.target.id === 'screenshot-lightbox-modal') {
+        closeScreenshotModal();
+      }
+    }
+
+    function openEmailModal() {
+      var modal = document.getElementById('email-confirm-modal');
+      var body = document.getElementById('email-modal-body');
+      if (body) {
+        body.innerHTML = '<div class="email-modal-loading"><span class="ai-circle-spinner ai-modal-loading-spinner" aria-hidden="true"></span><div>Preparing email &amp; generating AI pitch...</div></div>';
+      }
+      if (modal) {
+        modal.classList.add('open');
+      }
+    }
+
+    function closeEmailModal() {
+      var modal = document.getElementById('email-confirm-modal');
+      if (modal) {
+        modal.classList.remove('open');
+      }
+    }
+
+    function handleEmailModalBackdropClick(e) {
+      if (e.target && e.target.id === 'email-confirm-modal') {
+        closeEmailModal();
+      }
+    }
+
+    function applyEmailModalPreset(btn) {
+      if (!btn) return;
+      var modalBody = document.getElementById('email-modal-body');
+      if (!modalBody) return;
+      var subjSrc = btn.querySelector('.preset-subj-src');
+      var bodySrc = btn.querySelector('.preset-body-src');
+      var subjInput = modalBody.querySelector('input[name="subject"]');
+      var bodyInput = modalBody.querySelector('textarea[name="body"]');
+      var stratInput = modalBody.querySelector('input[name="strategy"]');
+      var stratBadge = modalBody.querySelector('#modal-strategy-badge');
+
+      if (subjInput && subjSrc) subjInput.value = subjSrc.textContent.trim();
+      if (bodyInput && bodySrc) bodyInput.value = bodySrc.textContent.trim();
+      var nextStrat = btn.getAttribute('data-preset-strategy') || 'manual';
+      if (stratInput) stratInput.value = nextStrat;
+      if (stratBadge) stratBadge.textContent = nextStrat;
+
+      modalBody.querySelectorAll('.email-preset-pill').forEach(function(pill) {
+        pill.classList.toggle('active', pill === btn);
+      });
+      if (subjInput) {
+        modalBody.querySelectorAll('.email-subject-pill').forEach(function(sp) {
+          sp.classList.toggle('active', (sp.dataset.subject || '') === subjInput.value.trim());
+        });
+      }
+    }
+
+    function applyEmailSubjectOption(btn) {
+      if (!btn) return;
+      var modalBody = document.getElementById('email-modal-body');
+      if (!modalBody) return;
+      var subjInput = modalBody.querySelector('#modal-subject-input') || modalBody.querySelector('input[name="subject"]');
+      if (subjInput) {
+        subjInput.value = btn.dataset.subject || '';
+      }
+      modalBody.querySelectorAll('.email-subject-pill').forEach(function(pill) {
+        pill.classList.toggle('active', pill === btn);
+      });
+    }
+
+    function updateSelectedAttachmentNames(inputEl) {
+      var label = document.getElementById('modal-selected-files-list');
+      if (!label || !inputEl) return;
+      var files = Array.from(inputEl.files || []);
+      label.textContent = files.length ? files.map(function(f) { return f.name; }).join(', ') : 'No extra files selected';
+    }
+
+    function saveAiPitchPrefs(selectEl) {
+      if (!selectEl || !selectEl.name) return;
+      var storageKey = selectEl.name === 'ai_model' ? 'ai_pitch_model' : 'ai_pitch_key_slot';
+      try {
+        localStorage.setItem(storageKey, selectEl.value);
+      } catch (e) {}
+      document.querySelectorAll('.ai-control-select[name="' + selectEl.name + '"]').forEach(function(other) {
+        if (other !== selectEl) {
+          var hasOpt = Array.from(other.options).some(function(o) { return o.value === selectEl.value; });
+          if (hasOpt) other.value = selectEl.value;
+        }
+      });
+    }
+
+    function applySavedAiPitchPrefs(root) {
+      var scope = (root && root.querySelectorAll) ? root : document;
+      var savedModel = '';
+      var savedKey = '';
+      try {
+        savedModel = localStorage.getItem('ai_pitch_model') || '';
+        savedKey = localStorage.getItem('ai_pitch_key_slot') || '';
+      } catch (e) {}
+      scope.querySelectorAll('.ai-control-select[name="ai_model"]').forEach(function(sel) {
+        if (sel.getAttribute('data-explicit') !== '1' && savedModel) {
+          var hasOpt = Array.from(sel.options).some(function(o) { return o.value === savedModel; });
+          if (hasOpt) sel.value = savedModel;
+        }
+      });
+      scope.querySelectorAll('.ai-control-select[name="ai_key_slot"]').forEach(function(sel) {
+        if (sel.getAttribute('data-explicit') !== '1' && savedKey) {
+          var hasOpt = Array.from(sel.options).some(function(o) { return o.value === savedKey; });
+          if (hasOpt) sel.value = savedKey;
+        }
+      });
+    }
+
+    if (!window._aiPitchPrefsAttached) {
+      window._aiPitchPrefsAttached = true;
+      document.addEventListener('DOMContentLoaded', function() {
+        applySavedAiPitchPrefs(document);
+      });
+      document.addEventListener('htmx:configRequest', function(evt) {
+        var path = (evt.detail && evt.detail.path) || '';
+        if (path.indexOf('/email-modal') !== -1 && path.indexOf('/email-modal-ai') === -1) {
+          var params = evt.detail.parameters || {};
+          try {
+            var m = localStorage.getItem('ai_pitch_model');
+            var k = localStorage.getItem('ai_pitch_key_slot');
+            if (m && !params.ai_model) params.ai_model = m;
+            if (k && !params.ai_key_slot) params.ai_key_slot = k;
+          } catch (e) {}
+        }
+      });
+      document.addEventListener('htmx:afterSwap', function(evt) {
+        var swapTarget = evt.detail && evt.detail.target ? evt.detail.target : document;
+        applySavedAiPitchPrefs(swapTarget);
+        applyAiButtonCooldown();
+        if (window.__aiPitchLockActive) {
+          document.querySelectorAll('.ai-pitch-lock-inline').forEach(function(notice) {
+            notice.removeAttribute('hidden');
+          });
+        }
+        if (swapTarget && swapTarget.id === 'queue-card-container') {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+          var mw = document.querySelector('.main-wrapper');
+          if (mw) mw.scrollTop = 0;
+        }
+      });
+    }
+
+    (function initAiPitchLockController() {
+      if (window._aiPitchLockControllerAttached) return;
+      window._aiPitchLockControllerAttached = true;
+
+      var AI_PITCH_COOLDOWN_MS = 2500;
+      window.__aiPitchLockActive = false;
+      window.__aiPitchCooldownUntil = 0;
+      window.__aiPitchCooldownTimer = null;
+      var activeXhrs = new Set();
+
+      function isAiButton(elt) {
+        return !!(elt && elt.classList && (
+          elt.classList.contains('btn-ai-generate') ||
+          elt.classList.contains('btn-modal-ai-regen')
+        ));
+      }
+
+      function isUncachedWaAiTrigger(elt) {
+        return !!(elt && elt.classList && elt.classList.contains('btn-wa-launcher') && elt.getAttribute('data-has-ai-dm') !== '1');
+      }
+
+      function isAiPitchPath(path) {
+        if (!path) return false;
+        if (path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) {
+          return true;
+        }
+        if (path.indexOf('/email-modal') !== -1) {
+          return (
+            path.indexOf('preset=v2_email') === -1 &&
+            path.indexOf('preset=manual') === -1 &&
+            path.indexOf('preset=ai_email') === -1 &&
+            path.indexOf('preset=ai_followup_1') === -1 &&
+            path.indexOf('preset=ai_followup_2') === -1
+          );
+        }
+        return false;
+      }
+
+      function setAllAiButtonsDisabled(disabled, isCooldown) {
+        document.querySelectorAll('.btn-ai-generate, .btn-modal-ai-regen').forEach(function(btn) {
+          if (disabled) {
+            btn.disabled = true;
+            btn.setAttribute('aria-disabled', 'true');
+            if (isCooldown) {
+              btn.classList.add('is-cooldown');
+            }
+          } else {
+            btn.disabled = false;
+            btn.removeAttribute('aria-disabled');
+            btn.removeAttribute('aria-busy');
+            btn.classList.remove('is-generating', 'is-cooldown');
+          }
+        });
+        document.querySelectorAll('.btn-wa-launcher[data-has-ai-dm="0"]').forEach(function(waBtn) {
+          if (disabled) {
+            waBtn.setAttribute('aria-disabled', 'true');
+          } else if (waBtn.dataset.generating !== '1') {
+            waBtn.removeAttribute('aria-disabled');
+          }
+        });
+      }
+
+      function toggleInlineLockNotices(triggerElt, locked) {
+        document.querySelectorAll('.ai-pitch-lock-inline').forEach(function(notice) {
+          if (locked) {
+            notice.removeAttribute('hidden');
+          } else {
+            notice.setAttribute('hidden', '');
+          }
+        });
+        if (!locked || !triggerElt || !triggerElt.closest) return;
+        var container = triggerElt.closest('.ai-pitch-section, .email-modal-card, .pitch-cockpit-container');
+        if (container) {
+          var notice = container.querySelector('.ai-pitch-lock-inline');
+          if (notice) {
+            notice.removeAttribute('hidden');
+          }
+        }
+      }
+
+      window.applyAiButtonCooldown = function() {
+        if (window.__aiPitchLockActive) {
+          setAllAiButtonsDisabled(true, false);
+          return;
+        }
+        var remaining = window.__aiPitchCooldownUntil - Date.now();
+        if (remaining <= 0) {
+          setAllAiButtonsDisabled(false, false);
+          return;
+        }
+        setAllAiButtonsDisabled(true, true);
+        if (window.__aiPitchCooldownTimer) {
+          clearTimeout(window.__aiPitchCooldownTimer);
+        }
+        window.__aiPitchCooldownTimer = setTimeout(function() {
+          window.__aiPitchCooldownTimer = null;
+          if (!window.__aiPitchLockActive) {
+            setAllAiButtonsDisabled(false, false);
+          }
+        }, remaining);
+      };
+
+      function lockLeadPageForAiPitch(triggerElt) {
+        window.__aiPitchLockActive = true;
+        document.body.classList.add('ai-pitch-locked');
+        setAllAiButtonsDisabled(true, false);
+        if (isAiButton(triggerElt)) {
+          triggerElt.classList.add('is-generating');
+          triggerElt.setAttribute('aria-busy', 'true');
+        }
+        toggleInlineLockNotices(triggerElt, true);
+      }
+
+      function unlockLeadPageForAiPitch() {
+        window.__aiPitchLockActive = false;
+        document.body.classList.remove('ai-pitch-locked');
+        toggleInlineLockNotices(null, false);
+        window.__aiPitchCooldownUntil = Date.now() + AI_PITCH_COOLDOWN_MS;
+        window.applyAiButtonCooldown();
+      }
+
+      window.__acquireAiPitchUiLock = lockLeadPageForAiPitch;
+      window.__releaseAiPitchUiLock = unlockLeadPageForAiPitch;
+
+      // Prevent concurrent or rapid duplicate AI pitch requests across leads; allow lead switching freely.
+      document.addEventListener('click', function(evt) {
+        var aiBtn = evt.target && evt.target.closest ? evt.target.closest('.btn-ai-generate, .btn-modal-ai-regen') : null;
+        if (aiBtn) {
+          if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil || aiBtn.disabled) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            evt.stopImmediatePropagation();
+          }
+          return;
+        }
+        var waBtn = evt.target && evt.target.closest ? evt.target.closest('.btn-wa-launcher') : null;
+        if (waBtn && isUncachedWaAiTrigger(waBtn)) {
+          if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            evt.stopImmediatePropagation();
+          }
+        }
+      }, true);
+
+      document.addEventListener('htmx:confirm', function(evt) {
+        var detail = evt.detail || {};
+        var path = detail.path || '';
+        var elt = detail.elt;
+        if (window.__aiPitchLockActive) {
+          if (isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) {
+            evt.preventDefault();
+            return;
+          }
+        }
+        if ((isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1) && Date.now() < window.__aiPitchCooldownUntil) {
+          evt.preventDefault();
+        }
+      });
+
+      document.addEventListener('htmx:beforeRequest', function(evt) {
+        var detail = evt.detail || {};
+        var path = (detail.pathInfo && detail.pathInfo.requestPath) || '';
+        var elt = detail.elt;
+        var isExplicitAi = isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1;
+        if (!isExplicitAi) {
+          if (isAiPitchPath(path) && !window.__aiPitchLockActive && Date.now() >= window.__aiPitchCooldownUntil) {
+            if (detail.xhr) {
+              activeXhrs.add(detail.xhr);
+            }
+            lockLeadPageForAiPitch(elt);
+          }
+          return;
+        }
+        if (window.__aiPitchLockActive || Date.now() < window.__aiPitchCooldownUntil) {
+          evt.preventDefault();
+          return;
+        }
+        if (detail.xhr) {
+          activeXhrs.add(detail.xhr);
+        }
+        lockLeadPageForAiPitch(elt);
+      });
+
+      function handleAiRequestEnd(evt) {
+        var detail = evt.detail || {};
+        var xhr = detail.xhr;
+        if (xhr && activeXhrs.has(xhr)) {
+          activeXhrs.delete(xhr);
+          if (activeXhrs.size === 0) {
+            unlockLeadPageForAiPitch();
+          }
+          return;
+        }
+        if (!xhr && window.__aiPitchLockActive) {
+          activeXhrs.clear();
+          unlockLeadPageForAiPitch();
+        }
+      }
+
+      ['htmx:afterRequest', 'htmx:sendError', 'htmx:sendAbort', 'htmx:timeout', 'htmx:onLoadError', 'htmx:swapError'].forEach(function(evName) {
+        document.addEventListener(evName, handleAiRequestEnd);
+      });
+    })();
+
+    function refreshActiveQueueLeadCardInPlace() {
+      var queueCard = document.querySelector('#queue-card-container .lead-card[id^="lead-card-"]');
+      if (!queueCard) return false;
+      var activeId = queueCard.id.replace('lead-card-', '');
+      if (!activeId) return false;
+      htmx.ajax('GET', '/api/leads/' + activeId + '/card', {
+        target: '#lead-card-' + activeId,
+        swap: 'outerHTML'
+      });
+      return true;
+    }
+
+    document.body.addEventListener('aiPitchUpdated', function() {
+      if (typeof htmx === 'undefined') return;
+      var currentUrl = window.location.pathname + window.location.search;
+      if (!refreshActiveQueueLeadCardInPlace()) {
+        htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
+      }
+      var drawer = document.getElementById('lead-drawer');
+      var openMarker = document.querySelector('#lead-drawer-content [data-open-lead-id]');
+      if (drawer && drawer.classList.contains('open') && openMarker) {
+        var openId = openMarker.getAttribute('data-open-lead-id');
+        if (openId) {
+          htmx.ajax('GET', '/api/leads/' + openId + '/modal', { target: '#lead-drawer-content', swap: 'innerHTML' });
+        }
+      }
+    });
+
+    document.body.addEventListener('emailSent', function() {
+      if (typeof htmx === 'undefined') return;
+      var currentUrl = window.location.pathname + window.location.search;
+      if (!refreshActiveQueueLeadCardInPlace()) {
+        htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
+      }
+      htmx.ajax('GET', currentUrl, { target: '#sidebar-counts', select: '#sidebar-counts', swap: 'outerHTML' });
+      var drawer = document.getElementById('lead-drawer');
+      var openMarker = document.querySelector('#lead-drawer-content [data-open-lead-id]');
+      if (drawer && drawer.classList.contains('open') && openMarker) {
+        var openId = openMarker.getAttribute('data-open-lead-id');
+        if (openId) {
+          htmx.ajax('GET', '/api/leads/' + openId + '/modal', { target: '#lead-drawer-content', swap: 'innerHTML' });
+        }
+      }
+    });
+
+    // Lead Card & Drawer Edit & Action Helpers
+    function toggleLeadEdit(id) {
+      const panel = document.getElementById('edit-panel-' + id);
+      const viewContent = document.getElementById('card-view-content-' + id);
+      const triggerBtn = document.getElementById('btn-edit-trigger-' + id);
+      if (panel) {
+        const isHidden = (panel.style.display === 'none' || !panel.style.display);
+        panel.style.display = isHidden ? 'block' : 'none';
+        if (viewContent) {
+          viewContent.style.display = isHidden ? 'none' : 'block';
+        }
+        if (triggerBtn) {
+          triggerBtn.innerHTML = isHidden ? '<span>✕</span>' : '<span>✏️</span>';
+          triggerBtn.setAttribute('title', isHidden ? 'Close edit' : 'Edit business details');
+          triggerBtn.classList.toggle('active', isHidden);
+        }
+        if (isHidden) {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+    }
+
+    function toggleAddChannelPrompt(id) {
+      const box = document.getElementById('add-channel-box-' + id);
+      if (box) {
+        box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+      }
+    }
+
+    function submitStatusAction(leadId, stay, inGrid) {
+      const chEl = document.getElementById('sel-channel-' + leadId);
+      const actEl = document.getElementById('sel-status-' + leadId);
+      const outEl = document.getElementById('sel-outcome-' + leadId);
+      const notesEl = document.getElementById('txt-notes-' + leadId);
+      const pitchTypeEl = document.getElementById('tracked-pitch-' + leadId);
+      const textareaEl = document.getElementById('pitch-textarea-' + leadId);
+
+      const ch = chEl ? chEl.value : 'phone';
+      const act = actEl ? actEl.value : 'contacted';
+      const outcome = outEl ? outEl.value : 'sent';
+      const notes = notesEl ? notesEl.value : '';
+      const pitchType = pitchTypeEl ? pitchTypeEl.value : 'naive_curiosity';
+      const msgText = textareaEl ? textareaEl.value : '';
+
+      const targetSelector = (stay || inGrid) ? ('#lead-card-' + leadId) : '#queue-card-container';
+      const swapMode = (stay || inGrid) ? 'outerHTML' : 'innerHTML';
+
+      const vals = {
+        action: act,
+        channel: ch,
+        outcome: outcome,
+        notes: notes,
+        stay: stay ? 'true' : 'false',
+        pitch_type: pitchType,
+        message_text: msgText
+      };
+      if (inGrid) {
+        vals.in_grid = 'true';
+      }
+
+      htmx.ajax('POST', '/api/leads/' + leadId + '/action', {
+        target: targetSelector,
+        swap: swapMode,
+        values: vals
+      });
+    }
+
+    function toggleDrawerEdit(id) {
+      const panel = document.getElementById('drawer-edit-panel-' + id);
+      const viewContent = document.getElementById('drawer-view-content-' + id);
+      const triggerBtn = document.getElementById('btn-drawer-edit-trigger-' + id);
+      if (panel) {
+        const isHidden = (panel.style.display === 'none' || !panel.style.display);
+        panel.style.display = isHidden ? 'block' : 'none';
+        if (viewContent) {
+          viewContent.style.display = isHidden ? 'none' : 'block';
+        }
+        if (triggerBtn) {
+          triggerBtn.innerHTML = isHidden ? '<span>✕</span>' : '<span>✏️</span>';
+          triggerBtn.setAttribute('title', isHidden ? 'Close edit' : 'Edit business details');
+          triggerBtn.classList.toggle('active', isHidden);
+        }
+        if (isHidden) {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+    }
+
+    function toggleDrawerAddChannelPrompt(id) {
+      const box = document.getElementById('add-drawer-channel-box-' + id);
+      if (box) {
+        box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+      }
+    }
+
+    if (!window._drawerSyncAttached) {
+      window._drawerSyncAttached = true;
+      document.addEventListener('htmx:afterRequest', function (evt) {
+        if (evt.detail && evt.detail.successful && evt.detail.requestConfig && evt.detail.requestConfig.verb === 'post') {
+          const target = evt.detail.target;
+          if (target && (target.id === 'lead-drawer-content' || target.closest('#lead-drawer-content'))) {
+            if (typeof htmx !== 'undefined') {
+              const currentUrl = window.location.pathname + window.location.search;
+              htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
+              htmx.ajax('GET', currentUrl, { target: '#sidebar-counts', select: '#sidebar-counts', swap: 'outerHTML' });
+            }
+          }
+        }
+      });
+    }
+  </script>
 </body>
 </html>

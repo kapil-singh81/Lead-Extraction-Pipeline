@@ -1,151 +1,204 @@
 {% extends "base.html" %}
-{% block title %}Analytics &middot; Lead Pipeline v4{% endblock %}
+
+{% block title %}Pipeline Analytics | LeadPipeline{% endblock %}
+{% block header_title %}v4 Pipeline &amp; Conversion Analytics{% endblock %}
+{% block header_subtitle %}Cohort conversion by niche, v4 classification lane, diagnosis, and v4.6 enrichment yield{% endblock %}
+
 {% block content %}
-{% set sum_d = analytics.get('summary') or {} %}
-{% set by_ind = analytics.get('by_industry') or [] %}
-{% set by_lane = analytics.get('by_lane') or [] %}
-{% set by_diag = analytics.get('by_diagnosis') or [] %}
-{% set enr = analytics.get('enrichment_yield') or {} %}
-
-<div class="page-head">
-  <div>
-    <h1 class="page-title">v4 Funnel Analytics</h1>
-    <div style="font-size:13px;color:var(--text-secondary);">{{ ws.label }} &middot; Lead quality, outreach yield, and conversion funnel</div>
-  </div>
-  <div class="pill-switch" role="group" aria-label="Lookback window">
-    <a class="{% if not days %}is-active{% endif %}" href="/analytics?ws={{ ws.id }}&country={{ country }}">All Time</a>
-    <a class="{% if days == 30 %}is-active{% endif %}" href="/analytics?ws={{ ws.id }}&country={{ country }}&days=30">Last 30 Days</a>
-    <a class="{% if days == 7 %}is-active{% endif %}" href="/analytics?ws={{ ws.id }}&country={{ country }}&days=7">Last 7 Days</a>
-  </div>
-</div>
-
-<div class="kpi-grid">
-  <div class="kpi-card">
-    <span class="kpi-label">Total Leads</span>
-    <span class="kpi-val">{{ sum_d.get('total_leads', 0) }}</span>
-    <span class="kpi-sub">Stored in workspace</span>
-  </div>
-  <div class="kpi-card">
-    <span class="kpi-label">Audited</span>
-    <span class="kpi-val">{{ sum_d.get('audited_leads', 0) }}</span>
-    <span class="kpi-sub">3-layer site checks</span>
-  </div>
-  <div class="kpi-card">
-    <span class="kpi-label">Top-10 Selected</span>
-    <span class="kpi-val">{{ sum_d.get('top10_leads', 0) }}</span>
-    <span class="kpi-sub">Priority ranked cutoff</span>
-  </div>
-  <div class="kpi-card">
-    <span class="kpi-label">Contacted</span>
-    <span class="kpi-val">{{ sum_d.get('contacted_leads', 0) }}</span>
-    <span class="kpi-sub">Outreach started</span>
-  </div>
-  <div class="kpi-card">
-    <span class="kpi-label">Replied</span>
-    <span class="kpi-val">{{ sum_d.get('replied_leads', 0) }} <span style="font-size:14px;color:var(--ok);">({{ sum_d.get('reply_rate_pct', 0) }}%)</span></span>
-    <span class="kpi-sub">Reply conversion rate</span>
-  </div>
-  <a class="kpi-card" href="/followups?ws={{ ws.id }}">
-    <span class="kpi-label">Follow-Ups Today</span>
-    <span class="kpi-val" style="color:var(--accent);">{{ sum_d.get('followups_due_today', 0) }}</span>
-    <span class="kpi-sub">Open due queue &rarr;</span>
-  </a>
-</div>
-
-<div class="section-stack">
-  <div class="panel-surface">
-    <h3 class="panel-title">By Industry (US &amp; IN)</h3>
-    {% if by_ind %}
-      <div class="table-wrap" style="border:0;box-shadow:none;">
-        <table class="clean-table">
-          <thead>
-            <tr><th>Industry</th><th>Leads</th><th>Audited</th><th>Top-N</th><th>Contacted</th><th>Replied %</th><th>Quarantine %</th></tr>
-          </thead>
-          <tbody>
-            {% for row in by_ind %}
-              {% set q_pct = ((row.quarantined / row.total) * 100) | round(1) if row.total > 0 else 0 %}
-              <tr>
-                <td>
-                  <strong>{{ industry_labels.get(row.industry_key, row.industry_key | replace('_', ' ') | title) }}</strong>
-                  {% if industry_countries.get(row.industry_key) %}<span class="badge">{{ industry_countries.get(row.industry_key) }}</span>{% endif %}
-                </td>
-                <td class="mono">{{ row.total }}</td>
-                <td class="mono">{{ row.audited }}</td>
-                <td class="mono">{{ row.top10 }}</td>
-                <td class="mono">{{ row.contacted }}</td>
-                <td class="mono">{{ row.reply_rate_pct }}%</td>
-                <td class="mono">{{ q_pct }}%</td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+<div class="analytics-page-wrapper">
+  <!-- v4 30-Day Pipeline & Outreach Conversion Analytics -->
+  {% set v4 = v4_analytics | default({}) %}
+  {% set v4s = v4.summary | default({}) %}
+  {% set v4e = v4.enrichment_yield | default({}) %}
+  <section class="v4-analytics-section" aria-label="v4 Pipeline and 30-Day Conversion Analytics">
+    <div class="v4-analytics-header">
+      <div>
+        <h2>v4 Pipeline &amp; 30-Day Conversion Analytics</h2>
+        <span class="analytics-sub-meta">Cohort conversion by niche, v4 classification lane, diagnosis, and v4.6 enrichment yield</span>
       </div>
-    {% else %}
-      <p style="margin:0;color:var(--text-secondary);">No industry analytics available yet.</p>
-    {% endif %}
-  </div>
-
-  <div class="panel-surface">
-    <h3 class="panel-title">By v4 Lane</h3>
-    {% if sum_d.get('total_leads', 0) > 0 %}
-      <div class="table-wrap" style="border:0;box-shadow:none;">
-        <table class="clean-table">
-          <thead>
-            <tr><th>v4 Lane</th><th>Leads</th><th>Avg Opportunity Score</th><th>Contacted</th><th>Replied %</th></tr>
-          </thead>
-          <tbody>
-            {% for row in by_lane %}
-              <tr>
-                <td><span class="badge badge-accent">{{ row.lead_lane | replace('lane_', '') | replace('_', ' ') | title }}</span></td>
-                <td class="mono">{{ row.total }}</td>
-                <td class="mono">{{ row.avg_opportunity_score }}</td>
-                <td class="mono">{{ row.contacted }}</td>
-                <td class="mono">{{ row.reply_rate_pct }}%</td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+      <div class="v4-window-pills" role="group" aria-label="Lookback window filter">
+        <a href="/analytics" class="v4-window-pill{% if not active_days %} active{% endif %}">All Time</a>
+        <a href="/analytics?days=30" class="v4-window-pill{% if active_days == 30 %} active{% endif %}">Last 30 Days</a>
+        <a href="/analytics?days=7" class="v4-window-pill{% if active_days == 7 %} active{% endif %}">Last 7 Days</a>
       </div>
-    {% else %}
-      <p style="margin:0;color:var(--text-secondary);">No lane telemetry yet.</p>
-    {% endif %}
-  </div>
-
-  <div class="panel-surface">
-    <h3 class="panel-title">By Opportunity Diagnosis</h3>
-    {% if by_diag %}
-      <div class="table-wrap" style="border:0;box-shadow:none;">
-        <table class="clean-table">
-          <thead>
-            <tr><th>Diagnosis Angle</th><th>Leads</th><th>Contacted</th><th>Replied %</th></tr>
-          </thead>
-          <tbody>
-            {% for row in by_diag %}
-              <tr>
-                <td><span class="badge">{{ row.opportunity_diagnosis | replace('_', ' ') }}</span></td>
-                <td class="mono">{{ row.total }}</td>
-                <td class="mono">{{ row.contacted }}</td>
-                <td class="mono">{{ row.reply_rate_pct }}%</td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    {% else %}
-      <p style="margin:0;color:var(--text-secondary);">No diagnosis records yet.</p>
-    {% endif %}
-  </div>
-
-  <div class="panel-surface">
-    <h3 class="panel-title">v4.6 Contact Enrichment Yield</h3>
-    <div class="kpi-grid" style="margin:0;">
-      <div class="kpi-card"><span class="kpi-label">Leads Enriched</span><span class="kpi-val">{{ enr.get('leads_enriched', 0) }}</span></div>
-      <div class="kpi-card"><span class="kpi-label">From Homepage</span><span class="kpi-val">{{ enr.get('upgraded_from_homepage', 0) }}</span></div>
-      <div class="kpi-card"><span class="kpi-label">Tier 1/2 Emails</span><span class="kpi-val">{{ enr.get('tier1_2_found', 0) }}</span></div>
-      <div class="kpi-card"><span class="kpi-label">WA / IN Mobile</span><span class="kpi-val">{{ enr.get('whatsapp_or_mobile_recovered', 0) }}</span></div>
-      <div class="kpi-card"><span class="kpi-label">Dead MX Blocked</span><span class="kpi-val">{{ enr.get('dead_mx_blocked', 0) }}</span></div>
-      <div class="kpi-card"><span class="kpi-label">Subpages Fetched</span><span class="kpi-val">{{ enr.get('subpages_fetched_total', 0) }}</span></div>
     </div>
-  </div>
+
+    <div class="v4-summary-grid">
+      <div class="analytics-kpi-card v4-summary-card">
+        <span class="kpi-label">Total Leads</span>
+        <strong class="kpi-num">{{ v4s.total_leads | default(0) }}</strong>
+      </div>
+      <div class="analytics-kpi-card v4-summary-card">
+        <span class="kpi-label">Audited</span>
+        <strong class="kpi-num">{{ v4s.audited_leads | default(0) }}</strong>
+      </div>
+      <div class="analytics-kpi-card v4-summary-card">
+        <span class="kpi-label">Top-10 Selected</span>
+        <strong class="kpi-num">{{ v4s.top10_leads | default(0) }}</strong>
+      </div>
+      <div class="analytics-kpi-card v4-summary-card">
+        <span class="kpi-label">Contacted</span>
+        <strong class="kpi-num">{{ v4s.contacted_leads | default(0) }}</strong>
+      </div>
+      <div class="analytics-kpi-card v4-summary-card">
+        <span class="kpi-label">Replied</span>
+        <strong class="kpi-num">{{ v4s.replied_leads | default(0) }}</strong>
+        <span class="kpi-sub">{{ v4s.reply_rate_pct | default(0.0) }}% Reply Rate</span>
+      </div>
+      <a href="/followups" class="analytics-kpi-card v4-summary-card v4-kpi-link">
+        <span class="kpi-label">Follow-Ups Today</span>
+        <strong class="kpi-num" style="color: var(--accent-primary);">{{ v4s.followups_due_today | default(0) }}</strong>
+        <span class="kpi-sub">Open Follow-Ups →</span>
+      </a>
+    </div>
+
+    <div class="table-card analytics-section-card">
+      <div class="analytics-card-header">
+        <h2>By Industry (US &amp; India Niches)</h2>
+        <span class="analytics-sub-meta">Includes WAF / Bot quarantine rate per market</span>
+      </div>
+      <div style="overflow-x: auto;">
+        <table class="crm-table">
+          <thead>
+            <tr>
+              <th>Industry</th>
+              <th>Total</th>
+              <th>Audited</th>
+              <th>Top-10</th>
+              <th>Quarantined</th>
+              <th>Contacted</th>
+              <th>Replied</th>
+              <th>Reply %</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% if v4.by_industry %}
+              {% for row in v4.by_industry %}
+              <tr>
+                <td><strong>{{ row.industry_label | default(row.industry_key) }}</strong></td>
+                <td>{{ row.total | default(0) }}</td>
+                <td>{{ row.audited | default(0) }}</td>
+                <td>{{ row.top10 | default(0) }}</td>
+                <td>{{ row.quarantined | default(0) }} <span class="analytics-sub-meta">({{ row.quarantine_rate_pct | default(0.0) }}%)</span></td>
+                <td>{{ row.contacted | default(0) }}</td>
+                <td>{{ row.replied | default(0) }}</td>
+                <td><strong>{{ row.reply_rate_pct | default(0.0) }}%</strong></td>
+              </tr>
+              {% endfor %}
+            {% else %}
+              <tr>
+                <td colspan="8" style="text-align: center; color: var(--text-muted);">No leads recorded in this window.</td>
+              </tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="analytics-two-col">
+      <div class="table-card analytics-section-card">
+        <div class="analytics-card-header">
+          <h2>By v4 Lane</h2>
+          <span class="analytics-sub-meta">Score &amp; reply conversion across triage lanes</span>
+        </div>
+        <div style="overflow-x: auto;">
+          <table class="crm-table">
+            <thead>
+              <tr>
+                <th>Lane</th>
+                <th>Total</th>
+                <th>Avg Opportunity Score</th>
+                <th>Contacted</th>
+                <th>Replied</th>
+                <th>Reply %</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in v4.by_lane | default([]) %}
+              <tr>
+                <td><strong>{{ row.lane_label | default(row.lead_lane) }}</strong></td>
+                <td>{{ row.total | default(0) }}</td>
+                <td>{{ "%.2f"|format(row.avg_opportunity_score | default(0.0)) }}</td>
+                <td>{{ row.contacted | default(0) }}</td>
+                <td>{{ row.replied | default(0) }}</td>
+                <td><strong>{{ row.reply_rate_pct | default(0.0) }}%</strong></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="table-card analytics-section-card">
+        <div class="analytics-card-header">
+          <h2>By Opportunity Diagnosis</h2>
+          <span class="analytics-sub-meta">Conversion breakdown by diagnosed website flaw</span>
+        </div>
+        <div style="overflow-x: auto;">
+          <table class="crm-table">
+            <thead>
+              <tr>
+                <th>Diagnosis</th>
+                <th>Total</th>
+                <th>Contacted</th>
+                <th>Replied</th>
+                <th>Reply %</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% if v4.by_diagnosis %}
+                {% for row in v4.by_diagnosis %}
+                <tr>
+                  <td><strong>{{ row.diagnosis_label | default(row.opportunity_diagnosis) }}</strong></td>
+                  <td>{{ row.total | default(0) }}</td>
+                  <td>{{ row.contacted | default(0) }}</td>
+                  <td>{{ row.replied | default(0) }}</td>
+                  <td><strong>{{ row.reply_rate_pct | default(0.0) }}%</strong></td>
+                </tr>
+                {% endfor %}
+              {% else %}
+                <tr>
+                  <td colspan="5" style="text-align: center; color: var(--text-muted);">No v4 diagnoses recorded in this window.</td>
+                </tr>
+              {% endif %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-card analytics-section-card">
+      <div class="analytics-card-header">
+        <h2>v4.6 Contact Enrichment Yield</h2>
+        <span class="analytics-sub-meta">Deep subpage crawl, email tier upgrade, MX safety, and WhatsApp recovery</span>
+      </div>
+      <div class="v4-enrichment-grid">
+        <div class="v4-enrichment-stat">
+          <span class="kpi-label">Leads Enriched</span>
+          <strong>{{ v4e.leads_enriched | default(0) }}</strong>
+        </div>
+        <div class="v4-enrichment-stat">
+          <span class="kpi-label">Tier 1/2 Found</span>
+          <strong>{{ v4e.tier1_2_found | default(0) }}</strong>
+        </div>
+        <div class="v4-enrichment-stat">
+          <span class="kpi-label">Upgraded via Subpages</span>
+          <strong>{{ v4e.upgraded_from_homepage | default(0) }}</strong>
+        </div>
+        <div class="v4-enrichment-stat">
+          <span class="kpi-label">WhatsApp / Mobile Recovered</span>
+          <strong>{{ v4e.whatsapp_or_mobile_recovered | default(0) }}</strong>
+        </div>
+        <div class="v4-enrichment-stat">
+          <span class="kpi-label">Dead-MX Blocked</span>
+          <strong>{{ v4e.dead_mx_blocked | default(0) }}</strong>
+        </div>
+        <div class="v4-enrichment-stat">
+          <span class="kpi-label">Subpages Fetched</span>
+          <strong>{{ v4e.subpages_fetched_total | default(0) }}</strong>
+        </div>
+      </div>
+    </div>
+  </section>
 </div>
 {% endblock %}

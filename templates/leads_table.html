@@ -1,152 +1,366 @@
 {% extends "base.html" %}
-{% block title %}All Leads &middot; Lead Pipeline v4{% endblock %}
+
+{% block title %}Master Leads Archive | LeadPipeline{% endblock %}
+{% block header_title %}Master Leads Archive{% endblock %}
+{% block header_subtitle %}Complete permanent SQLite archive of harvested businesses, status and history{% endblock %}
+
 {% block content %}
-<div class="page-head">
-  <div>
-    <h1 class="page-title">All Leads Archive</h1>
-    <div style="font-size:13px;color:var(--text-secondary);">{{ ws.label }} &middot; {{ pagination.total }} matching leads</div>
-  </div>
-  <div class="pill-switch" role="group" aria-label="Layout toggle">
-    <a class="{% if view == 'table' %}is-active{% endif %}"
-       href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view=table">Table View</a>
-    <a class="{% if view == 'grid' %}is-active{% endif %}"
-       href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view=grid">Cards Grid</a>
-  </div>
-</div>
+<div class="archive-page-wrapper">
+  <!-- Toolbar: Filter Tabs + Search + View Mode Switcher -->
+  <div class="table-card">
+    <div class="table-filter-bar">
+      {% set tier_qs = ('&deal_tier=' ~ current_deal_tier) if (current_deal_tier and current_deal_tier != 'all') else '' %}
+      {% set t30_qs = ('&top10=1' if top10_only else '') ~ (('&industry=' ~ current_industry) if (current_industry and current_industry != 'all') else '') %}
+      {% set country_qs = ('&country=' ~ current_country) if (current_country and current_country != 'ALL') else '' %}
+      <!-- Status Tabs -->
+      <div class="status-tabs">
+        <a href="/leads?status=all{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'all' or not current_status %}active{% endif %}">
+          All ({{ stats.total | default(0) }})
+        </a>
+        <a href="/leads?status=outreach_ready{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'outreach_ready' %}active{% endif %}">
+          Outreach Ready ({{ stats.outreach_ready | default(0) }})
+        </a>
+        <a href="/leads?status=backup{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'backup' %}active{% endif %}">
+          Backup ({{ stats.backup | default(0) }})
+        </a>
+        <a href="/leads?status=contacted{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'contacted' %}active{% endif %}">
+          Contacted ({{ stats.contacted | default(0) }})
+        </a>
+        <a href="/leads?status=replied{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'replied' %}active{% endif %}">
+          Replied ({{ stats.replied | default(0) }})
+        </a>
+        <a href="/leads?status=deferred{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'deferred' %}active{% endif %}">
+          Deferred ({{ stats.deferred | default(0) }})
+        </a>
+        <a href="/leads?status=missing_info{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'missing_info' %}active{% endif %}">
+          Missing Info ({{ stats.missing_info | default(0) }})
+        </a>
+        <a href="/leads?status=disqualified{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'disqualified' %}active{% endif %}">
+          Disqualified ({{ stats.disqualified | default(0) }})
+        </a>
+        <a href="/leads?status=new{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+           class="tab-btn {% if current_status == 'new' %}active{% endif %}">
+          New ({{ stats.new | default(0) }})
+        </a>
+      </div>
 
-<div class="tab-strip">
-  {% for st_key, st_lbl in status_tabs %}
-    <a class="tab-chip {% if status == st_key %}is-active{% endif %}"
-       href="/leads?ws={{ ws.id }}&status={{ st_key }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}">
-      {{ st_lbl }} <span class="mono">{{ status_counts.get(st_key, 0) }}</span>
-    </a>
-  {% endfor %}
-</div>
+      <!-- Search & Controls -->
+      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <div class="ws-country-pills" role="group" aria-label="Filter leads by country">
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{{ tier_qs }}{{ t30_qs }}&country=ALL{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+             class="q-filter-pill v4-compact-control {% if not current_country or current_country == 'ALL' %}active{% endif %}"
+             style="text-decoration: none;">All</a>
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{{ tier_qs }}{{ t30_qs }}&country=US{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+             class="q-filter-pill v4-compact-control {% if current_country == 'US' %}active{% endif %}"
+             style="text-decoration: none;">US</a>
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{{ tier_qs }}{{ t30_qs }}&country=IN{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+             class="q-filter-pill v4-compact-control {% if current_country == 'IN' %}active{% endif %}"
+             style="text-decoration: none;">India</a>
+        </div>
+        <!-- Search Form -->
+        <form method="GET" action="/leads" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          {% if current_status %}
+            <input type="hidden" name="status" value="{{ current_status }}">
+          {% endif %}
+          {% if flaw_type %}
+            <input type="hidden" name="flaw_type" value="{{ flaw_type }}">
+          {% endif %}
+          {% if min_rating %}
+            <input type="hidden" name="min_rating" value="{{ min_rating }}">
+          {% endif %}
+          {% if current_country and current_country != 'ALL' %}
+            <input type="hidden" name="country" value="{{ current_country }}">
+          {% endif %}
+          {% if view_mode %}
+            <input type="hidden" name="view" value="{{ view_mode }}">
+          {% endif %}
+          <input type="text"
+                 name="search"
+                 class="search-input"
+                 placeholder="Search name, phone, domain, flaw..."
+                 value="{{ search | default('') }}">
+          <select name="channel" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()">
+            <option value="all" {% if current_channel == 'all' or not current_channel %}selected{% endif %}>All Channels</option>
+            <option value="whatsapp" {% if current_channel == 'whatsapp' %}selected{% endif %}>💬 WhatsApp</option>
+            <option value="phone" {% if current_channel == 'phone' %}selected{% endif %}>📞 Phone</option>
+            <option value="email" {% if current_channel == 'email' %}selected{% endif %}>✉️ Email</option>
+            <option value="form" {% if current_channel == 'form' %}selected{% endif %}>📝 Form</option>
+          </select>
+          <select name="lane" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()" aria-label="Filter leads by v4 lane">
+            <option value="all" {% if not active_lane or active_lane == 'all' %}selected{% endif %}>All Lanes</option>
+            <option value="active_v4" {% if active_lane == 'active_v4' %}selected{% endif %}>Actionable v4 ({{ v4_lane_counts.active_v4 if v4_lane_counts else 0 }})</option>
+            <option value="lane_prime_rebuild" {% if active_lane == 'lane_prime_rebuild' %}selected{% endif %}>Prime Rebuild ({{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts else 0 }})</option>
+            <option value="lane_conversion_fix" {% if active_lane == 'lane_conversion_fix' %}selected{% endif %}>Conversion Fix ({{ v4_lane_counts.lane_conversion_fix if v4_lane_counts else 0 }})</option>
+            <option value="lane_no_site_or_broken" {% if active_lane == 'lane_no_site_or_broken' %}selected{% endif %}>No-Site / Broken ({{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts else 0 }})</option>
+            <option value="lane_quarantine_blocked" {% if active_lane == 'lane_quarantine_blocked' %}selected{% endif %}>Quarantined ({{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts else 0 }})</option>
+            <option value="lane_skip_modern_or_locked" {% if active_lane == 'lane_skip_modern_or_locked' %}selected{% endif %}>Modern / Skipped ({{ v4_lane_counts.lane_skip_modern_or_locked if v4_lane_counts else 0 }})</option>
+          </select>
+          <select name="deal_tier" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()" aria-label="Filter by deal tier">
+            <option value="all" {% if current_deal_tier == 'all' or not current_deal_tier %}selected{% endif %}>All Tiers</option>
+            <option value="tier_1_rebuild" {% if current_deal_tier == 'tier_1_rebuild' %}selected{% endif %}>Tier 1 Rebuild</option>
+            <option value="tier_2_patch_only" {% if current_deal_tier == 'tier_2_patch_only' %}selected{% endif %}>Tier 2 Patch</option>
+            <option value="disqualified" {% if current_deal_tier == 'disqualified' %}selected{% endif %}>Disqualified</option>
+          </select>
+          <label class="q-filter-pill {% if top10_only %}active{% endif %}" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;">
+            <input type="checkbox" name="top10" value="1" {% if top10_only %}checked{% endif %} onchange="this.form.submit()" style="margin: 0;">
+            <span>Top-N Only</span>
+          </label>
+          {% if test_30day_industries %}
+          <select name="industry" class="search-input" style="padding: 6px 10px; width: auto;" onchange="this.form.submit()" aria-label="Filter by industry">
+            <option value="all" {% if current_industry == 'all' or not current_industry %}selected{% endif %}>All Industries</option>
+            {% for ind in test_30day_industries %}
+            <option value="{{ ind.industry_key }}" {% if current_industry == ind.industry_key %}selected{% endif %}>{{ ind.label }}</option>
+            {% endfor %}
+          </select>
+          {% endif %}
+          <button type="submit" class="btn-action" style="background: var(--bg-subtle); border: 1px solid var(--border-color);">
+            Filter
+          </button>
+          {% if search or (current_deal_tier and current_deal_tier != 'all') or top10_only or (current_industry and current_industry != 'all') or (current_country and current_country != 'ALL') %}
+            <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}&view={{ view_mode | default('table') }}"
+               class="btn-action"
+               style="text-decoration: none; background: transparent; border: 1px solid var(--border-color); color: var(--text-muted);">
+              Clear
+            </a>
+          {% endif %}
+        </form>
 
-<form class="filter-bar" method="get" action="/leads">
-  <input type="hidden" name="ws" value="{{ ws.id }}" />
-  <input type="hidden" name="status" value="{{ status }}" />
-  <input type="hidden" name="view" value="{{ view }}" />
-  <div class="pill-switch">
-    {% for cc, lbl in [('ALL', 'All'), ('US', 'US'), ('IN', 'India')] %}
-      <a class="{% if country == cc %}is-active{% endif %}"
-         href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ cc }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}">{{ lbl }}</a>
-    {% endfor %}
-  </div>
-  <input type="search" name="q" value="{{ q }}" class="input" placeholder="Search business, city, domain..." style="min-width:200px;" />
-  <select name="lane" class="select">
-    <option value="all" {% if lane == 'all' %}selected{% endif %}>All Lanes</option>
-    <option value="lane_prime_rebuild" {% if lane == 'lane_prime_rebuild' %}selected{% endif %}>Prime Rebuild</option>
-    <option value="lane_conversion_fix" {% if lane == 'lane_conversion_fix' %}selected{% endif %}>Conversion Fix</option>
-    <option value="lane_no_site_or_broken" {% if lane == 'lane_no_site_or_broken' %}selected{% endif %}>No-Site Separate</option>
-    <option value="lane_quarantine_blocked" {% if lane == 'lane_quarantine_blocked' %}selected{% endif %}>Quarantined</option>
-  </select>
-  <select name="industry" class="select">
-    <option value="ALL" {% if industry == 'ALL' %}selected{% endif %}>All Industries</option>
-    {% for key, spec in industries %}
-      <option value="{{ key }}" {% if industry == key %}selected{% endif %}>{{ spec.label or key }}</option>
-    {% endfor %}
-  </select>
-  <select name="channel" class="select">
-    <option value="all" {% if channel == 'all' %}selected{% endif %}>Any Channel</option>
-    <option value="email" {% if channel == 'email' %}selected{% endif %}>Has Email</option>
-    <option value="whatsapp" {% if channel == 'whatsapp' %}selected{% endif %}>Has WhatsApp</option>
-    <option value="form" {% if channel == 'form' %}selected{% endif %}>Has Form</option>
-  </select>
-  <select name="top_n" class="select">
-    <option value="all" {% if top_n == 'all' %}selected{% endif %}>All Ranked</option>
-    <option value="top10" {% if top_n == 'top10' %}selected{% endif %}>Top-N Only</option>
-  </select>
-  <button type="submit" class="btn btn-primary btn-sm">Apply</button>
-  <a class="btn btn-sm" href="/leads?ws={{ ws.id }}&view={{ view }}">Clear Filters</a>
-</form>
-
-{% if leads %}
-  {% if view == 'grid' %}
-    {% set card_context = 'grid' %}
-    <div class="cards-stack">
-      {% for lead in leads %}
-        {% set history = [] %}
-        {% include "partials/lead_card.html" %}
-      {% endfor %}
+        <!-- View Switcher -->
+        <div class="view-toggle-bar">
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
+             class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}"
+             title="Switch to compact tabular view">
+            <span>☰</span> Table View
+          </a>
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
+             class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}"
+             title="Switch to detailed cards grid view">
+            <span>▦</span> Cards Grid
+          </a>
+        </div>
+      </div>
     </div>
-  {% else %}
-    <div class="table-wrap">
-      <table class="clean-table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Business</th>
-            <th>Status</th>
-            <th>v4 Score</th>
-            <th>City / Industry</th>
-            <th>Website</th>
-            <th>Channels</th>
-            <th>Diagnosis &amp; Faults</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for lead in leads %}
-            <tr class="row-clickable" data-card-url="/api/leads/{{ lead.id }}/card?ws={{ ws.id }}&context=overlay">
-              <td class="mono">#{{ lead.id }}</td>
-              <td>
-                <strong>{{ lead.business_name }}</strong>
-                {% if lead.rating %}
-                  <div style="font-size:12px;color:var(--text-secondary);">&#9733; {{ lead.rating }} ({{ lead.review_count or 0 }})</div>
-                {% endif %}
-              </td>
-              <td><span class="badge">{{ lead.status or 'new' }}</span></td>
-              <td>
-                <div class="score-pill" style="display:inline-block;">{{ lead.deal_opportunity_score or lead.priority_score or 0 }}</div>
-                {% if lead.lead_lane %}
-                  <div style="margin-top:4px;"><span class="badge badge-accent">{{ lead.lead_lane | replace('lane_', '') | replace('_', ' ') }}</span></div>
-                {% endif %}
-              </td>
-              <td>
-                <div>{{ lead.city or '-' }}{% if lead.country_code %} ({{ lead.country_code }}){% endif %}</div>
-                <div style="font-size:12px;color:var(--text-secondary);">{{ lead.niche or lead.industry_key or '-' }}</div>
-              </td>
-              <td>
-                {% if lead.safe_website_url %}
-                  <a href="{{ lead.safe_website_url }}" target="_blank" rel="noopener">{{ lead.clean_domain or lead.safe_website_url }}</a>
-                {% else %}
-                  <span style="color:var(--text-muted);">No website</span>
-                {% endif %}
-              </td>
-              <td>
-                <div style="display:flex;flex-wrap:wrap;gap:4px;">
-                  {% if lead.best_email %}<span class="badge">Email</span>{% endif %}
-                  {% if lead.wa_digits %}<span class="badge">WhatsApp</span>{% endif %}
-                  {% if lead.safe_form_url %}<span class="badge">Form</span>{% endif %}
+
+    {% if view_mode == 'grid' %}
+      <!-- Detailed Cards Grid View for Master Leads -->
+      <div style="padding: 24px; background: var(--bg-main);">
+        <div class="all-cards-grid">
+          {% if leads %}
+            {% for grid_lead in leads %}
+              <div class="card-grid-item" id="grid-lead-{{ grid_lead.id }}">
+                <div class="grid-card-banner">
+                  <span class="grid-lead-num">#{{ loop.index }} • Lead ID #{{ grid_lead.id }}</span>
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <span class="status-badge {{ grid_lead.status }}">{{ grid_lead.status | replace('_', ' ') }}</span>
+                    <button class="btn-action"
+                            style="padding: 3px 8px; font-size: 11px; background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border-color);"
+                            hx-get="/api/leads/{{ grid_lead.id }}/modal"
+                            hx-target="#lead-drawer-content"
+                            hx-swap="innerHTML"
+                            onclick="openDrawer()">
+                      Slide-Out ↗
+                    </button>
+                  </div>
                 </div>
-              </td>
-              <td style="font-size:12px;max-width:260px;">
-                {% if lead.opportunity_diagnosis %}<span class="badge">{{ lead.opportunity_diagnosis | replace('_', ' ') }}</span>{% endif %}
-                {% if lead.faults %}<div style="color:var(--text-secondary);margin-top:4px;">{{ lead.faults[0] }}</div>{% endif %}
-              </td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  {% endif %}
+                {% set lead = grid_lead %}
+                {% set in_grid = true %}
+                {% include "partials/lead_card.html" %}
+              </div>
+            {% endfor %}
+          {% else %}
+            <div class="empty-queue-card" style="grid-column: 1 / -1;">
+              <div class="empty-icon">🔍</div>
+              <h2>No Leads Found</h2>
+              <p>No leads matched the current filter or search criteria.</p>
+            </div>
+          {% endif %}
+        </div>
+      </div>
 
-  <div class="pagination">
-    <span style="font-size:13px;color:var(--text-secondary);">
-      Page {{ pagination.page }} of {{ pagination.total_pages }} ({{ pagination.total }} total)
-    </span>
-    <div style="display:flex;gap:8px;">
-      {% if pagination.page > 1 %}
-        <a class="btn btn-sm" href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}&page={{ pagination.page - 1 }}">&larr; Prev</a>
-      {% endif %}
-      {% if pagination.page < pagination.total_pages %}
-        <a class="btn btn-sm" href="/leads?ws={{ ws.id }}&status={{ status }}&country={{ country }}&lane={{ lane }}&industry={{ industry }}&channel={{ channel }}&top_n={{ top_n }}&q={{ q }}&view={{ view }}&page={{ pagination.page + 1 }}">Next &rarr;</a>
-      {% endif %}
+    {% else %}
+      <!-- Compact CRM Table View with Slide-Over Drawer Trigger -->
+      <div style="overflow-x: auto;">
+        <table class="crm-table">
+          <thead>
+            <tr>
+              <th style="width: 50px;">ID</th>
+              <th style="width: 22%;">Business Name</th>
+              <th style="width: 110px;">Status</th>
+              <th style="width: 65px;">Score</th>
+              <th style="width: 14%;">City / Niche</th>
+              <th style="width: 18%;">Website</th>
+              <th style="width: 18%;">Contact Channels</th>
+              <th>Reason / Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% if leads %}
+              {% for lead in leads %}
+                <tr class="table-lead-row"
+                    id="row-lead-{{ lead.id }}"
+                    hx-get="/api/leads/{{ lead.id }}/modal"
+                    hx-target="#lead-drawer-content"
+                    hx-swap="innerHTML"
+                    onclick="handleRowClick(event)">
+                  <td style="font-family: monospace; color: var(--text-muted);">#{{ lead.id }}</td>
+                  <td>
+                    <strong style="color: var(--text-primary); font-size: 14px; display: block;">{{ lead.business_name }}</strong>
+                    {% if lead.rating and lead.rating > 0 %}
+                      <div class="tbl-rating-meta">★ {{ "%.1f"|format(lead.rating) }} ({{ lead.review_count | default(0) }})</div>
+                    {% endif %}
+                  </td>
+                  <td>
+                    <span class="status-badge {{ lead.status }}">{{ lead.status | replace('_', ' ') }}</span>
+                  </td>
+                  <td>
+                    <strong style="color: var(--accent-primary); font-size: 14px;">{{ lead.priority_score | default(0.0) }}</strong>
+                    {% if lead.deal_tier_label %}
+                    <div style="margin-top: 2px;">
+                      <span class="tier-badge tier-sm tier-{{ lead.deal_tier }}">{{ lead.deal_tier_label }}</span>
+                    </div>
+                    {% endif %}
+                    {% if lead.budget_score is not none and lead.redesign_score is not none %}
+                    <div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">B:{{ lead.budget_score }} R:{{ lead.redesign_score }}</div>
+                    {% endif %}
+                  </td>
+                  <td>
+                    <div>{{ lead.city | default('—') }}</div>
+                    <div style="font-size: 11px; color: var(--text-muted);">{{ lead.niche | default('') }}</div>
+                  </td>
+                  <td>
+                    {% if lead.website_url %}
+                      <a href="{{ lead.website_url | external_url }}"
+                         target="_blank"
+                         rel="noopener noreferrer"
+                         class="table-link"
+                         onclick="event.stopPropagation()">
+                        {{ lead.clean_domain | default('Visit Site') }} ↗
+                      </a>
+                    {% else %}
+                      <span style="color: var(--text-muted); font-size: 12px;">No Website</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {% if lead.clean_phone %}
+                      <div>
+                        <a href="tel:{{ lead.clean_phone }}"
+                           class="table-link"
+                           onclick="event.stopPropagation()">
+                          📞 {{ lead.clean_phone }}
+                        </a>
+                      </div>
+                    {% endif %}
+                    {% if lead.whatsapp_url %}
+                      <div style="font-size: 12px; margin-top: 2px;">
+                        <a href="{{ lead.whatsapp_url }}"
+                           target="_blank"
+                           class="table-link tbl-ch-wa"
+                           onclick="event.stopPropagation()">
+                          💬 WhatsApp
+                        </a>
+                      </div>
+                    {% endif %}
+                    {% if lead.facebook_url %}
+                      <div style="font-size: 12px; margin-top: 2px;">
+                        <a href="{{ lead.facebook_url | external_url }}"
+                           target="_blank"
+                           rel="noopener noreferrer"
+                           class="table-link tbl-ch-fb"
+                           onclick="event.stopPropagation()">
+                          📘 Facebook
+                        </a>
+                      </div>
+                    {% endif %}
+                    {% if lead.instagram_url %}
+                      <div style="font-size: 12px; margin-top: 2px;">
+                        <a href="{{ lead.instagram_url | external_url }}"
+                           target="_blank"
+                           rel="noopener noreferrer"
+                           class="table-link tbl-ch-ig"
+                           onclick="event.stopPropagation()">
+                          📸 Instagram
+                        </a>
+                      </div>
+                    {% endif %}
+                    {% if lead.dm_email or lead.generic_email %}
+                      <div style="font-size: 12px;">
+                        <a href="mailto:{{ lead.dm_email | default(lead.generic_email) }}"
+                           class="table-link"
+                           onclick="event.stopPropagation()">
+                          ✉️ {{ lead.dm_email | default(lead.generic_email) }}
+                        </a>
+                      </div>
+                    {% endif %}
+                    {% if lead.form_url %}
+                      <div style="font-size: 12px; margin-top: 2px;">
+                        <a href="{{ lead.form_url | external_url }}"
+                           target="_blank"
+                           rel="noopener noreferrer"
+                           class="table-link tbl-ch-form"
+                           onclick="event.stopPropagation()">
+                          📝 Form
+                        </a>
+                      </div>
+                    {% endif %}
+                    {% if not lead.clean_phone and not lead.dm_email and not lead.generic_email and not lead.whatsapp_url and not lead.facebook_url and not lead.instagram_url and not lead.form_url and not lead.dm_linkedin %}
+                      <span style="color: var(--text-muted); font-size: 12px;">No Direct Contact</span>
+                    {% endif %}
+                  </td>
+                  <td style="font-size: 12px; color: var(--text-secondary); max-width: 240px;">
+                    {% if lead.audit and lead.audit.flaw_labels and lead.audit.flaw_labels | length > 0 %}
+                      <span class="tbl-flaw-label">🚩 {{ lead.audit.flaw_labels[0] }}</span>
+                      {% if lead.audit.flaw_labels | length > 1 %}
+                        <small style="color: var(--text-muted);"> (+{{ (lead.audit.flaw_labels | length) - 1 }} more)</small>
+                      {% endif %}
+                    {% else %}
+                      {{ lead.status_reason | default(lead.manual_notes | default('—')) }}
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            {% else %}
+              <tr>
+                <td colspan="8" style="text-align: center; padding: 48px; color: var(--text-muted);">
+                  No leads match this filter criteria.
+                </td>
+              </tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+
+    {% set page_size = 50 %}
+    {% set total_pages = (((total_count | default(0)) - 1) // page_size + 1) if (total_count | default(0)) > 0 else 1 %}
+    <!-- Footer Stats / Pagination info -->
+    <div style="padding: 14px 20px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;">
+      <span>Showing {{ leads | length }} of {{ total_count | default(0) }} leads in archive</span>
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span>Page {{ page }} of {{ total_pages }}</span>
+        {% if page > 1 %}
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page - 1 }}"
+             class="btn-action"
+             style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
+            ← Prev
+          </a>
+        {% endif %}
+        {% if page < total_pages %}
+          <a href="/leads?status={{ current_status | default('all') }}{% if current_channel and current_channel != 'all' %}&channel={{ current_channel }}{% endif %}{% if flaw_type %}&flaw_type={{ flaw_type }}{% endif %}{% if min_rating %}&min_rating={{ min_rating }}{% endif %}{{ tier_qs }}{{ t30_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page + 1 }}"
+             class="btn-action"
+             style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
+            Next →
+          </a>
+        {% endif %}
+      </div>
     </div>
   </div>
-{% else %}
-  <div class="panel-surface" style="padding:36px;text-align:center;color:var(--text-secondary);">
-    No leads match these filters.
-  </div>
-{% endif %}
+</div>
 {% endblock %}

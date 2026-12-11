@@ -19,7 +19,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, classifier, database, pitch_generator
+from core import auditor, database, pitch_generator, v4_classifier
 
 
 def _load_default_visual_audit() -> Dict[str, Any]:
@@ -185,7 +185,7 @@ def _resolve_industry_meta(
     cfg = config or {}
     industry_key = str(lead.get("industry_key") or "").strip()
     if not industry_key:
-        industry_key = classifier.classify_target_industry(
+        industry_key = v4_classifier.classify_target_industry(
             str(lead.get("niche") or lead.get("search_query") or ""),
             str(lead.get("business_name") or ""),
             country_code,
@@ -266,7 +266,7 @@ def build_visual_audit_prompt(
     if raw_cc in {"US", "IN"}:
         country_code = raw_cc
     else:
-        country_code = "IN" if classifier._is_indian_lead(lead_dict, cfg) else "US"
+        country_code = "IN" if v4_classifier._is_indian_lead(lead_dict, cfg) else "US"
 
     industry_key, industry_label, niche_angle = _resolve_industry_meta(lead_dict, cfg, country_code)
 

@@ -88,13 +88,7 @@ def test_config_json_audit_and_scraper_pruning():
     # 2. user_data_dir normalized
     assert cfg["scraper_c1"]["user_data_dir"] == "data/chrome_lead_profile"
 
-    # 3. whatsapp_url removed from at_least_one_contact
-    contact_fields = cfg["queue"]["required_outreach_fields"]["at_least_one_contact"]
-    assert "whatsapp_url" not in contact_fields
-    assert "dm_email" in contact_fields
-    assert "clean_phone" in contact_fields
-
-    # 4. headless_args contains all 4 required Chromium flags
+    # 3. headless_args contains all 4 required Chromium flags
     headless_args = cfg["auditor"]["headless_args"]
     expected_flags = [
         "--disable-blink-features=AutomationControlled",

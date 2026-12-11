@@ -15,7 +15,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import classifier
+from core import v4_classifier
 from core.auditor_capture import _safe_close_async
 from core.auditor_gate0 import _extract_host, _get_v4_sub_cfg, _host_matches_domain_list
 
@@ -1352,7 +1352,7 @@ async def probe_primary_conversion_flow(
     # 4. Priority CTA matching
     is_in = (
         str(lead_dict.get("country_code") or "").strip().upper() == "IN"
-        or classifier._is_indian_lead(lead_dict, config)
+        or v4_classifier._is_indian_lead(lead_dict, config)
     )
     kw_us = [str(k).strip().lower() for k in (probe_cfg.get("cta_keywords_us") or []) if str(k).strip()]
     kw_in = [str(k).strip().lower() for k in (probe_cfg.get("cta_keywords_in") or []) if str(k).strip()]

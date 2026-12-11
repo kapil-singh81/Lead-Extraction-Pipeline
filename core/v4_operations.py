@@ -16,32 +16,21 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from core import database
+from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 
 
-DEFAULT_V4_OPERATIONS: Dict[str, Any] = {
-    "enabled": True,
-    "followup_offsets_days": [2, 3],
-    "daily_email_cap_per_sender": 40,
-    "min_send_interval_sec": 45,
-    "due_window_mode": "today_only",
-    "excluded_followup_channels": [
-        "form",
-        "form_filled",
-        "contact_form",
-        "contact_page",
-    ],
-    "suppressed_reasons": [
-        "replied",
-        "bounced",
-        "opted_out",
-        "disqualified",
-    ],
-    "quarantined_lanes": [
-        "lane_quarantine_blocked",
-    ],
-}
+def _load_root_v4_operations_cfg() -> Dict[str, Any]:
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("v4_operations"), dict):
+            return copy.deepcopy(data["v4_operations"])
+    except Exception:
+        pass
+    return {}
 
-_QUARANTINE_CONFIDENCES = {"geo_or_waf_blocked", "bot_blocked", "blank_capture"}
+
+_BASE_V4_OPERATIONS_CFG: Dict[str, Any] = _load_root_v4_operations_cfg()
 _ORDERED_V4_LANES = (
     "lane_prime_rebuild",
     "lane_conversion_fix",
@@ -53,8 +42,16 @@ _ORDERED_V4_LANES = (
 
 
 def get_v4_operations_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Deep-merges config['v4_operations'] onto DEFAULT_V4_OPERATIONS safely."""
-    merged = copy.deepcopy(DEFAULT_V4_OPERATIONS)
+    """Merges config['v4_operations'] onto config.json defaults safely."""
+    merged: Dict[str, Any] = copy.deepcopy(_BASE_V4_OPERATIONS_CFG)
+    merged.setdefault("followup_offsets_days", [2, 3])
+    merged.setdefault("daily_email_cap_per_sender", 40)
+    merged.setdefault("min_send_interval_sec", 45)
+    merged.setdefault("due_window_mode", "today_only")
+    merged.setdefault("excluded_followup_channels", ["form", "form_filled", "contact_form", "contact_page"])
+    merged.setdefault("suppressed_reasons", ["replied", "bounced", "opted_out", "disqualified"])
+    merged.setdefault("quarantined_lanes", ["lane_quarantine_blocked"])
+
     raw = (config or {}).get("v4_operations")
     if not isinstance(raw, dict):
         return merged
@@ -67,13 +64,6 @@ def get_v4_operations_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         elif v is not None:
             merged[k] = v
     return merged
-
-
-def should_use_v4_operations(config: Optional[Dict[str, Any]]) -> bool:
-    """Returns True only when v4_operations exists in config and enabled is truthy."""
-    if not isinstance(config, dict) or not isinstance(config.get("v4_operations"), dict):
-        return False
-    return bool(config["v4_operations"].get("enabled", True))
 
 
 def _resolve_iso_date(reference_date: Any = None) -> date:
@@ -111,7 +101,7 @@ def is_followup_eligible_channel(
     cfg = get_v4_operations_cfg(config)
     excluded = {
         _normalize_token(c)
-        for c in (cfg.get("excluded_followup_channels") or DEFAULT_V4_OPERATIONS["excluded_followup_channels"])
+        for c in (cfg.get("excluded_followup_channels") or [])
         if _normalize_token(c)
     }
     return norm not in excluded
@@ -138,7 +128,7 @@ def compute_followup_transition(
     norm_channel = _normalize_token(channel)
     suppressed_set = {
         _normalize_token(s)
-        for s in (cfg.get("suppressed_reasons") or DEFAULT_V4_OPERATIONS["suppressed_reasons"])
+        for s in (cfg.get("suppressed_reasons") or [])
         if _normalize_token(s)
     } | {"replied", "bounced", "opted_out", "disqualified"}
 
@@ -266,7 +256,7 @@ def _build_due_today_where(
 ) -> Tuple[str, List[Any]]:
     excluded = [
         _normalize_token(c)
-        for c in (cfg.get("excluded_followup_channels") or DEFAULT_V4_OPERATIONS["excluded_followup_channels"])
+        for c in (cfg.get("excluded_followup_channels") or [])
         if _normalize_token(c)
     ]
     where_clauses: List[str] = [
@@ -404,19 +394,6 @@ def get_sender_daily_stats(
                 pass
 
 
-def _safe_parse_json_dict(val: Any) -> Dict[str, Any]:
-    if isinstance(val, dict):
-        return val
-    if isinstance(val, str) and val.strip():
-        try:
-            parsed = json.loads(val)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return {}
-    return {}
-
-
 def check_send_safety(
     lead: Dict[str, Any],
     sender_email: str = "",
@@ -461,7 +438,7 @@ def check_send_safety(
     status_low = _normalize_token(lead_dict.get("status"))
     suppressed_set = {
         _normalize_token(s)
-        for s in (cfg.get("suppressed_reasons") or DEFAULT_V4_OPERATIONS["suppressed_reasons"])
+        for s in (cfg.get("suppressed_reasons") or [])
         if _normalize_token(s)
     } | {"replied", "bounced", "opted_out", "disqualified"}
     if sup_raw:
@@ -472,15 +449,15 @@ def check_send_safety(
     # 2. Quarantine check
     quarantined_lanes = {
         str(x).strip()
-        for x in (cfg.get("quarantined_lanes") or DEFAULT_V4_OPERATIONS["quarantined_lanes"])
+        for x in (cfg.get("quarantined_lanes") or ["lane_quarantine_blocked"])
         if str(x).strip()
     }
     audit_conf = str(lead_dict.get("audit_confidence") or "").strip().lower()
-    if str(lead_dict.get("lead_lane") or "").strip() in quarantined_lanes or audit_conf in _QUARANTINE_CONFIDENCES:
+    if str(lead_dict.get("lead_lane") or "").strip() in quarantined_lanes or audit_conf in QUARANTINE_CONFIDENCES:
         return _result(False, "quarantined_lead")
 
     # 3. Dead MX check
-    enrichment = _safe_parse_json_dict(lead_dict.get("contact_enrichment_json"))
+    enrichment = safe_parse_json_dict(lead_dict.get("contact_enrichment_json"))
     best_mx = str(enrichment.get("best_mx_status") or "").strip().lower()
     dead_mx_set = {
         str(e).strip().lower()
@@ -597,7 +574,7 @@ def compute_v4_analytics(
             or bool(str(item.get("followup_channel") or "").strip())
             or (lead_id is not None and int(lead_id) in outreach_lead_ids)
         )
-        is_quarantined = (raw_lane == "lane_quarantine_blocked") or (audit_conf in _QUARANTINE_CONFIDENCES)
+        is_quarantined = (raw_lane == "lane_quarantine_blocked") or (audit_conf in QUARANTINE_CONFIDENCES)
 
         if is_audited:
             audited_leads += 1
@@ -661,7 +638,7 @@ def compute_v4_analytics(
                 db_bucket["replied"] += 1
 
         # Enrichment yield
-        enr = _safe_parse_json_dict(item.get("contact_enrichment_json"))
+        enr = safe_parse_json_dict(item.get("contact_enrichment_json"))
         if enr:
             leads_enriched += 1
             if enr.get("upgraded_from_homepage"):

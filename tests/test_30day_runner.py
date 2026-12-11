@@ -307,7 +307,7 @@ def test_parse_city_spec_bracket_carry_forward_and_backup_city():
 
 
 def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp():
-    from core import classifier
+    from core import v4_classifier
 
     cfg = copy.deepcopy(_load_config())
 
@@ -353,8 +353,6 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
         },
     ]
 
-    from core import v4_classifier
-
     buckets = v4_classifier.select_v4_top_n(leads, top_n=1, config=cfg)
     selected = buckets["selected"]
     assert len(selected) == 1
@@ -372,7 +370,7 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
         "dm_email": None,
         "generic_email": None,
     }
-    assert classifier.extract_indian_whatsapp_url(in_lead, cfg) == "https://wa.me/919888001489"
+    assert v4_classifier.extract_indian_whatsapp_url(in_lead, cfg) == "https://wa.me/919888001489"
 
     # 3. US lead without email does not get auto WhatsApp
     us_lead = {
@@ -383,6 +381,6 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
         "dm_email": None,
         "generic_email": None,
     }
-    assert classifier.extract_indian_whatsapp_url(us_lead, cfg) is None
+    assert v4_classifier.extract_indian_whatsapp_url(us_lead, cfg) is None
 
 

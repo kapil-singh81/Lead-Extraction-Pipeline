@@ -97,7 +97,6 @@ def isolated_env(tmp_path, monkeypatch):
     database.init_db(db_path)
     cfg = _load_real_config()
     cfg["app"]["db_path"] = db_path
-    cfg["queue"]["daily_queue_size"] = 20
     cfg["email_sender"] = {
         "dry_run": True,
         "daily_cap": 15,

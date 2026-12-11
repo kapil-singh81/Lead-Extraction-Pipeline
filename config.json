@@ -28,21 +28,6 @@
       "googleadservices.com"
     ]
   },
-  "queue": {
-    "daily_queue_size": 80,
-    "required_outreach_fields": {
-      "require_business_name": true,
-      "require_completed_audit": true,
-      "at_least_one_contact": [
-        "dm_email",
-        "generic_email",
-        "clean_phone",
-        "form_url",
-        "facebook_url",
-        "instagram_url"
-      ]
-    }
-  },
   "v3_email_sender": {
     "enabled": true,
     "dry_run": false,
@@ -1134,7 +1119,6 @@
     }
   },
   "v4_classifier": {
-    "enabled": true,
     "top10_eligible_lanes": [
       "lane_prime_rebuild",
       "lane_conversion_fix"
@@ -1453,7 +1437,6 @@
     ]
   },
   "v4_operations": {
-    "enabled": true,
     "followup_offsets_days": [
       2,
       3

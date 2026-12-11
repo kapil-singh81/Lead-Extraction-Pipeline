@@ -533,49 +533,47 @@ def send_plain_text_email(
     for safe_name, payload, maintype, subtype in prepared_attachments:
         msg.add_attachment(payload, maintype=maintype, subtype=subtype, filename=safe_name)
 
-    v4_ops_active = v4_operations.should_use_v4_operations(config)
-    if v4_ops_active:
-        lead_dict: Dict[str, Any] = dict(lead) if isinstance(lead, dict) else {}
-        if not lead_dict and lead_id is not None:
-            try:
-                fetched = database.get_lead_by_id(int(lead_id), db_path=db_path)
-                if isinstance(fetched, dict):
-                    lead_dict = fetched
-            except Exception:
-                lead_dict = {"id": lead_id}
-        if msg["To"]:
-            lead_dict["email"] = msg["To"]
+    lead_dict: Dict[str, Any] = dict(lead) if isinstance(lead, dict) else {}
+    if not lead_dict and lead_id is not None:
+        try:
+            fetched = database.get_lead_by_id(int(lead_id), db_path=db_path)
+            if isinstance(fetched, dict):
+                lead_dict = fetched
+        except Exception:
+            lead_dict = {"id": lead_id}
+    if msg["To"]:
+        lead_dict["email"] = msg["To"]
 
-        stats = v4_operations.get_sender_daily_stats(sender_email, db_path=db_path)
-        secs_since_last: Optional[float] = None
-        if not allow_duplicate and not dry_run and stats.get("last_sent_at"):
-            try:
-                parsed_ts = datetime.fromisoformat(str(stats["last_sent_at"]).strip().replace("Z", "+00:00"))
-                if parsed_ts.tzinfo is None:
-                    parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
-                secs_since_last = max(0.0, (datetime.now(timezone.utc) - parsed_ts).total_seconds())
-            except Exception:
-                secs_since_last = None
+    stats = v4_operations.get_sender_daily_stats(sender_email, db_path=db_path)
+    secs_since_last: Optional[float] = None
+    if not allow_duplicate and not dry_run and stats.get("last_sent_at"):
+        try:
+            parsed_ts = datetime.fromisoformat(str(stats["last_sent_at"]).strip().replace("Z", "+00:00"))
+            if parsed_ts.tzinfo is None:
+                parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+            secs_since_last = max(0.0, (datetime.now(timezone.utc) - parsed_ts).total_seconds())
+        except Exception:
+            secs_since_last = None
 
-        safety = v4_operations.check_send_safety(
-            lead_dict,
-            sender_email=sender_email,
-            config=config,
-            sent_today_count=stats["sent_today"],
-            seconds_since_last_send=secs_since_last,
-            db_path=db_path,
-        )
-        if not safety.get("allowed"):
-            reason = str(safety.get("reason") or "send_blocked")
-            return {
-                "ok": False,
-                "success": False,
-                "sent": False,
-                "blocked": True,
-                "block_reason": reason,
-                "safety": safety,
-                "error": f"Send blocked ({reason}).",
-            }
+    safety = v4_operations.check_send_safety(
+        lead_dict,
+        sender_email=sender_email,
+        config=config,
+        sent_today_count=stats["sent_today"],
+        seconds_since_last_send=secs_since_last,
+        db_path=db_path,
+    )
+    if not safety.get("allowed"):
+        reason = str(safety.get("reason") or "send_blocked")
+        return {
+            "ok": False,
+            "success": False,
+            "sent": False,
+            "blocked": True,
+            "block_reason": reason,
+            "safety": safety,
+            "error": f"Send blocked ({reason}).",
+        }
 
     lock_conn = None
     if lead_id is not None:
@@ -625,7 +623,7 @@ def send_plain_text_email(
                 }
 
         if dry_run:
-            if lead_id is not None and v4_ops_active:
+            if lead_id is not None:
                 try:
                     v4_operations.record_lead_outreach_event(
                         int(lead_id),
@@ -673,7 +671,7 @@ def send_plain_text_email(
             safe_msg = _sanitize_secret(str(exc), password)
             raise EmailSendError(f"SMTP send failed via {sender_email}: {safe_msg}") from exc
 
-        if lead_id is not None and v4_ops_active:
+        if lead_id is not None:
             try:
                 v4_operations.record_lead_outreach_event(
                     int(lead_id),

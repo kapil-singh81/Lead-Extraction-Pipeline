@@ -18,7 +18,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database, classifier, contact_enrichment
+from core import database, v4_classifier, contact_enrichment
 
 from core.auditor_gate0 import (
     extract_emails,
@@ -785,7 +785,7 @@ async def audit_single_site(
                 v4_wa_links,
                 has_call_tracking_js=bool(conversion_probe.get("has_call_tracking_js")),
             )
-            resolved_industry_key = lead.get("industry_key") or classifier.classify_target_industry(
+            resolved_industry_key = lead.get("industry_key") or v4_classifier.classify_target_industry(
                 lead.get("niche") or lead.get("search_query") or "",
                 lead.get("business_name") or "",
                 lead.get("country_code") or lead.get("country") or "",
@@ -900,7 +900,7 @@ async def audit_single_site(
                 except Exception as enrich_exc:
                     logging.warning("v4 contact enrichment skipped for lead #%s: %s", lead_id, enrich_exc)
 
-            status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
+            status, status_reason, priority_score = v4_classifier.classify_lead_v4(lead_enriched, audit_payload, config)
             if _should_preserve_status(lead):
                 status = lead["status"]
                 status_reason = lead.get("status_reason") or status_reason
@@ -1011,7 +1011,7 @@ def _audit_no_website_single_lead(
         "conversion_probe_json": None,
         "business_faults_json": None,
     }
-    status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
+    status, status_reason, priority_score = v4_classifier.classify_lead_v4(lead_enriched, audit_payload, config)
     if _should_preserve_status(lead):
         status = lead["status"]
         status_reason = lead.get("status_reason") or status_reason
@@ -1110,7 +1110,7 @@ async def run_site_auditor(
     else:
         leads_to_audit = database.get_unaudited_leads(db_path)
 
-    leads_to_audit = [l for l in leads_to_audit if classifier.sanitize_url(l.get("website_url"))]
+    leads_to_audit = [l for l in leads_to_audit if v4_classifier.sanitize_url(l.get("website_url"))]
     if not leads_to_audit:
         logging.info("No websites pending audit.")
         return
@@ -1166,8 +1166,6 @@ async def run_site_auditor(
                     db_path=db_path,
                 )
                 try:
-                    from core import v4_classifier
-
                     await asyncio.to_thread(
                         v4_classifier.reclassify_leads_v4_batch,
                         audited_leads,
@@ -1239,7 +1237,7 @@ async def _reaudit_lead_async(
         screenshots_dir
         or resolved_cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
     )
-    has_website = bool(classifier.sanitize_url(lead.get("website_url")))
+    has_website = bool(v4_classifier.sanitize_url(lead.get("website_url")))
 
     if not has_website:
         try:
@@ -1278,7 +1276,7 @@ async def _reaudit_lead_async(
         return {"ok": False, "lead": refreshed, "error": "Re-audit aborted due to an unexpected site audit error; existing lead data preserved."}
 
     run_v4_visual = _should_run_v4_visual_hook(resolved_cfg, "run_on_reaudit") or (
-        include_visual_breakdown and bool(classifier.sanitize_url(refreshed.get("website_url")))
+        include_visual_breakdown and bool(v4_classifier.sanitize_url(refreshed.get("website_url")))
     )
     if run_v4_visual:
         try:
@@ -1297,8 +1295,6 @@ async def _reaudit_lead_async(
             logging.warning("Re-audit v4 visual audit skipped for lead #%s: %s", lead_id, v4_vb_exc)
 
     try:
-        from core import v4_classifier
-
         await asyncio.to_thread(
             v4_classifier.reclassify_single_lead_v4,
             refreshed,
@@ -1375,8 +1371,8 @@ async def run_all_category_reaudit(
         screenshots_dir
         or resolved_cfg.get("v3_evidence", {}).get("screenshots", {}).get("dir")
     )
-    path_a = [l for l in leads if classifier.sanitize_url(l.get("website_url"))]
-    path_b = [l for l in leads if not classifier.sanitize_url(l.get("website_url"))]
+    path_a = [l for l in leads if v4_classifier.sanitize_url(l.get("website_url"))]
+    path_b = [l for l in leads if not v4_classifier.sanitize_url(l.get("website_url"))]
 
     print(
         f"[*] Upgrading {total} lead(s) "

@@ -1,58 +1,230 @@
 """
-core/v4_classifier.py - v4.3a Config & Deterministic 5-Lane Hard Router.
-Pure lane routing over structured v4.1/v4.2 signals (zero scoring math or pipeline wiring yet).
+core/v4_classifier.py - Unified v4 Lead Sanitization, 5-Lane Router, Multiplicative Scoring & Status Classifier.
 """
 
 import copy
 import json
 import logging
 import os
+import re
 import sys
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, database
+from core import database
+
+QUARANTINE_CONFIDENCES: FrozenSet[str] = frozenset({"geo_or_waf_blocked", "bot_blocked", "blank_capture"})
+
+DEFAULT_NON_BOT_EMAIL_PREFIXES: Tuple[str, ...] = (
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "do-not-reply",
+    "mailer-daemon",
+    "postmaster",
+    "bounce",
+    "notifications",
+    "automated",
+)
 
 
-DEFAULT_V4_CLASSIFIER: Dict[str, Any] = {
-    "enabled": True,
-    "top10_eligible_lanes": ["lane_prime_rebuild", "lane_conversion_fix"],
-    "separate_outreach_lanes": ["lane_no_site_or_broken"],
-    "quarantine_confidences": ["geo_or_waf_blocked", "bot_blocked", "blank_capture"],
-    "no_site_or_broken_confidences": [
-        "directory_or_social_only",
-        "ssl_warning",
-        "parked_or_suspended",
-        "timeout_or_dead",
-    ],
-    "modern_min_visual_score": 8,
-    "prime_rebuild_max_visual_score": 6,
-    "deterministic_rebuild_min_hygiene_faults": 2,
-    "deterministic_rebuild_min_redesign_score": 40,
-    "legacy_builders": ["Wix", "GoDaddy Builder", "Weebly", "Blogger"],
-    "high_severity_conversion_codes": [
-        "ota_commission_leak",
-        "dead_cta",
-        "login_wall_detected",
-        "interrogation_form_wall",
-        "no_after_hours_capture",
-        "obscured_cta",
-    ],
-    "industry_weights": {
-        "in_luxury_interiors": {"visual": 0.45, "conversion": 0.30, "trust": 0.25},
-        "in_boutique_resorts": {"visual": 0.45, "conversion": 0.30, "trust": 0.25},
-        "us_med_spas": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
-        "us_cosmetic_dentistry": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
-        "in_aesthetic_clinics": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
-        "us_home_services": {"visual": 0.25, "conversion": 0.45, "trust": 0.30},
-        "us_boutique_law": {"visual": 0.25, "conversion": 0.45, "trust": 0.30},
-        "in_b2b_manufacturing": {"visual": 0.30, "conversion": 0.30, "trust": 0.40},
-        "default": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
-    },
-}
+def _load_root_v4_classifier_cfg() -> Dict[str, Any]:
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("v4_classifier"), dict):
+            return copy.deepcopy(data["v4_classifier"])
+    except Exception:
+        pass
+    return {}
+
+
+_BASE_V4_CLASSIFIER_CFG: Dict[str, Any] = _load_root_v4_classifier_cfg()
+
+
+def safe_parse_json_dict(value: Any) -> Dict[str, Any]:
+    """Safely parses a dict or JSON object string, returning {} on None, empty, or malformed input."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
+EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{2,63}$")
+
+
+def sanitize_text(val: Any) -> Optional[str]:
+    """Sanitizes text, stripping whitespace and rejecting null-like tokens."""
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in {"none", "n/a", "null", "undefined", "unknown", "nan", "[]", "{}", "nil"}:
+        return None
+    return s
+
+
+def sanitize_email(val: Any) -> Optional[str]:
+    """Validates and normalizes email string. Rejects invalid formats and template placeholders."""
+    s = sanitize_text(val)
+    if not s:
+        return None
+    clean = s.lower()
+    bad_extensions = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".css", ".js")
+    if EMAIL_REGEX.match(clean) and not clean.endswith(bad_extensions):
+        return clean
+    return None
+
+
+def sanitize_url(val: Any) -> Optional[str]:
+    """Validates URL structure with http/https scheme and domain dot."""
+    s = sanitize_text(val)
+    if not s:
+        return None
+    clean = s.lower()
+    if clean.startswith(("http://", "https://")) and "." in clean.split("://", 1)[-1]:
+        return s
+    return None
+
+
+def sanitize_phone(val: Any, min_digits: int = 10) -> Optional[str]:
+    """Extracts numeric digits and enforces minimum digit threshold."""
+    s = sanitize_text(val)
+    if not s:
+        return None
+    digits = re.sub(r"\D", "", s)
+    if len(digits) >= min_digits:
+        return s
+    return None
+
+
+def _is_indian_lead(lead: Optional[Dict[str, Any]], config: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns True when lead belongs to India (country_code='IN', 'in_*' industry, or +91 phone)."""
+    if not isinstance(lead, dict):
+        return False
+    cc = (sanitize_text(lead.get("country_code")) or "").upper()
+    if cc == "IN":
+        return True
+    ikey = (sanitize_text(lead.get("industry_key")) or "").lower()
+    if ikey.startswith("in_"):
+        return True
+    clean_phone = sanitize_text(lead.get("clean_phone")) or ""
+    if clean_phone.startswith("+91"):
+        return True
+    return False
+
+
+def extract_indian_whatsapp_url(lead: Optional[Dict[str, Any]], config: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Derives https://wa.me/91... for Indian leads with an actionable non-toll-free phone/mobile."""
+    if not isinstance(lead, dict) or not _is_indian_lead(lead, config):
+        return None
+    line_type = (sanitize_text(lead.get("line_type")) or "").lower()
+    if line_type == "toll-free":
+        return None
+    raw_phone = sanitize_phone(lead.get("clean_phone"), 10) or sanitize_phone(lead.get("phone"), 10)
+    if not raw_phone:
+        return None
+    digits = re.sub(r"\D", "", raw_phone)
+    if digits.startswith("1800") or digits.startswith("911800"):
+        return None
+    if len(digits) == 10:
+        digits = f"91{digits}"
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = f"91{digits[1:]}"
+    if len(digits) >= 12 and digits.startswith("91"):
+        return f"https://wa.me/{digits}"
+    return None
+
+
+def has_actionable_indian_phone(lead: Optional[Dict[str, Any]], config: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns True when an Indian lead has an actionable mobile/phone number for direct call & WhatsApp."""
+    return bool(extract_indian_whatsapp_url(lead, config))
+
+
+def _normalize_match_text(val: Any) -> str:
+    """Lowercases text and collapses non-alphanumeric separators to single spaces."""
+    s = sanitize_text(val)
+    if not s:
+        return ""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s.lower()).split())
+
+
+def classify_target_industry(
+    raw_niche: str,
+    business_name: str,
+    country_code: str,
+    config: Dict[str, Any],
+) -> str:
+    """Classifies a lead into one of the configured industry keys (from config['industries']) or 'other'."""
+    unified = (config or {}).get("industries")
+    if not isinstance(unified, dict) or not unified:
+        return "other"
+    industries: List[Dict[str, Any]] = [
+        {"industry_key": ikey, **spec}
+        for ikey, spec in unified.items()
+        if isinstance(spec, dict)
+    ]
+
+    cc = (sanitize_text(country_code) or "").upper()
+    niche_norm = _normalize_match_text(raw_niche)
+    name_norm = _normalize_match_text(business_name)
+    if not niche_norm and not name_norm:
+        return "other"
+
+    best_key = "other"
+    best_score = 0.0
+
+    for entry in industries:
+        industry_key = sanitize_text(entry.get("industry_key"))
+        if not industry_key:
+            continue
+        entry_cc = (sanitize_text(entry.get("country_code")) or "").upper()
+        if cc and entry_cc and entry_cc != cc:
+            continue
+
+        score = 0.0
+        for kw in entry.get("classifier_keywords") or []:
+            kw_norm = _normalize_match_text(kw)
+            if not kw_norm:
+                continue
+            pattern = rf"(?<![a-z0-9]){re.escape(kw_norm)}(?![a-z0-9])"
+            specificity = 0.1 * len(kw_norm)
+            if niche_norm and re.search(pattern, niche_norm):
+                score += 2.0 + specificity
+            if name_norm and re.search(pattern, name_norm):
+                score += 1.0 + specificity
+
+        if score > best_score:
+            best_score = score
+            best_key = industry_key
+
+    return best_key if best_score > 0.0 else "other"
+
+
+def is_valid_non_bot_email(email: str, config: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns True if email is syntactically valid and its local part is not a bot/noreply prefix."""
+    clean = sanitize_email(email)
+    if not clean:
+        return False
+
+    local_part = clean.split("@", 1)[0]
+    cfg_prefixes = ((config or {}).get("v4_auditor") or {}).get("non_bot_email_blocklist_prefixes")
+    prefixes = cfg_prefixes if isinstance(cfg_prefixes, (list, tuple)) else DEFAULT_NON_BOT_EMAIL_PREFIXES
+
+    for prefix in prefixes:
+        p = str(prefix or "").strip().lower()
+        if p and local_part.startswith(p):
+            return False
+
+    return True
 
 
 def _scoring_weights_to_pain_map(raw_weights: Dict[str, Any]) -> Dict[str, float]:
@@ -75,13 +247,33 @@ def _scoring_weights_to_pain_map(raw_weights: Dict[str, Any]) -> Dict[str, float
 
 def get_v4_classifier_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
-    Safely merges config['v4_classifier'] over DEFAULT_V4_CLASSIFIER, prioritizing
+    Merges config['v4_classifier'] over config.json defaults, prioritizing
     config['industries'][key]['scoring_weights'] as the single source of truth.
     """
-    merged = copy.deepcopy(DEFAULT_V4_CLASSIFIER)
+    merged: Dict[str, Any] = copy.deepcopy(_BASE_V4_CLASSIFIER_CFG)
+    merged.setdefault("top10_eligible_lanes", ["lane_prime_rebuild", "lane_conversion_fix"])
+    merged.setdefault("separate_outreach_lanes", ["lane_no_site_or_broken"])
+    merged.setdefault("quarantine_confidences", list(QUARANTINE_CONFIDENCES))
+    merged.setdefault(
+        "no_site_or_broken_confidences",
+        ["directory_or_social_only", "ssl_warning", "parked_or_suspended", "timeout_or_dead"],
+    )
+    merged.setdefault("modern_min_visual_score", 8)
+    merged.setdefault("prime_rebuild_max_visual_score", 6)
+    merged.setdefault("deterministic_rebuild_min_hygiene_faults", 2)
+    merged.setdefault("deterministic_rebuild_min_redesign_score", 40)
+    merged.setdefault("legacy_builders", ["Wix", "GoDaddy Builder", "Weebly", "Blogger"])
+    merged.setdefault(
+        "high_severity_conversion_codes",
+        ["ota_commission_leak", "dead_cta", "login_wall_detected", "interrogation_form_wall", "no_after_hours_capture", "obscured_cta"],
+    )
+
     cfg_dict = config if isinstance(config, dict) else {}
     raw = cfg_dict.get("v4_classifier")
-    weights = dict(merged["industry_weights"])
+    weights: Dict[str, Dict[str, float]] = {
+        "default": {"visual": 0.35, "conversion": 0.35, "trust": 0.30},
+        **(merged.get("industry_weights") if isinstance(merged.get("industry_weights"), dict) else {}),
+    }
     if isinstance(raw, dict):
         for k, v in raw.items():
             if k == "industry_weights" and isinstance(v, dict):
@@ -101,26 +293,12 @@ def get_v4_classifier_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return merged
 
 
-def _safe_parse_json_dict(value: Any) -> Dict[str, Any]:
-    """Safely parses a dict or JSON object string, returning {} on None, empty, or malformed input."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = json.loads(value)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return {}
-    return {}
-
-
 def _has_active_paid_ads(lead: Dict[str, Any], audit_dict: Dict[str, Any]) -> bool:
     """Returns True when Maps sponsorship or tracked paid ad pixels are present."""
     if bool(lead.get("maps_sponsored")) or bool(audit_dict.get("maps_sponsored")):
         return True
     for raw_ads in (lead.get("ad_signals_json"), audit_dict.get("ad_signals_json")):
-        ad_dict = _safe_parse_json_dict(raw_ads)
+        ad_dict = safe_parse_json_dict(raw_ads)
         if not ad_dict:
             continue
         if bool(ad_dict.get("platforms")) or bool(ad_dict.get("signals")):
@@ -164,11 +342,11 @@ def route_lead_lane(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = Non
     cfg = config or {}
     v4_cfg = get_v4_classifier_cfg(cfg)
 
-    audit_dict = _safe_parse_json_dict(lead_dict.get("audit_json"))
+    audit_dict = safe_parse_json_dict(lead_dict.get("audit_json"))
     audit_confidence = str(lead_dict.get("audit_confidence") or audit_dict.get("audit_confidence") or "").strip().lower()
-    visual = _safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
-    conv_probe = _safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_dict.get("conversion_probe_json"))
-    biz_faults_blob = _safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_dict.get("business_faults_json"))
+    visual = safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
+    conv_probe = safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_dict.get("conversion_probe_json"))
+    biz_faults_blob = safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_dict.get("business_faults_json"))
 
     visual_hygiene = biz_faults_blob.get("visual_hygiene") if isinstance(biz_faults_blob.get("visual_hygiene"), dict) else {}
     industry_proof = biz_faults_blob.get("industry_proof") if isinstance(biz_faults_blob.get("industry_proof"), dict) else {}
@@ -181,6 +359,8 @@ def route_lead_lane(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = Non
     }
 
     overlay_obscured_vision = bool(visual.get("overlay_obscured_capture") is True)
+    from core import auditor
+
     contact_res = auditor.is_contact_eligible(lead_dict, cfg)
     contact_eligible = bool(contact_res.get("eligible"))
     contact_channel = str(contact_res.get("channel") or "none")
@@ -301,7 +481,7 @@ def route_lead_lane(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = Non
         )
         is_legacy_builder = bool(tech_stack) and tech_stack in legacy_builders
         # When visual_hygiene is available, require visual/design-age evidence before treating redesign_score as a full visual rebuild
-        receipts_dict = _safe_parse_json_dict(lead_dict.get("audit_receipts_json") or audit_dict.get("audit_receipts_json"))
+        receipts_dict = safe_parse_json_dict(lead_dict.get("audit_receipts_json") or audit_dict.get("audit_receipts_json"))
         design_age_issues = ((receipts_dict.get("pillars") or {}).get("design_age") or {}).get("issues") or []
         has_visual_evidence = (
             is_legacy_builder
@@ -472,8 +652,8 @@ def score_visual_luxury_gap(
     lane = lane_info if isinstance(lane_info, dict) else {}
     cfg = get_v4_classifier_cfg(config)
 
-    visual = _safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
-    biz_faults_blob = _safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
+    visual = safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
+    biz_faults_blob = safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
     visual_hygiene = biz_faults_blob.get("visual_hygiene") if isinstance(biz_faults_blob.get("visual_hygiene"), dict) else {}
     tech_stack = str(lead_dict.get("tech_stack") or audit_obj.get("tech_stack") or "").strip()
 
@@ -555,8 +735,8 @@ def score_conversion_flow_pain(
     lead_dict = lead if isinstance(lead, dict) else {}
     audit_obj = audit_dict if isinstance(audit_dict, dict) else {}
 
-    conv_probe = _safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_obj.get("conversion_probe_json"))
-    biz_faults_blob = _safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
+    conv_probe = safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_obj.get("conversion_probe_json"))
+    biz_faults_blob = safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
     visual_hygiene = biz_faults_blob.get("visual_hygiene") if isinstance(biz_faults_blob.get("visual_hygiene"), dict) else {}
     maps_cross_check = biz_faults_blob.get("maps_cross_check") if isinstance(biz_faults_blob.get("maps_cross_check"), dict) else {}
 
@@ -599,10 +779,10 @@ def score_industry_trust_gap(
     audit_obj = audit_dict if isinstance(audit_dict, dict) else {}
     lane = lane_info if isinstance(lane_info, dict) else {}
 
-    biz_faults_blob = _safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
+    biz_faults_blob = safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
     industry_proof = biz_faults_blob.get("industry_proof") if isinstance(biz_faults_blob.get("industry_proof"), dict) else {}
     maps_cross_check = biz_faults_blob.get("maps_cross_check") if isinstance(biz_faults_blob.get("maps_cross_check"), dict) else {}
-    visual = _safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
+    visual = safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
 
     gap = 0.0
     missing_proofs = industry_proof.get("missing_proofs")
@@ -650,7 +830,7 @@ def select_opportunity_diagnosis(
             return "parked_or_dead_site"
         return "no_website_greenfield"
 
-    conv_probe = _safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_obj.get("conversion_probe_json"))
+    conv_probe = safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_obj.get("conversion_probe_json"))
     visual_gap = float(axes.get("visual_luxury_gap") or 0.0)
     conv_pain = float(axes.get("conversion_flow_pain") or 0.0)
     trust_gap = float(axes.get("industry_trust_gap") or 0.0)
@@ -684,9 +864,9 @@ def determine_fault_confidence(
         return "low_unverified"
 
     audit_confidence = str(lead_dict.get("audit_confidence") or audit_obj.get("audit_confidence") or "").strip().lower()
-    conv_probe = _safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_obj.get("conversion_probe_json"))
-    biz_faults_blob = _safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
-    visual = _safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
+    conv_probe = safe_parse_json_dict(lead_dict.get("conversion_probe_json") or audit_obj.get("conversion_probe_json"))
+    biz_faults_blob = safe_parse_json_dict(lead_dict.get("business_faults_json") or audit_obj.get("business_faults_json"))
+    visual = safe_parse_json_dict(lead_dict.get("visual_breakdown_json"))
 
     has_clean_deterministic = (audit_confidence == "clean") and (bool(conv_probe) or bool(biz_faults_blob))
     has_clean_vision = bool(visual) and (not lane.get("overlay_obscured_vision"))
@@ -708,7 +888,7 @@ def evaluate_v4_classification(
     """
     lead_dict = lead if isinstance(lead, dict) else {}
     cfg = get_v4_classifier_cfg(config)
-    audit_dict = _safe_parse_json_dict(lead_dict.get("audit_json"))
+    audit_dict = safe_parse_json_dict(lead_dict.get("audit_json"))
     lane_info = route_lead_lane(lead_dict, config)
 
     commercial_viability = score_commercial_viability(lead_dict, audit_dict, lane_info, config)
@@ -725,9 +905,7 @@ def evaluate_v4_classification(
 
     industry_key = str(lead_dict.get("industry_key") or "").strip()
     if not industry_key:
-        from core import classifier as _classifier
-
-        inferred = _classifier.classify_target_industry(
+        inferred = classify_target_industry(
             str(lead_dict.get("niche") or lead_dict.get("search_query") or ""),
             str(lead_dict.get("business_name") or ""),
             str(lead_dict.get("country_code") or lead_dict.get("country") or ((config or {}).get("app") or {}).get("target_country") or ""),
@@ -789,14 +967,154 @@ _LANE_TIEBREAKER_RANK: Dict[str, int] = {
 }
 
 
-def should_use_v4_classifier(config: Optional[Dict[str, Any]]) -> bool:
-    """Returns True only when config includes a v4_classifier dict with enabled=True."""
-    if not isinstance(config, dict):
+def _is_chain_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return int(val) == 1
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes"}
+    return False
+
+
+def _has_verified_whatsapp(lead: Dict[str, Any], audit_data: Dict[str, Any]) -> bool:
+    wa_src = (audit_data.get("whatsapp_source") or lead.get("whatsapp_source") or "").strip().lower()
+    if wa_src in {"mobile_registry", "removed"}:
         return False
-    v4_cfg = config.get("v4_classifier")
-    if not isinstance(v4_cfg, dict):
-        return False
-    return bool(v4_cfg.get("enabled", True))
+    if bool(audit_data.get("is_whatsapp_active")):
+        return True
+    lead_wa = sanitize_url(lead.get("whatsapp_url"))
+    if lead_wa and audit_data.get("is_whatsapp_active") is not False:
+        return True
+    return _is_indian_lead(lead) and has_actionable_indian_phone(lead)
+
+
+def _primary_channel_label(
+    dm_email: Optional[str],
+    generic_email: Optional[str],
+    wa_url: Optional[str],
+    phone_actionable: bool,
+    fb_url: Optional[str],
+    ig_url: Optional[str],
+) -> str:
+    if dm_email or generic_email:
+        return "Email"
+    if wa_url:
+        return "WhatsApp"
+    if phone_actionable:
+        return "Phone"
+    if fb_url or ig_url:
+        return "Social"
+    return "Web Form"
+
+
+def _attach_v4_fields(lead: Dict[str, Any], audit_data: Dict[str, Any], config: Dict[str, Any]) -> None:
+    if not isinstance(audit_data, dict):
+        return
+    try:
+        merged = dict(lead or {})
+        for k, v in audit_data.items():
+            if v is not None:
+                merged[k] = v
+        v4_res = evaluate_v4_classification(merged, config)
+        audit_data["lead_lane"] = v4_res["lead_lane"]
+        audit_data["deal_opportunity_score"] = v4_res["deal_opportunity_score"]
+        audit_data["opportunity_diagnosis"] = v4_res["opportunity_diagnosis"]
+        audit_data["fault_confidence"] = v4_res["fault_confidence"]
+        audit_data["v4_score_breakdown_json"] = v4_res["v4_score_breakdown_json"]
+    except Exception as exc:
+        logging.warning("v4 classification attachment skipped: %s", exc)
+
+
+def classify_lead_v4(
+    lead: Dict[str, Any],
+    audit_data: Dict[str, Any],
+    config: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str, float]:
+    """
+    Unified post-audit v4 classifier: populates v4 lane/score/diagnosis columns on audit_data
+    and returns DB status routing (status, status_reason, priority_score).
+    """
+    cfg = config or {}
+    lead_dict = lead or {}
+    audit_dict = audit_data if isinstance(audit_data, dict) else {}
+
+    business_name = sanitize_text(lead_dict.get("business_name"))
+    website_url = sanitize_url(lead_dict.get("website_url"))
+
+    if not business_name:
+        return "disqualified", "Missing Business Name", 0.0
+    if not bool(audit_dict.get("audit_completed", False)):
+        return "new", "Pending Audit Completion", 0.0
+
+    merged_lead = dict(lead_dict)
+    for k, v in audit_dict.items():
+        if v is not None:
+            merged_lead[k] = v
+
+    if _is_chain_flag(merged_lead.get("is_chain")):
+        _attach_v4_fields(lead_dict, audit_dict, cfg)
+        return "disqualified", "multi_city_chain", 0.0
+
+    dm_email = sanitize_email(lead_dict.get("dm_email"))
+    generic_email = sanitize_email(lead_dict.get("generic_email"))
+    clean_phone = sanitize_phone(lead_dict.get("clean_phone"), 10)
+    form_url = sanitize_url(lead_dict.get("form_url"))
+    fb_url = sanitize_url(lead_dict.get("facebook_url"))
+    ig_url = sanitize_url(lead_dict.get("instagram_url"))
+    wa_url = sanitize_url(lead_dict.get("whatsapp_url")) or sanitize_url(audit_dict.get("whatsapp_url"))
+    if not _has_verified_whatsapp(lead_dict, audit_dict):
+        wa_url = None
+    line_type = sanitize_text(lead_dict.get("line_type")) or "Unknown"
+    phone_actionable = bool(clean_phone and line_type != "Toll-Free")
+
+    if not wa_url and phone_actionable and audit_dict.get("whatsapp_source") != "removed":
+        indian_wa = extract_indian_whatsapp_url(merged_lead, cfg)
+        if indian_wa:
+            wa_url = indian_wa
+            audit_dict.setdefault("whatsapp_url", indian_wa)
+            audit_dict.setdefault("is_whatsapp_active", True)
+            audit_dict.setdefault("whatsapp_source", "india_direct")
+
+    has_actionable_contact = any(
+        bool(ch)
+        for ch in (
+            dm_email,
+            generic_email,
+            clean_phone if phone_actionable else None,
+            form_url,
+            fb_url,
+            ig_url,
+        )
+    )
+
+    _attach_v4_fields(lead_dict, audit_dict, cfg)
+    v4_score = round(max(0.0, float(audit_dict.get("deal_opportunity_score") or 0.0)), 2)
+    primary_ch = _primary_channel_label(dm_email, generic_email, wa_url, phone_actionable, fb_url, ig_url)
+    flaw_codes = audit_dict.get("flaw_codes", []) or []
+
+    if bool(audit_dict.get("is_unreachable", False)):
+        if has_actionable_contact:
+            return "outreach_ready", f"Dead Domain ({primary_ch} Available)", v4_score
+        return "disqualified", "Dead Domain (No Contact)", 0.0
+
+    if not website_url:
+        if has_actionable_contact:
+            return "outreach_ready", f"No Website ({primary_ch} Available)", v4_score
+        return "missing_info", "No Website & No Actionable Contact", 0.0
+
+    if "render_incomplete" in flaw_codes:
+        return "missing_info", "Render Incomplete / Unrendered Shell (Manual Check Required)", 0.0
+
+    if not flaw_codes and not audit_dict.get("failed_major_test", 0):
+        return "disqualified", "Healthy Website (No Conversion Opportunity)", 0.0
+
+    if has_actionable_contact:
+        if "bot_challenge_gated" in flaw_codes:
+            return "outreach_ready", f"Host Security Gated ({primary_ch} Available)", v4_score
+        return "outreach_ready", f"Flawed Site ({primary_ch} Available)", v4_score
+
+    return "missing_info", "Opportunity Detected (Missing Actionable Contact)", 0.0
 
 
 def _apply_v4_fields_to_lead(lead: Dict[str, Any], res: Dict[str, Any]) -> None:
@@ -850,9 +1168,11 @@ def reclassify_leads_v4_batch(
 
 
 def _is_v4_contact_eligible(lead: Dict[str, Any], config: Optional[Dict[str, Any]]) -> bool:
-    breakdown = _safe_parse_json_dict(lead.get("v4_score_breakdown_json"))
+    breakdown = safe_parse_json_dict(lead.get("v4_score_breakdown_json"))
     if "contact_eligible" in breakdown:
         return bool(breakdown.get("contact_eligible"))
+    from core import auditor
+
     return bool(auditor.is_contact_eligible(lead, config or {}))
 
 

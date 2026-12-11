@@ -74,7 +74,6 @@ def test_run_30day_batch_executes_vision_then_reclassify_then_top_n_and_updates_
     cfg["industries"]["us_home_services"]["extract_limit"] = 3
     cfg["industries"]["us_home_services"]["top_n_cutoff"] = 2
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = True
-    cfg["v4_classifier"]["enabled"] = True
 
     shot_path = tmp_path / "desktop.jpg"
     shot_path.write_bytes(b"\xff\xd8\xff\xe0dummyjpg")
@@ -267,7 +266,6 @@ def test_option_b_top10_exclusion_and_status_preservation(tmp_path: Path):
     db_path = str(tmp_path / "option_b.db")
     database.init_db(db_path)
     cfg = copy.deepcopy(_load_config())
-    cfg["v4_classifier"]["enabled"] = True
 
     leads = [
         {
@@ -450,7 +448,6 @@ def test_reaudit_single_lead_runs_post_vision_v4_reclassify_and_is_exception_saf
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_path
     cfg["v4_auditor"]["visual_audit"]["run_on_reaudit"] = True
-    cfg["v4_classifier"]["enabled"] = True
 
     shot = tmp_path / "lead_desktop.jpg"
     shot.write_bytes(b"\xff\xd8\xff\xe0dummy")
@@ -561,7 +558,6 @@ def test_run_site_auditor_single_search_hook_calls_v4_reclassify(tmp_path: Path,
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_path
     cfg["v4_auditor"]["visual_audit"]["run_on_single_search"] = True
-    cfg["v4_classifier"]["enabled"] = True
 
     lead_id = _insert_lead_with_audit(
         db_path,

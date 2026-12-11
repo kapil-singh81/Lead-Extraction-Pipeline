@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from core import classifier, database
+from core import database, v4_classifier
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -186,7 +186,7 @@ def test_30day_city_helpers_and_unique_constraint(tmp_path: Path):
 def test_classify_target_industry(raw_niche, business_name, country_code, expected_key):
     cfg = _load_config()
     assert (
-        classifier.classify_target_industry(raw_niche, business_name, country_code, cfg)
+        v4_classifier.classify_target_industry(raw_niche, business_name, country_code, cfg)
         == expected_key
     )
 
@@ -214,4 +214,4 @@ def test_classify_target_industry(raw_niche, business_name, country_code, expect
 )
 def test_is_valid_non_bot_email(email, expected):
     cfg = _load_config()
-    assert classifier.is_valid_non_bot_email(email, cfg) is expected
+    assert v4_classifier.is_valid_non_bot_email(email, cfg) is expected

@@ -11,7 +11,6 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple, TypeVa
 from core import (
     auditor,
     c1_scraper,
-    classifier,
     database,
     v4_classifier,
     v4_outreach,
@@ -304,7 +303,7 @@ def _tag_job_scraped_leads(
                     if job_spec.industry_key:
                         ikey = job_spec.industry_key
                     else:
-                        detected = classifier.classify_target_industry(
+                        detected = v4_classifier.classify_target_industry(
                             row["niche"] or "",
                             row["business_name"] or "",
                             country_code,

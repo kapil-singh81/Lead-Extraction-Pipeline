@@ -14,7 +14,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import classifier, database
+from core import database, v4_classifier
 
 def decode_cloudflare_email(cf_hex: str) -> Optional[str]:
     """Decodes Cloudflare data-cfemail or /cdn-cgi/l/email-protection# hex string."""
@@ -595,7 +595,7 @@ def is_valid_indian_mobile_or_whatsapp(lead: Dict[str, Any], config: Optional[Di
     if not isinstance(lead, dict):
         return False
 
-    line_type = (classifier.sanitize_text(lead.get("line_type")) or "").lower()
+    line_type = (v4_classifier.sanitize_text(lead.get("line_type")) or "").lower()
     is_toll_free = (line_type == "toll-free")
 
     for wa_raw in _collect_whatsapp_candidates(lead):
@@ -615,7 +615,7 @@ def is_valid_indian_mobile_or_whatsapp(lead: Dict[str, Any], config: Optional[Di
             if _extract_indian_10_digit_mobile(raw_phone):
                 return True
 
-    if not has_phone_field and classifier.has_actionable_indian_phone(lead, config):
+    if not has_phone_field and v4_classifier.has_actionable_indian_phone(lead, config):
         return True
     return False
 
@@ -630,7 +630,7 @@ def is_contact_eligible(lead: Dict[str, Any], config: Optional[Dict[str, Any]]) 
     raw_phone = str(lead_dict.get("clean_phone") or lead_dict.get("phone") or "").strip()
     is_in = (
         raw_cc == "IN"
-        or classifier._is_indian_lead(lead_dict, cfg)
+        or v4_classifier._is_indian_lead(lead_dict, cfg)
         or raw_phone.startswith("+91")
     )
     country = "IN" if is_in else "US"
@@ -642,7 +642,7 @@ def is_contact_eligible(lead: Dict[str, Any], config: Optional[Dict[str, Any]]) 
             continue
         for part in raw_val.split(","):
             cand = part.strip()
-            if cand and classifier.is_valid_non_bot_email(cand, cfg):
+            if cand and v4_classifier.is_valid_non_bot_email(cand, cfg):
                 has_valid_email = True
                 break
         if has_valid_email:
@@ -689,7 +689,7 @@ def _save_quarantined_audit(
     phone_line_type = audit_payload.get("line_type") or classify_phone_line(lead.get("clean_phone"), db_path=db_path)
     audit_payload["line_type"] = phone_line_type
     lead_enriched = {**lead, "line_type": phone_line_type}
-    status, status_reason, priority_score = classifier.classify_lead(lead_enriched, audit_payload, config)
+    status, status_reason, priority_score = v4_classifier.classify_lead_v4(lead_enriched, audit_payload, config)
     if _should_preserve_status(lead):
         status = lead["status"]
         status_reason = lead.get("status_reason") or status_reason

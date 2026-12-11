@@ -319,195 +319,37 @@ def _should_preserve_status(lead: Dict[str, Any]) -> bool:
     return False
 
 
-DEFAULT_V4_AUDITOR: Dict[str, Any] = {
-    "proxy_url": None,
-    "stealth_launch": True,
-    "stealth_user_agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "directory_social_domains": [
-        "linktr.ee", "facebook.com", "fb.com", "instagram.com", "practo.com",
-        "justdial.com", "yelp.com", "vagaro.com", "book.squareup.com",
-        "calendly.com", "sulekha.com", "indiamart.com", "houzz.com",
-        "zocdoc.com", "healthgrades.com", "avvo.com",
-    ],
-    "branch_subpage_patterns": [
-        "/locations/", "/location/", "/branches/", "/branch/",
-        "/clinics/", "/stores/", "/find-a-location",
-    ],
-    "waf_block_http_statuses": [403, 406, 429, 503],
-    "waf_block_signatures": [
-        "attention required! | cloudflare",
-        "sorry, you have been blocked",
-        "access denied",
-        "your access to this site has been limited",
-        "not available in your country",
-        "not available in your region",
-        "request blocked",
-        "incapsula incident",
-        "sucuri website firewall",
-        "error 1020",
-        "error 1009",
-    ],
-    "bot_challenge_signatures": [
-        "just a moment...",
-        "checking your browser",
-        "verify you are human",
-        "challenges.cloudflare.com",
-        "cf-turnstile",
-        "hcaptcha.com",
-        "g-recaptcha",
-        "please enable cookies",
-    ],
-    "waf_max_clean_text_chars": 2500,
-    "parked_suspended_signatures": [
-        "buy this domain",
-        "this domain is for sale",
-        "domain is parked",
-        "hugedomains",
-        "sedoparking",
-        "godaddy.com/domainsearch",
-        "account suspended",
-        "index of /",
-    ],
-    "ssl_error_tokens": [
-        "ERR_CERT_DATE_INVALID",
-        "ERR_CERT_AUTHORITY_INVALID",
-        "ERR_CERT_COMMON_NAME_INVALID",
-        "ERR_CERT_REVOKED",
-        "ERR_SSL_PROTOCOL_ERROR",
-        "ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
-    ],
-    "contact_gate": {
-        "US": {"require_valid_non_bot_email": True, "allow_mobile_whatsapp": False},
-        "IN": {"require_valid_non_bot_email": False, "allow_mobile_whatsapp": True},
-    },
-    "capture": {
-        "enable_desktop_capture": True,
-        "settle_wait_ms": 3500,
-        "heavy_media_load_ms": 4500,
-        "dismiss_overlays": True,
-        "overlay_max_clicks": 2,
-        "overlay_click_timeout_ms": 500,
-        "blank_screen_check": True,
-        "blank_retry_wait_ms": 2000,
-        "blank_stddev_threshold": 4.5,
-        "blank_dominant_ratio_threshold": 0.94,
-        "blank_min_jpeg_bytes": 4500,
-        "mobile_jpeg_quality": 80,
-        "desktop_viewport": {"width": 1280, "height": 800},
-        "desktop_max_height_px": 3600,
-        "desktop_clamp_above_px": 10000,
-        "desktop_scroll_step_px": 700,
-        "desktop_scroll_pause_ms": 150,
-        "desktop_jpeg_quality": 80,
-        "desktop_timeout_ms": 15000,
-        "context_recycle_interval": 25,
-    },
-    "conversion_probe": {
-        "enabled": True,
-        "probe_timeout_ms": 8000,
-        "form_wall_max_required_fields": 7,
-        "cta_keywords_us": [
-            "book now", "book online", "schedule", "free consultation",
-            "book consultation", "request quote", "get a quote", "request estimate",
-            "free estimate", "free case evaluation", "case evaluation",
-            "request appointment", "contact us", "get started",
-        ],
-        "cta_keywords_in": [
-            "enquire now", "inquire now", "book appointment", "book consultation",
-            "request callback", "call back", "download brochure", "tariff",
-            "get quote", "whatsapp", "book now", "book stay", "reserve", "contact us",
-        ],
-        "valid_booking_domains": [
-            "janeapp.com", "joinblvd.com", "boulevard.io", "zenoti.com",
-            "mindbodyonline.com", "localmed.com", "calendly.com", "acuityscheduling.com",
-            "lawmatics.com", "clio.com", "zocdoc.com", "practo.com",
-            "nexhealth.com", "vagaro.com", "fresha.com", "squareup.com", "hubspot.com",
-        ],
-        "ota_redirect_domains": [
-            "booking.com", "makemytrip.com", "goibibo.com", "agoda.com",
-            "airbnb.com", "airbnb.co.in", "expedia.com", "hotels.com",
-            "tripadvisor.com", "trivago.in", "yatra.com", "cleartrip.com",
-        ],
-        "login_wall_indicators": [
-            "sign in to continue", "log in to book", "create an account to",
-            "member login", "patient portal login", "please log in", "login required",
-        ],
-        "call_tracking_vendors": [
-            "callrail", "calltrackingmetrics", "invoca", "marchex", "whatconverts",
-        ],
-    },
-    "visual_hygiene": {
-        "min_readable_body_font_px": 13,
-        "max_floating_widget_coverage_pct": 25.0,
-        "stale_copyright_before_year": 2024,
-        "placeholder_tokens": [
-            "lorem ipsum", "just another wordpress site", "hello world!",
-            "sample page", "your company name",
-        ],
-    },
-    "tech_stack": {
-        "modern_builders": ["Webflow", "Framer", "Next.js/React", "Shopify"],
-        "signatures": [
-            {"name": "WordPress/Elementor", "markers": ["elementor", "wp-content/plugins/elementor"]},
-            {"name": "WordPress/Divi", "markers": ["et-db", "wp-content/themes/divi", "divi-theme"]},
-            {"name": "WordPress", "markers": ["wp-content", "wp-includes", 'content="wordpress']},
-            {"name": "Webflow", "markers": ["webflow.js", "data-wf-domain", "data-wf-site", "assets.website-files.com", "assets-global.website-files.com"]},
-            {"name": "Framer", "markers": ["framerusercontent.com", "framer.com/m", "data-framer-hydrate", "__framer__"]},
-            {"name": "Shopify", "markers": ["cdn.shopify.com", "shopify.theme", "shopify-section"]},
-            {"name": "Next.js/React", "markers": ["/_next/static", "__next_data__", "next-head-count", "data-reactroot"]},
-            {"name": "Squarespace", "markers": ["static1.squarespace.com", "squarespace-cdn.com", "squarespace.com"]},
-            {"name": "Wix", "markers": ["static.wixstatic.com", "wixstatic.com", "wix.com", "x-wix-"]},
-            {"name": "GoDaddy Builder", "markers": ["img1.wsimg.com", "secureserver.net", "godaddy website builder", "wsimg.com/isteam"]},
-            {"name": "Weebly", "markers": ["editmysite.com", "weebly.com", "weeblycloud.com"]},
-            {"name": "Blogger", "markers": ["blogspot.com", "blogger.com", "b:skin"]},
-        ],
-    },
-    "industry_proof_rules": {
-        "us_home_services": [
-            {"key": "licenses_insured", "label": "License and insurance badges missing", "keywords": ["licensed", "insured", "bonded", "license #", "lic #", "roc #", "ccb #", "contractor license"]},
-            {"key": "warranty_financing", "label": "Warranty or financing options missing", "keywords": ["warranty", "guarantee", "financing", "payment plan", "0% apr", "monthly payments"]},
-            {"key": "project_gallery", "label": "Project or before-and-after gallery missing", "keywords": ["gallery", "portfolio", "our work", "projects", "before and after", "before & after"], "min_images": 2},
-        ],
-        "us_med_spas": [
-            {"key": "before_after_gallery", "label": "Before & after treatment gallery missing", "keywords": ["before and after", "before & after", "gallery", "results", "transformations"], "min_images": 2},
-            {"key": "provider_credentials", "label": "Provider bio & clinical credentials missing", "keywords": ["md", "np", "pa-c", "rn", "board certified", "medical director", "dr.", "nurse practitioner", "meet our team", "provider"]},
-            {"key": "embedded_reviews", "label": "Embedded client reviews missing", "keywords": ["reviews", "testimonials", "client stories", "patient stories", "google reviews", "realself", "birdeye", "podium", "elfsight"]},
-        ],
-        "us_cosmetic_dentistry": [
-            {"key": "smile_gallery", "label": "Smile or before-and-after gallery missing", "keywords": ["smile gallery", "before and after", "before & after", "patient results", "gallery", "veneers"], "min_images": 2},
-            {"key": "doctor_credentials", "label": "Doctor bio & dental credentials missing", "keywords": ["dds", "dmd", "dr.", "meet the doctor", "meet our team", "ada", "aacd", "fellow", "board certified"]},
-            {"key": "embedded_reviews", "label": "Embedded patient reviews missing", "keywords": ["reviews", "testimonials", "patient stories", "what our patients say", "google reviews", "birdeye", "podium", "elfsight"]},
-        ],
-        "us_boutique_law": [
-            {"key": "case_results", "label": "Case results, verdicts, or settlements missing", "keywords": ["case results", "verdicts", "settlements", "recovered", "million", "notable cases"]},
-            {"key": "attorney_profiles", "label": "Attorney credentials & bar profiles missing", "keywords": ["attorney", "partner", "esq", "j.d.", "bar association", "super lawyers", "avvo", "our team", "meet our attorneys"]},
-            {"key": "practice_focus", "label": "Clear practice focus missing", "keywords": ["practice areas", "personal injury", "family law", "estate planning", "divorce", "criminal defense", "litigation"]},
-        ],
-        "in_luxury_interiors": [
-            {"key": "curated_portfolio", "label": "Curated interior project portfolio missing", "keywords": ["portfolio", "projects", "our work", "residences", "villas", "turnkey", "case study", "gallery"], "min_images": 3},
-            {"key": "space_showcase", "label": "City or space showcase missing", "keywords": ["living room", "bedroom", "modular kitchen", "penthouse", "villa", "commercial", "residential", "bespoke"]},
-            {"key": "consultation_whatsapp_path", "label": "Consultation or WhatsApp inquiry path missing", "keywords": ["consultation", "enquire", "whatsapp", "schedule a call"], "check_whatsapp_or_form": True},
-        ],
-        "in_b2b_manufacturing": [
-            {"key": "product_catalog_brochure", "label": "Product catalog or PDF brochure missing", "keywords": ["catalog", "catalogue", "brochure", ".pdf", "specifications", "datasheet", "product range"]},
-            {"key": "quality_certifications", "label": "ISO, CE, or quality certifications missing", "keywords": ["iso", "ce certified", "rohs", "astm", "bis", "isi", "quality assurance", "certified"]},
-            {"key": "rfq_inquiry_path", "label": "RFQ or bulk inquiry path missing", "keywords": ["rfq", "request for quote", "bulk", "export", "moq", "enquire", "get quote"], "check_whatsapp_or_form": True},
-        ],
-        "in_aesthetic_clinics": [
-            {"key": "doctor_qualifications", "label": "Doctor qualifications missing", "keywords": ["md", "dermatologist", "mbbs", "trichologist", "plastic surgeon", "dr.", "mci", "fellowship", "board certified"]},
-            {"key": "transformation_gallery", "label": "Patient transformation gallery missing", "keywords": ["before and after", "before & after", "results", "transformations", "gallery", "case studies"], "min_images": 2},
-            {"key": "whatsapp_callback_path", "label": "Instant WhatsApp or callback path missing", "keywords": ["whatsapp", "callback", "call back", "book consultation", "enquire"], "check_whatsapp_or_form": True},
-        ],
-        "in_boutique_resorts": [
-            {"key": "property_gallery", "label": "Room and venue photo gallery missing", "keywords": ["gallery", "rooms", "suites", "villas", "amenities", "dining", "virtual tour"], "min_images": 3},
-            {"key": "direct_booking", "label": "Direct booking leaks to third-party OTAs", "keywords": ["book now", "book direct", "reserve", "check availability", "best rate"], "check_direct_booking": True},
-            {"key": "stay_event_inquiry", "label": "Wedding, event, or stay inquiry path missing", "keywords": ["wedding", "events", "retreat", "tariff", "package", "enquire", "whatsapp"], "check_whatsapp_or_form": True},
-        ],
-    },
-}
+def _load_default_v4_auditor() -> Dict[str, Any]:
+    """Loads v4_auditor defaults from config.json with minimal scalar fallback."""
+    fallback: Dict[str, Any] = {
+        "proxy_url": None,
+        "stealth_launch": True,
+        "stealth_user_agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "waf_max_clean_text_chars": 2500,
+        "contact_gate": {
+            "US": {"require_valid_non_bot_email": True, "allow_mobile_whatsapp": False},
+            "IN": {"require_valid_non_bot_email": False, "allow_mobile_whatsapp": True},
+        },
+        "capture": {
+            "enable_desktop_capture": True,
+            "desktop_viewport": {"width": 1280, "height": 800},
+            "context_recycle_interval": 25,
+        },
+    }
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            raw = (json.load(f) or {}).get("v4_auditor")
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return fallback
+
+
+DEFAULT_V4_AUDITOR: Dict[str, Any] = _load_default_v4_auditor()
 
 
 _BOT_CHALLENGE_TITLE_INDICATORS: Tuple[str, ...] = (
@@ -557,16 +399,23 @@ def _get_v4_sub_cfg(config: Optional[Dict[str, Any]], key: str) -> Dict[str, Any
     return merged
 
 
-def _extract_host(url_str: Any) -> str:
-    """Extracts lowercase hostname without leading 'www.'."""
+def _extract_host(url_str: Any, *, allow_bare: bool = False) -> str:
+    """Extracts lowercase hostname without leading 'www.' or port."""
     if not isinstance(url_str, str) or not url_str.strip():
         return ""
     s = url_str.strip()
-    if s.startswith(("http://", "https://", "//")):
-        if s.startswith("//"):
-            s = f"https:{s}"
-        host = (urllib.parse.urlparse(s).hostname or "").lower()
-    else:
+    if "@" in s and "://" not in s and allow_bare:
+        s = s.split("@", 1)[-1].strip()
+    if s.startswith("//"):
+        s = f"https:{s}"
+    elif not s.startswith(("http://", "https://")):
+        if not allow_bare:
+            return ""
+        s = f"https://{s}"
+    try:
+        parsed = urllib.parse.urlparse(s)
+        host = (parsed.hostname or parsed.netloc.split(":")[0] or "").lower().strip(".")
+    except Exception:
         host = ""
     if host.startswith("www."):
         host = host[4:]
@@ -595,34 +444,16 @@ def classify_url_pre_fetch(url: str, config: Optional[Dict[str, Any]]) -> Dict[s
     if not target.startswith(("http://", "https://")):
         target = f"https://{target}"
 
-    parsed = urllib.parse.urlparse(target)
-    hostname = (parsed.hostname or "").lower().strip(".")
-    parsed_path = (parsed.path or "").lower()
+    hostname = _extract_host(target)
+    parsed_path = (urllib.parse.urlparse(target).path or "").lower()
 
     cfg = config or {}
     v4_cfg = _get_v4_auditor_cfg(cfg)
-    raw_domains: List[Any] = []
-    raw_domains.extend(v4_cfg.get("directory_social_domains") or [])
-    raw_domains.extend((cfg.get("app") or {}).get("excluded_domains") or [])
-    raw_domains.extend((cfg.get("auditor") or {}).get("directory_blacklist") or [])
-    raw_domains.extend(cfg.get("directory_blacklist") or [])
-
-    domain_set: List[str] = []
-    seen_domains: Set[str] = set()
-    for d in raw_domains:
-        clean_d = str(d or "").strip().lower().lstrip(".")
-        if clean_d.startswith("www."):
-            clean_d = clean_d[4:]
-        if clean_d and clean_d not in seen_domains:
-            seen_domains.add(clean_d)
-            domain_set.append(clean_d)
-
-    matched_domain: Optional[str] = None
-    if hostname:
-        for dom in domain_set:
-            if hostname == dom or hostname.endswith(f".{dom}"):
-                matched_domain = dom
-                break
+    raw_domains: List[Any] = [
+        *(v4_cfg.get("directory_social_domains") or []),
+        *((cfg.get("app") or {}).get("excluded_domains") or []),
+    ]
+    matched_domain = _host_matches_domain_list(hostname, raw_domains)
 
     branch_patterns = v4_cfg.get("branch_subpage_patterns") or []
     is_branch_subpage = any(

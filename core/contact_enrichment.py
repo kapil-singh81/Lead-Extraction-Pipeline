@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 import html as html_lib
 import inspect
 import json
+import os
 import re
 import threading
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -16,58 +17,30 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse, urlsplit, urlunsp
 
 import requests
 
+from core.auditor_gate0 import PROJECT_ROOT, _extract_host, _extract_indian_10_digit_mobile
 
-DEFAULT_V4_CONTACT_ENRICHMENT: Dict[str, Any] = {
-    "enabled": True,
-    "upgrade_generic_email_on_subpages": True,
-    "max_subpages": 2,
-    "subpage_timeout_sec": 5.0,
-    "mx_check_enabled": True,
-    "mx_timeout_sec": 3.0,
-    "max_stored_candidates": 8,
-    "subpage_path_keywords": [
-        "contact", "contact-us", "contactus", "team", "our-team",
-        "attorneys", "lawyers", "doctors", "providers", "leadership",
-        "founders", "about", "about-us", "staff", "connect",
-    ],
-    "excluded_local_parts": [
-        "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
-        "postmaster", "webmaster", "hostmaster", "abuse", "privacy",
-        "gdpr", "compliance", "billing", "accounts-payable", "invoices",
-        "careers", "jobs", "recruitment", "hr", "unsubscribe", "bounce",
-        "notifications", "alerts", "automated", "system", "daemon", "dmca",
-    ],
-    "excluded_domains": [
-        "sentry.io", "wixpress.com", "godaddy.com", "squarespace.com",
-        "wordpress.com", "wordpress.org", "example.com", "example.org",
-        "domain.com", "email.com", "test.com", "mysite.com", "yoursite.com",
-        "googleusercontent.com", "cloudflare.com", "schema.org", "w3.org",
-        "facebook.com", "instagram.com", "linkedin.com", "twitter.com",
-        "x.com", "youtube.com", "tiktok.com", "google.com", "apple.com",
-    ],
-    "agency_credit_keywords": [
-        "designed by", "built by", "website by", "site by", "powered by",
-        "developed by", "crafted by", "created by", "web design", "web agency",
-        "digital agency", "seo by", "marketing by",
-    ],
-    "leadership_role_prefixes": [
-        "founder", "owner", "ceo", "director", "partner", "managing",
-        "principal", "president", "appointments", "appointment", "booking",
-        "bookings", "intake", "consult", "consultation", "consultations",
-        "reservations", "reservation", "concierge", "hello", "hi", "care",
-    ],
-    "general_role_prefixes": [
-        "info", "contact", "office", "frontdesk", "reception", "admin",
-        "sales", "enquiry", "enquiries", "inquiry", "inquiries", "mail",
-        "support", "help", "service", "services", "customerservice",
-        "general", "team", "desk",
-    ],
-    "freemail_domains": [
-        "gmail.com", "googlemail.com", "outlook.com", "hotmail.com",
-        "live.com", "yahoo.com", "yahoo.co.in", "icloud.com", "me.com",
-        "protonmail.com", "proton.me", "rediffmail.com", "aol.com",
-    ],
-}
+
+def _load_default_contact_enrichment() -> Dict[str, Any]:
+    fallback: Dict[str, Any] = {
+        "enabled": True,
+        "upgrade_generic_email_on_subpages": True,
+        "max_subpages": 2,
+        "subpage_timeout_sec": 5.0,
+        "mx_check_enabled": True,
+        "mx_timeout_sec": 3.0,
+        "max_stored_candidates": 8,
+    }
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            raw = (json.load(f) or {}).get("v4_contact_enrichment")
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return fallback
+
+
+DEFAULT_V4_CONTACT_ENRICHMENT: Dict[str, Any] = _load_default_contact_enrichment()
 
 _ASSET_EXTENSIONS = (
     ".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif",
@@ -162,18 +135,9 @@ def extract_registrable_domain(url_or_host: Any) -> str:
     return ".".join(parts[-2:])
 
 
-def _extract_host(url_or_host: Any) -> str:
-    raw = str(url_or_host or "").strip().lower()
-    if not raw:
-        return ""
-    if "@" in raw and "://" not in raw:
-        raw = raw.split("@", 1)[-1]
-    try:
-        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
-        host = parsed.netloc or parsed.path.split("/")[0]
-    except Exception:
-        host = raw
-    return re.sub(r"^www\.", "", host.split("@")[-1].split(":")[0].strip().rstrip(".").lower())
+def _strip_script_and_style_tags(html: str, *, preserve_offsets: bool = False) -> str:
+    repl = (lambda mo: " " * len(mo.group(0))) if preserve_offsets else " "
+    return re.sub(r"<(script|style)\b[^>]*>.*?</\1>", repl, html, flags=re.IGNORECASE | re.DOTALL)
 
 
 def is_valid_email_syntax(email: str) -> bool:
@@ -305,7 +269,7 @@ def extract_emails_from_html(
     agency_keywords = [str(x).strip().lower() for x in (cfg.get("agency_credit_keywords") or []) if str(x).strip()]
     agency_roots = {
         r
-        for r in (extract_registrable_domain(d) or _extract_host(d) for d in (agency_domains or set()))
+        for r in (extract_registrable_domain(d) or _extract_host(d, allow_bare=True) for d in (agency_domains or set()))
         if r
     }
     site_root = extract_registrable_domain(website_url)
@@ -349,23 +313,17 @@ def extract_emails_from_html(
                 raw_hits.append((piece, "mailto", m.start(), m.end(), html))
 
     # 3. Cloudflare email protection (data-cfemail and /cdn-cgi/l/email-protection#)
-    for m in re.finditer(r'data-cfemail\s*=\s*["\']([0-9a-fA-F]+)["\']', html, flags=re.IGNORECASE):
-        decoded = decode_cloudflare_cfemail(m.group(1))
-        if decoded:
-            raw_hits.append((decoded, "cloudflare_cfemail", m.start(), m.end(), html))
-    for m in re.finditer(r'/cdn-cgi/l/email-protection#([0-9a-fA-F]+)', html, flags=re.IGNORECASE):
-        decoded = decode_cloudflare_cfemail(m.group(1))
-        if decoded:
-            raw_hits.append((decoded, "cloudflare_cfemail", m.start(), m.end(), html))
+    for cf_pat in (
+        r'data-cfemail\s*=\s*["\']([0-9a-fA-F]+)["\']',
+        r'/cdn-cgi/l/email-protection#([0-9a-fA-F]+)',
+    ):
+        for m in re.finditer(cf_pat, html, flags=re.IGNORECASE):
+            decoded = decode_cloudflare_cfemail(m.group(1))
+            if decoded:
+                raw_hits.append((decoded, "cloudflare_cfemail", m.start(), m.end(), html))
 
-    # Strip <script> and <style> blocks preserving character offsets roughly via space masking
-    no_script_style = re.sub(
-        r"<(script|style)\b[^>]*>.*?</\1>",
-        lambda mo: " " * len(mo.group(0)),
-        html,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    unescaped_visible = html_lib.unescape(no_script_style)
+    # Strip <script> and <style> blocks preserving character offsets via space masking
+    unescaped_visible = html_lib.unescape(_strip_script_and_style_tags(html, preserve_offsets=True))
 
     # 4. Obfuscated text (name [at] domain [dot] com / name at domain dot com)
     for pat in (_OBFUSCATED_BRACKET_RE, _OBFUSCATED_WORDS_RE):
@@ -512,11 +470,8 @@ def extract_direct_phones_from_html(
             wa_seen.add(norm)
             wa_numbers.append(norm)
 
-    # 1. wa.me/<digits> (ignoring empty wa.me/?text=...)
-    for m in re.finditer(r'https?://(?:www\.)?wa\.me/(\+?\d[\d\-]{7,16})(?:[/?#"\'\s<]|$)', html, flags=re.IGNORECASE):
-        _add_wa(m.group(1))
-    # Also handle scheme-relative or unprefixed wa.me/ links inside href
-    for m in re.finditer(r'href\s*=\s*["\'](?:https?:)?//(?:www\.)?wa\.me/(\+?\d[\d\-]{7,16})(?:[/?#"\'\s<]|$)', html, flags=re.IGNORECASE):
+    # 1. wa.me/<digits> (full URL or scheme-relative href)
+    for m in re.finditer(r'(?:https?:|href\s*=\s*["\'](?:https?:)?)//(?:www\.)?wa\.me/(\+?\d[\d\-]{7,16})(?:[/?#"\'\s<]|$)', html, flags=re.IGNORECASE):
         _add_wa(m.group(1))
 
     # 2. api.whatsapp.com/send?... or web.whatsapp.com/send?...
@@ -536,26 +491,15 @@ def extract_direct_phones_from_html(
             tel_numbers.append(norm)
 
     # 4. Indian mobile number extraction (+91XXXXXXXXXX or 10-digit when IN / +91 present)
-    no_script_style = re.sub(
-        r"<(script|style)\b[^>]*>.*?</\1>",
-        " ",
-        html,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    visible_text = re.sub(r"<[^>]+>", " ", html_lib.unescape(no_script_style))
+    visible_text = re.sub(r"<[^>]+>", " ", html_lib.unescape(_strip_script_and_style_tags(html)))
     cc_upper = str(country_code or "").strip().upper()
     has_in_context = (cc_upper == "IN") or ("+91" in visible_text) or any(n.startswith("+91") for n in wa_numbers + tel_numbers)
 
-    for m in re.finditer(r"\+91[\s.-]?([6-9]\d{4}[\s.-]?\d{5})\b", visible_text):
-        ten = re.sub(r"\D", "", m.group(1))
-        if len(ten) == 10:
-            formatted = f"+91{ten}"
-            if formatted not in in_seen:
-                in_seen.add(formatted)
-                in_mobiles.append(formatted)
-
+    in_patterns = [r"\+91[\s.-]?([6-9]\d{4}[\s.-]?\d{5})\b"]
     if has_in_context:
-        for m in re.finditer(r"(?<!\d)([6-9]\d{4}[\s.-]?\d{5})(?!\d)", visible_text):
+        in_patterns.append(r"(?<!\d)([6-9]\d{4}[\s.-]?\d{5})(?!\d)")
+    for pat in in_patterns:
+        for m in re.finditer(pat, visible_text):
             ten = re.sub(r"\D", "", m.group(1))
             if len(ten) == 10:
                 formatted = f"+91{ten}"
@@ -1059,17 +1003,6 @@ def check_domain_mx(
     return _store_cache("no_mx_dead")
 
 
-def _is_indian_mobile_digits(raw_phone: Any) -> bool:
-    digits = re.sub(r"\D", "", str(raw_phone or ""))
-    if len(digits) == 10 and digits[0] in "6789":
-        return True
-    if len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
-        return True
-    if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
-        return True
-    return False
-
-
 def enrich_lead_contacts(
     lead: Dict[str, Any],
     homepage_html: str,
@@ -1135,7 +1068,7 @@ def enrich_lead_contacts(
 
     subpages_fetched: List[str] = []
     has_existing_in_mobile_or_wa = bool(lead_dict.get("whatsapp_url")) or (
-        country_code == "IN" and _is_indian_mobile_digits(lead_dict.get("clean_phone"))
+        country_code == "IN" and (_extract_indian_10_digit_mobile(lead_dict.get("clean_phone")) is not None)
     )
     has_usable_in_mobile_or_wa = bool(whatsapp_numbers or in_mobile_numbers or has_existing_in_mobile_or_wa)
 
@@ -1315,8 +1248,8 @@ def apply_enrichment_to_audit(
     ).strip()
 
     if country_code == "IN":
-        in_mob = rec_in_mobile or (rec_wa if _is_indian_mobile_digits(rec_wa) else "")
-        if in_mob and (not existing_phone or not _is_indian_mobile_digits(existing_phone)):
+        in_mob = rec_in_mobile or (rec_wa if _extract_indian_10_digit_mobile(rec_wa) is not None else "")
+        if in_mob and (not existing_phone or _extract_indian_10_digit_mobile(existing_phone) is None):
             audit_data["clean_phone"] = in_mob
             audit_data["line_type"] = "Mobile"
     elif not existing_phone:

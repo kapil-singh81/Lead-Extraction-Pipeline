@@ -385,22 +385,68 @@ async def _dismiss_common_overlays(page: Any, config: Optional[Dict[str, Any]] =
     return clicks
 
 
+async def _safe_close_async(obj: Any, *, check_is_closed: bool = False) -> None:
+    if obj is None:
+        return
+    try:
+        if check_is_closed:
+            is_closed_fn = getattr(obj, "is_closed", None)
+            if callable(is_closed_fn) and is_closed_fn() is True:
+                return
+        await obj.close()
+    except Exception:
+        pass
+
+
+def _finalize_capture_bytes(
+    raw_bytes: Any,
+    config: Optional[Dict[str, Any]],
+    max_height_px: int,
+    quality: int,
+) -> Tuple[Optional[bytes], Dict[str, Any]]:
+    if not isinstance(raw_bytes, (bytes, bytearray)):
+        return None, {"is_blank": True, "reason": "invalid_bytes"}
+    final_bytes = _crop_image_bytes_to_max_height(bytes(raw_bytes), max_height_px=max_height_px, quality=quality)
+    return final_bytes, _is_blank_image_bytes(final_bytes, config)
+
+
+def _write_capture_output(output_path: str, image_bytes: bytes) -> str:
+    abs_out = os.path.abspath(output_path)
+    os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+    with open(abs_out, "wb") as f:
+        f.write(image_bytes)
+    return output_path
+
+
+def _build_browser_context_kwargs(
+    v4_cfg: Dict[str, Any],
+    *,
+    user_agent: str,
+    viewport: Dict[str, Any],
+    **extra: Any,
+) -> Dict[str, Any]:
+    ctx_kwargs: Dict[str, Any] = {
+        "user_agent": user_agent,
+        "viewport": viewport,
+        "locale": "en-US",
+        **extra,
+    }
+    if v4_cfg.get("stealth_launch", True):
+        ctx_kwargs["extra_http_headers"] = {"Accept-Language": "en-US,en;q=0.9"}
+    return ctx_kwargs
+
+
 def _build_desktop_context_kwargs(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Builds Playwright context kwargs for 1280x800 desktop capture."""
     cfg = config or {}
     v4_cfg = _get_v4_auditor_cfg(cfg)
     cap_cfg = _get_v4_capture_cfg(cfg)
-    desktop_viewport = cap_cfg.get("desktop_viewport", {"width": 1280, "height": 800})
-    desktop_ua = v4_cfg.get("stealth_user_agent") or DEFAULT_V4_AUDITOR["stealth_user_agent"]
-    ctx_kwargs: Dict[str, Any] = {
-        "user_agent": desktop_ua,
-        "viewport": desktop_viewport,
-        "ignore_https_errors": False,
-        "locale": "en-US",
-    }
-    if v4_cfg.get("stealth_launch", True):
-        ctx_kwargs["extra_http_headers"] = {"Accept-Language": "en-US,en;q=0.9"}
-    return ctx_kwargs
+    return _build_browser_context_kwargs(
+        v4_cfg,
+        user_agent=v4_cfg.get("stealth_user_agent") or DEFAULT_V4_AUDITOR["stealth_user_agent"],
+        viewport=cap_cfg.get("desktop_viewport", {"width": 1280, "height": 800}),
+        ignore_https_errors=False,
+    )
 
 
 async def _capture_desktop_capped_screenshot(
@@ -440,14 +486,8 @@ async def _capture_desktop_capped_screenshot(
             await desktop_page.goto(url, timeout=desktop_timeout_ms, wait_until="domcontentloaded")
         except Exception as nav_exc:
             if "ERR_HTTP2_PROTOCOL_ERROR" in str(nav_exc) and desktop_context is None:
-                try:
-                    await desktop_page.close()
-                except Exception:
-                    pass
-                try:
-                    await created_context.close()
-                except Exception:
-                    pass
+                await _safe_close_async(desktop_page, check_is_closed=True)
+                await _safe_close_async(created_context)
                 created_context = None
                 desktop_page = None
                 async with async_playwright() as p_h2:
@@ -463,33 +503,16 @@ async def _capture_desktop_capped_screenshot(
                         await _settle_page_after_navigation(desktop_page, config, nav_elapsed_ms)
                         await _dismiss_common_overlays(desktop_page, config)
                         raw_h2 = await desktop_page.screenshot(type="jpeg", quality=desktop_quality, full_page=True, animations="disabled")
-                        if isinstance(raw_h2, (bytes, bytearray)):
-                            final_h2 = _crop_image_bytes_to_max_height(bytes(raw_h2), max_height_px=max_height_px, quality=desktop_quality)
-                            if not _is_blank_image_bytes(final_h2, config).get("is_blank"):
-                                abs_out = os.path.abspath(output_path)
-                                os.makedirs(os.path.dirname(abs_out), exist_ok=True)
-                                with open(abs_out, "wb") as f:
-                                    f.write(final_h2)
-                                return output_path
+                        final_h2, blank_h2 = _finalize_capture_bytes(raw_h2, config, max_height_px, desktop_quality)
+                        if final_h2 is not None and not blank_h2.get("is_blank"):
+                            return _write_capture_output(output_path, final_h2)
                     finally:
-                        if desktop_page is not None:
-                            try:
-                                await desktop_page.close()
-                            except Exception:
-                                pass
-                            desktop_page = None
-                        if created_context is not None:
-                            try:
-                                await created_context.close()
-                            except Exception:
-                                pass
-                            created_context = None
-                        if fallback_browser is not None:
-                            try:
-                                await fallback_browser.close()
-                            except Exception:
-                                pass
-                            fallback_browser = None
+                        await _safe_close_async(desktop_page, check_is_closed=True)
+                        await _safe_close_async(created_context)
+                        await _safe_close_async(fallback_browser)
+                        desktop_page = None
+                        created_context = None
+                        fallback_browser = None
                     return None
             raise
         nav_elapsed_ms = (time.perf_counter() - t_nav) * 1000.0
@@ -559,15 +582,10 @@ async def _capture_desktop_capped_screenshot(
             full_page=True,
             animations="disabled",
         )
-        if not isinstance(raw_bytes, (bytes, bytearray)):
+        final_bytes, blank_info = _finalize_capture_bytes(raw_bytes, config, max_height_px, desktop_quality)
+        if final_bytes is None:
             return None
 
-        final_bytes = _crop_image_bytes_to_max_height(
-            bytes(raw_bytes),
-            max_height_px=max_height_px,
-            quality=desktop_quality,
-        )
-        blank_info = _is_blank_image_bytes(final_bytes, config)
         if blank_info.get("is_blank"):
             try:
                 await desktop_page.evaluate("""() => {
@@ -584,43 +602,23 @@ async def _capture_desktop_capped_screenshot(
                     full_page=True,
                     animations="disabled",
                 )
-                if isinstance(retry_raw, (bytes, bytearray)):
-                    retry_final = _crop_image_bytes_to_max_height(
-                        bytes(retry_raw),
-                        max_height_px=max_height_px,
-                        quality=desktop_quality,
-                    )
-                    retry_blank = _is_blank_image_bytes(retry_final, config)
-                    if not retry_blank.get("is_blank"):
-                        final_bytes = retry_final
-                        blank_info = retry_blank
+                retry_final, retry_blank = _finalize_capture_bytes(retry_raw, config, max_height_px, desktop_quality)
+                if retry_final is not None and not retry_blank.get("is_blank"):
+                    final_bytes = retry_final
+                    blank_info = retry_blank
             except Exception:
                 pass
         if blank_info.get("is_blank"):
             logging.info(f"Desktop capture skipped (blank: {blank_info.get('reason')}) for {url}")
             return None
 
-        abs_out = os.path.abspath(output_path)
-        os.makedirs(os.path.dirname(abs_out), exist_ok=True)
-        with open(abs_out, "wb") as f:
-            f.write(final_bytes)
-        return output_path
+        return _write_capture_output(output_path, final_bytes)
     except Exception as exc:
         logging.warning(f"Desktop capped screenshot failed for {url}: {exc}")
         return None
     finally:
-        if desktop_page is not None:
-            try:
-                is_closed_fn = getattr(desktop_page, "is_closed", None)
-                if not (callable(is_closed_fn) and is_closed_fn() is True):
-                    await desktop_page.close()
-            except Exception:
-                pass
-        if created_context is not None:
-            try:
-                await created_context.close()
-            except Exception:
-                pass
+        await _safe_close_async(desktop_page, check_is_closed=True)
+        await _safe_close_async(created_context)
 
 
 def _build_chromium_launch_kwargs(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -665,16 +663,13 @@ def _build_mobile_context_kwargs(config: Optional[Dict[str, Any]]) -> Dict[str, 
         "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1",
     )
     mobile_viewport = auditor_cfg.get("mobile_viewport", {"width": 390, "height": 844})
-    ctx_kwargs: Dict[str, Any] = {
-        "user_agent": mobile_user_agent,
-        "viewport": mobile_viewport,
-        "is_mobile": True,
-        "has_touch": True,
-        "locale": "en-US",
-    }
-    if v4_cfg.get("stealth_launch", True):
-        ctx_kwargs["extra_http_headers"] = {"Accept-Language": "en-US,en;q=0.9"}
-    return ctx_kwargs
+    return _build_browser_context_kwargs(
+        v4_cfg,
+        user_agent=mobile_user_agent,
+        viewport=mobile_viewport,
+        is_mobile=True,
+        has_touch=True,
+    )
 
 
 async def _read_gate0_page_state(page: Any, response: Any = None) -> Tuple[Optional[int], str, str, str, str]:

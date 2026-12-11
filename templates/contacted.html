@@ -12,7 +12,7 @@
   {% set ch_reps = contacted_stats.channel_replies | default({}) %}
   {% set active_ch = (current_channel or 'all') | lower %}
   <div class="contacted-kpi-grid" role="navigation" aria-label="Filter contacted leads by channel">
-    <a href="/contacted?channel=all{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+    <a href="/contacted?channel=all{% if search %}&search={{ search | urlencode }}{% endif %}{% if current_country and current_country != 'ALL' %}&country={{ current_country }}{% endif %}"
       class="contacted-kpi-card {% if active_ch == 'all' or not active_ch %}active{% endif %}" data-filter-channel="all"
       {% if active_ch=='all' or not active_ch %}aria-current="page" {% endif %} title="Show all contacted leads">
       <div class="kpi-icon-wrap" style="background: rgba(37, 99, 235, 0.12); color: #3b82f6;">📞</div>
@@ -31,7 +31,7 @@
     ] %}
     {% set ch_stat = ch_reps.get(ch_key, {}) %}
     {% set ch_url_target = 'all' if active_ch == ch_key else ch_key %}
-    <a href="/contacted?channel={{ ch_url_target }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+    <a href="/contacted?channel={{ ch_url_target }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if current_country and current_country != 'ALL' %}&country={{ current_country }}{% endif %}"
       class="contacted-kpi-card {% if active_ch == ch_key %}active{% endif %}" data-filter-channel="{{ ch_key }}" {% if
       active_ch==ch_key %}aria-current="page" {% endif %} title="{{ filter_hint }}">
       <div class="kpi-icon-wrap" style="background: {{ icon_bg }}; color: {{ icon_fg }};">{{ icon_emoji }}</div>
@@ -48,7 +48,7 @@
 
     {% if multi_ch.get('sms', 0) > 0 or active_ch == 'sms' %}
     {% set ch_stat = ch_reps.get('sms', {}) %}
-    <a href="/contacted?channel={{ 'all' if active_ch == 'sms' else 'sms' }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+    <a href="/contacted?channel={{ 'all' if active_ch == 'sms' else 'sms' }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if current_country and current_country != 'ALL' %}&country={{ current_country }}{% endif %}"
       class="contacted-kpi-card {% if active_ch == 'sms' %}active{% endif %}" data-filter-channel="sms" {% if
       active_ch=='sms' %}aria-current="page" {% endif %} title="Filter leads contacted via SMS">
       <div class="kpi-icon-wrap" style="background: rgba(14, 165, 233, 0.12); color: #0ea5e9;">📱</div>
@@ -65,7 +65,7 @@
 
     {% if multi_ch.get('linkedin', 0) > 0 or active_ch == 'linkedin' %}
     {% set ch_stat = ch_reps.get('linkedin', {}) %}
-    <a href="/contacted?channel={{ 'all' if active_ch == 'linkedin' else 'linkedin' }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+    <a href="/contacted?channel={{ 'all' if active_ch == 'linkedin' else 'linkedin' }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if current_country and current_country != 'ALL' %}&country={{ current_country }}{% endif %}"
       class="contacted-kpi-card {% if active_ch == 'linkedin' %}active{% endif %}" data-filter-channel="linkedin" {% if
       active_ch=='linkedin' %}aria-current="page" {% endif %} title="Filter leads contacted via LinkedIn">
       <div class="kpi-icon-wrap" style="background: rgba(180, 83, 9, 0.12); color: #b45309;">💼</div>
@@ -81,20 +81,20 @@
     {% endif %}
   </div>
 
-  <!-- Toolbar: Search + View Mode Switcher (Top KPI cards above serve as Channel Filters) -->
+  <!-- Toolbar: Search & Country Filter (Top KPI cards above serve as Channel Filters) -->
   <div class="table-card">
     {% set country_qs = ('&country=' ~ current_country) if (current_country and current_country != 'ALL') else '' %}
     <div class="table-filter-bar">
       <!-- Search Form & Active Channel Reset -->
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
         <div class="ws-country-pills" role="group" aria-label="Filter contacted leads by country">
-          <a href="/contacted?channel={{ current_channel | default('all') }}&country=ALL{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+          <a href="/contacted?channel={{ current_channel | default('all') }}&country=ALL{% if search %}&search={{ search | urlencode }}{% endif %}"
              class="q-filter-pill v4-compact-control {% if not current_country or current_country == 'ALL' %}active{% endif %}"
              style="text-decoration: none;">All</a>
-          <a href="/contacted?channel={{ current_channel | default('all') }}&country=US{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+          <a href="/contacted?channel={{ current_channel | default('all') }}&country=US{% if search %}&search={{ search | urlencode }}{% endif %}"
              class="q-filter-pill v4-compact-control {% if current_country == 'US' %}active{% endif %}"
              style="text-decoration: none;">US</a>
-          <a href="/contacted?channel={{ current_channel | default('all') }}&country=IN{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+          <a href="/contacted?channel={{ current_channel | default('all') }}&country=IN{% if search %}&search={{ search | urlencode }}{% endif %}"
              class="q-filter-pill v4-compact-control {% if current_country == 'IN' %}active{% endif %}"
              style="text-decoration: none;">India</a>
         </div>
@@ -105,9 +105,6 @@
           {% if current_country and current_country != 'ALL' %}
           <input type="hidden" name="country" value="{{ current_country }}">
           {% endif %}
-          {% if view_mode %}
-          <input type="hidden" name="view" value="{{ view_mode }}">
-          {% endif %}
           <input type="text" name="search" class="search-input" placeholder="Search name, phone, city, notes..."
             value="{{ search | default('') }}" style="min-width: 240px;">
           <button type="submit" class="btn-action"
@@ -115,7 +112,7 @@
             Filter
           </button>
           {% if search %}
-          <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}&view={{ view_mode | default('table') }}"
+          <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}"
             class="btn-action"
             style="text-decoration: none; background: transparent; border: 1px solid var(--border-color); color: var(--text-muted);">
             Clear
@@ -124,7 +121,7 @@
         </form>
 
         {% if active_ch and active_ch != 'all' %}
-        <a href="/contacted?channel=all{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}"
+        <a href="/contacted?channel=all{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}"
           class="active-channel-reset" title="Clear channel filter and show all contacted leads">
           <span>{{ (CHANNEL_EMOJIS or {}).get(active_ch, '📣') }} {{ (CHANNEL_LABELS or {}).get(active_ch, active_ch |
             title) }}</span>
@@ -132,81 +129,8 @@
         </a>
         {% endif %}
       </div>
-
-      <!-- View Switcher (Individual Cards Grid vs Table View) -->
-      <div class="view-toggle-bar">
-        <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=table"
-          class="view-toggle-btn {% if view_mode != 'grid' %}active{% endif %}" title="Switch to compact tabular view">
-          <span>☰</span> Table View
-        </a>
-        <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if page and page > 1 %}&page={{ page }}{% endif %}&view=grid"
-          class="view-toggle-btn {% if view_mode == 'grid' %}active{% endif %}"
-          title="Switch to detailed cards grid view">
-          <span>▦</span> Cards Grid
-        </a>
-      </div>
     </div>
 
-    {% if view_mode == 'grid' %}
-    <!-- Detailed Individual Cards Grid View for Contacted Leads -->
-    <div style="padding: 24px; background: var(--bg-main);">
-      <div class="all-cards-grid">
-        {% if contacted_leads %}
-        {% for c_lead in contacted_leads %}
-        <div class="card-grid-item" id="grid-lead-{{ c_lead.id }}">
-          <div class="grid-card-banner">
-            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-              <span class="grid-lead-num">#{{ loop.index }} • Lead ID #{{ c_lead.id }}</span>
-              {% set ch_list = c_lead.contacted_channels or [] %}
-              {% if ch_list %}
-              {% for ch_item in ch_list %}
-              {% set ch = ch_item.channel | lower %}
-              {% set ch_label = (CHANNEL_LABELS or {}).get(ch, ch | title) %}
-              {% set ch_emoji = (CHANNEL_EMOJIS or {}).get(ch, '📣') %}
-              <span class="deal-ch-summary-tag {% if ch_item.has_replied %}is-replied{% endif %}"
-                title="{{ ch_label }}: {{ (OUTCOME_LABELS or {}).get(ch_item.outcome, ch_item.outcome | default('sent')) }}">
-                {{ ch_emoji }} {{ ch_label }}{% if ch_item.has_replied %} ✓{% endif %}
-              </span>
-              {% endfor %}
-              {% else %}
-              {% set ch = c_lead.last_channel | lower %}
-              <span class="status-badge contacted">{{ ch | title }}</span>
-              {% endif %}
-            </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <span style="font-size: 11px; color: var(--text-muted);">
-                ⏱️ {{ c_lead.contacted_at | default(c_lead.updated_at) }}
-              </span>
-              <button class="btn-action"
-                style="padding: 3px 8px; font-size: 11px; background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border-color);"
-                hx-get="/api/leads/{{ c_lead.id }}/modal" hx-target="#lead-drawer-content" hx-swap="innerHTML"
-                onclick="openDrawer()">
-                Slide-Out ↗
-              </button>
-            </div>
-          </div>
-          {% set lead = c_lead %}
-          {% set in_grid = true %}
-          {% set is_contacted_page = true %}
-          {% include "partials/lead_card.html" %}
-        </div>
-        {% endfor %}
-        {% else %}
-        <div class="empty-queue-card" style="grid-column: 1 / -1;">
-          <div class="empty-icon">📭</div>
-          <h2>No Contacted Leads Found</h2>
-          <p>No contacted leads match your current filter or search criteria.</p>
-          <div style="margin-top: 16px;">
-            <a href="/" class="btn-action btn-channel" style="text-decoration: none; display: inline-flex;">
-              Go to Daily Queue 🎯
-            </a>
-          </div>
-        </div>
-        {% endif %}
-      </div>
-    </div>
-
-    {% else %}
     <!-- Clear CRM Table View with Slide-Over Drawer Integration -->
     <div style="overflow-x: auto;">
       <table class="crm-table">
@@ -406,7 +330,6 @@
         </tbody>
       </table>
     </div>
-    {% endif %}
 
     {% set page_size = 50 %}
     {% set total_pages = (((total_count | default(0)) - 1) // page_size + 1) if (total_count | default(0)) > 0 else 1 %}
@@ -417,14 +340,14 @@
       <div style="display: flex; align-items: center; gap: 12px;">
         <span>Page {{ page }} of {{ total_pages }}</span>
         {% if page > 1 %}
-        <a href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page - 1 }}"
+        <a href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}&page={{ page - 1 }}"
           class="btn-action"
           style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
           ← Prev
         </a>
         {% endif %}
         {% if page < total_pages %} <a
-          href="/contacted?channel={{ current_channel | default('all') }}{% if search %}&search={{ search | urlencode }}{% endif %}{% if view_mode %}&view={{ view_mode }}{% endif %}&page={{ page + 1 }}"
+          href="/contacted?channel={{ current_channel | default('all') }}{{ country_qs }}{% if search %}&search={{ search | urlencode }}{% endif %}&page={{ page + 1 }}"
           class="btn-action"
           style="text-decoration: none; padding: 4px 10px; font-size: 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); color: var(--text-primary);">
           Next →

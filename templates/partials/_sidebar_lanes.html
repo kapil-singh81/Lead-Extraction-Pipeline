@@ -1,0 +1,22 @@
+<div id="v4-sidebar-lanes" class="stats-list">
+  <a href="/" class="stat-row stat-link {% if not active_lane or active_lane == 'all' %}active{% endif %}">
+    <span class="stat-label"><span class="stat-dot ready"></span> All</span>
+    <span class="v4-lane-count">{{ v4_lane_counts.all if (v4_lane_counts is defined and v4_lane_counts.all is defined) else ((v4_lane_counts.active_v4 | default(0)) + (v4_lane_counts.lane_quarantine_blocked | default(0))) if v4_lane_counts is defined else 0 }}</span>
+  </a>
+  <a href="/?lane=lane_prime_rebuild" class="stat-row stat-link {% if active_lane == 'lane_prime_rebuild' %}active{% endif %}">
+    <span class="stat-label"><span class="stat-dot missing"></span> Prime Rebuild</span>
+    <span class="v4-lane-count">{{ v4_lane_counts.lane_prime_rebuild if v4_lane_counts is defined else 0 }}</span>
+  </a>
+  <a href="/?lane=lane_conversion_fix" class="stat-row stat-link {% if active_lane == 'lane_conversion_fix' %}active{% endif %}">
+    <span class="stat-label"><span class="stat-dot replied"></span> Conversion Fix</span>
+    <span class="v4-lane-count">{{ v4_lane_counts.lane_conversion_fix if v4_lane_counts is defined else 0 }}</span>
+  </a>
+  <a href="/?lane=lane_no_site_or_broken" class="stat-row stat-link {% if active_lane == 'lane_no_site_or_broken' %}active{% endif %}">
+    <span class="stat-label"><span class="stat-dot deferred"></span> No-Site Separate</span>
+    <span class="v4-lane-count">{{ v4_lane_counts.lane_no_site_or_broken if v4_lane_counts is defined else 0 }}</span>
+  </a>
+  <a href="/?lane=lane_quarantine_blocked" class="stat-row stat-link {% if active_lane == 'lane_quarantine_blocked' %}active{% endif %}">
+    <span class="stat-label"><span class="stat-dot disqualified"></span> Quarantined</span>
+    <span class="v4-lane-count">{{ v4_lane_counts.lane_quarantine_blocked if v4_lane_counts is defined else 0 }}</span>
+  </a>
+</div>

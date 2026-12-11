@@ -25,14 +25,6 @@
         {%- if ch_item.has_replied %} ✓{% endif %}
       </span>
       {% endfor %}
-      {% if lead.followup_step and lead.followup_step > 0 %}
-      <span class="followup-step-pill">Touch #{{ lead.followup_step }}</span>
-      {% endif %}
-      {% if lead.is_followup_due %}
-      <span class="followup-due-pill">⏰ Follow-Up Due ({{ lead.next_followup_at[:10] }})</span>
-      {% elif lead.next_followup_at %}
-      <span class="followup-scheduled-pill">📅 Next: {{ lead.next_followup_at[:10] }}</span>
-      {% endif %}
       {% if stage_saved %}
       <span class="stage-saved-msg">✓ Saved{% if saved_channel %} ({{ ch_labels.get(saved_channel, saved_channel |
         title) }}){% endif %}</span>
@@ -159,7 +151,7 @@
     </div>
   </div>
 
-  <!-- Deal Value, Follow-Up Date, Pipeline Status & Notes Form -->
+  <!-- Deal Value, Pipeline Status & Notes Form -->
   <form class="deal-stage-form" hx-post="/leads/{{ lead.id }}/deal-stage" hx-target="closest .deal-stage-manager"
     hx-swap="outerHTML">
     <input type="hidden" name="deal_stage" value="{{ lead.deal_stage or 'contacted' }}">
@@ -170,11 +162,6 @@
         <label>Deal Value ($)</label>
         <input type="number" step="0.01" min="0" name="deal_value"
           value="{{ lead.deal_value if lead.deal_value is not none else '' }}" placeholder="e.g. 2500">
-      </div>
-      <div class="deal-form-field">
-        <label>Next Follow-Up</label>
-        <input type="date" name="next_followup_at"
-          value="{{ lead.next_followup_at[:10] if lead.next_followup_at else '' }}">
       </div>
       <div class="deal-form-field">
         <label>Pipeline Status</label>

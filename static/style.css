@@ -2371,9 +2371,9 @@ html.dark .table-lead-row:hover td {
    ========================================================================== */
 .contacted-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 16px;
-  margin-bottom: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
 .contacted-kpi-card {
@@ -2381,10 +2381,10 @@ html.dark .table-lead-row:hover td {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: 16px 18px;
+  padding: 10px 14px;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   box-shadow: var(--shadow-sm);
   text-decoration: none;
   color: inherit;
@@ -2442,13 +2442,13 @@ html.dark .table-lead-row:hover td {
 }
 
 .kpi-icon-wrap {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  font-size: 16px;
   flex-shrink: 0;
 }
 
@@ -2458,7 +2458,7 @@ html.dark .table-lead-row:hover td {
 }
 
 .kpi-label {
-  font-size: 11px;
+  font-size: 10.5px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-muted);
@@ -2466,10 +2466,10 @@ html.dark .table-lead-row:hover td {
 }
 
 .kpi-num {
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 700;
   color: var(--text-primary);
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .contact-notes-pill {
@@ -5499,4 +5499,67 @@ html.dark .table-lead-row:hover td {
   align-items: center;
   gap: 10px;
   margin-top: 6px;
+}
+
+/* Workspace Settings Footer Trigger & Modal */
+.ws-settings-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 0.16s cubic-bezier(0.23, 1, 0.32, 1),
+              color 0.16s cubic-bezier(0.23, 1, 0.32, 1),
+              border-color 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.ws-settings-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+  border-color: color-mix(in srgb, var(--accent-primary) 40%, var(--border-color));
+}
+
+.ws-settings-card {
+  max-width: 480px;
+}
+
+.ws-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.ws-danger-zone {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.05);
+}
+
+.ws-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #dc2626;
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  background: transparent;
+}
+
+.ws-danger-btn:hover {
+  background: rgba(220, 38, 38, 0.1);
 }

@@ -61,9 +61,12 @@
         <div class="queue-tiles-scroll-box">
           {% for item in due_leads %}
           {% set is_sel = (active_lead and active_lead.id == item.id) %}
-          <a href="/followups?channel={{ active_channel }}&lead_id={{ item.id }}{{ country_qs }}{{ ref_qs }}"
-             class="queue-tile {% if is_sel %}active{% endif %}"
-             style="display: block; text-decoration: none; color: inherit;">
+          <div class="queue-tile {% if is_sel %}active{% endif %}"
+               hx-get="/api/leads/{{ item.id }}/card?context=followup&ref_date={{ (ref_date | default('')) | urlencode }}&filter_channel={{ active_channel | default('all') | urlencode }}"
+               hx-target="#queue-card-container"
+               hx-swap="innerHTML"
+               onclick="document.querySelectorAll('#followups-workspace .queue-tile').forEach(function(el){el.classList.remove('active');}); this.classList.add('active');"
+               style="cursor: pointer;">
             <div class="qt-top">
               <span class="qt-name">{{ item.business_name }}</span>
               <span class="v4-fu-due-pill">{{ "FU2 Due" if item.due_followup_number == 2 else "FU1 Due" }}</span>
@@ -72,7 +75,7 @@
               <span>{{ (item.followup_channel or 'direct') | replace('_', ' ') | title }}</span>
               {% if item.city %}<span>{{ item.city }}</span>{% endif %}
             </div>
-          </a>
+          </div>
           {% endfor %}
         </div>
       </aside>
@@ -96,83 +99,4 @@
     {% endif %}
   </div>
 </div>
-
-<!-- Full-Resolution Screenshot Lightbox -->
-<div id="v4-screenshot-lightbox" class="v4-lightbox-backdrop v4-hidden" role="dialog" aria-modal="true" aria-label="Screenshot Zoom">
-  <div class="v4-lightbox-frame">
-    <div class="v4-lightbox-header">
-      <span id="v4-lightbox-title" class="screenshot-lightbox-title">Screenshot Preview</span>
-      <button type="button" class="screenshot-lightbox-close" data-lightbox-close aria-label="Close screenshot lightbox">✕</button>
-    </div>
-    <div class="v4-lightbox-body">
-      <img id="v4-lightbox-img" src="" alt="Full resolution website capture" class="v4-lightbox-img">
-    </div>
-  </div>
-</div>
-
-<script>
-  if (!window.__v4FollowupsUiBound) {
-    window.__v4FollowupsUiBound = true;
-    document.addEventListener('click', function(e) {
-      const target = e.target;
-      if (!target || !target.closest) return;
-
-      const capTab = target.closest('[data-screenshot-tab]');
-      if (capTab && !capTab.disabled) {
-        const mode = capTab.getAttribute('data-screenshot-tab');
-        const col = capTab.closest('.v4-capture-col');
-        if (col && mode) {
-          col.querySelectorAll('[data-screenshot-tab]').forEach(btn => btn.classList.toggle('active', btn === capTab));
-          col.querySelectorAll('[data-screenshot-panel]').forEach(panel => {
-            panel.classList.toggle('v4-hidden', panel.getAttribute('data-screenshot-panel') !== mode);
-          });
-        }
-        return;
-      }
-
-      const lbTrigger = target.closest('[data-lightbox-src]');
-      if (lbTrigger) {
-        const lb = document.getElementById('v4-screenshot-lightbox');
-        const lbImg = document.getElementById('v4-lightbox-img');
-        const lbTitle = document.getElementById('v4-lightbox-title');
-        if (lb && lbImg) {
-          lbImg.src = lbTrigger.getAttribute('data-lightbox-src') || '';
-          if (lbTitle) lbTitle.textContent = lbTrigger.getAttribute('data-lightbox-title') || 'Screenshot Preview';
-          lb.classList.remove('v4-hidden');
-        }
-        return;
-      }
-
-      const lbClose = target.closest('[data-lightbox-close]');
-      if (lbClose || target.id === 'v4-screenshot-lightbox') {
-        const lb = document.getElementById('v4-screenshot-lightbox');
-        if (lb) lb.classList.add('v4-hidden');
-        return;
-      }
-
-      const outTab = target.closest('[data-outreach-tab]');
-      if (outTab) {
-        const tabKey = outTab.getAttribute('data-outreach-tab');
-        const sec = outTab.closest('.ai-pitch-section');
-        if (sec && tabKey) {
-          sec.querySelectorAll('[data-outreach-tab]').forEach(btn => btn.classList.toggle('active', btn === outTab));
-          sec.querySelectorAll('[data-outreach-panel]').forEach(panel => {
-            panel.classList.toggle('v4-hidden', panel.getAttribute('data-outreach-panel') !== tabKey);
-          });
-        }
-        return;
-      }
-
-      const settingsBtn = target.closest('[data-toggle-ai-settings]');
-      if (settingsBtn) {
-        const sec = settingsBtn.closest('.ai-pitch-section');
-        const panel = sec ? sec.querySelector('[data-ai-settings-panel]') : null;
-        if (panel) {
-          const isHidden = panel.classList.toggle('v4-hidden');
-          settingsBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
-        }
-      }
-    });
-  }
-</script>
 {% endblock %}

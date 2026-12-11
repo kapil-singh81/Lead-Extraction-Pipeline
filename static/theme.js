@@ -183,14 +183,10 @@
     var doc = global.document;
     if (!doc) return;
     var isDark = theme === "dark";
-    var darkBtns = [doc.getElementById("top-theme-btn-dark"), doc.getElementById("side-theme-btn-dark")];
-    var lightBtns = [doc.getElementById("top-theme-btn-light"), doc.getElementById("side-theme-btn-light")];
-    for (var i = 0; i < darkBtns.length; i++) {
-      if (darkBtns[i]) darkBtns[i].classList.toggle("active", isDark);
-    }
-    for (var j = 0; j < lightBtns.length; j++) {
-      if (lightBtns[j]) lightBtns[j].classList.toggle("active", !isDark);
-    }
+    var darkBtn = doc.getElementById("top-theme-btn-dark");
+    var lightBtn = doc.getElementById("top-theme-btn-light");
+    if (darkBtn) darkBtn.classList.toggle("active", isDark);
+    if (lightBtn) lightBtn.classList.toggle("active", !isDark);
 
     var tSlider = doc.getElementById("theme-temperature-slider");
     var tValEl = doc.getElementById("theme-temperature-value");

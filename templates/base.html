@@ -42,34 +42,6 @@
         </button>
       </div>
 
-      {% if active_workspace is defined and active_workspace %}
-      <div class="ws-sidebar-switcher">
-        <form method="GET" action="/workspace/switch" class="ws-switch-form">
-          <input type="hidden" name="next" value="{{ request.url.path if request is defined else '/' }}">
-          <label for="ws-select" class="ws-switch-label">Workspace</label>
-          <select id="ws-select"
-                  name="ws"
-                  class="ws-switch-select"
-                  onchange="this.form.submit()"
-                  aria-label="Active workspace database">
-            {% for ws_item in available_workspaces | default([]) %}
-            <option value="{{ ws_item.id }}" {% if ws_item.id == active_workspace.id %}selected{% endif %}>
-              {% if ws_item.kind == 'saved_sandbox' %}Sandbox: {{ ws_item.label }}{% elif ws_item.kind == 'temp_sandbox' %}Temp QA: {{ ws_item.label }}{% else %}{{ ws_item.label }}{% endif %}
-            </option>
-            {% endfor %}
-          </select>
-        </form>
-        {% if active_workspace.kind == 'saved_sandbox' %}
-        <form method="POST" action="/workspace/merge-to-normal" class="ws-sidebar-merge-form">
-          <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
-          <button type="submit" class="ws-sidebar-merge-btn" title="Merge non-duplicate leads into Normal DB">
-            Merge to Normal
-          </button>
-        </form>
-        {% endif %}
-      </div>
-      {% endif %}
-
       <nav class="nav-menu">
         <a href="/" class="nav-item {% if active_nav == 'queue' %}active{% endif %}">
           <span>🎯</span> Daily Queue
@@ -91,20 +63,24 @@
       </nav>
 
       <div>
-        {% block sidebar_breakdown %}
-        <div class="sidebar-section-title">Pipeline Breakdown</div>
-        <div id="sidebar-counts" class="stats-list">
-          {% include "partials/sidebar_counts.html" %}
+        <div class="sidebar-section-title">Outreach Lanes</div>
+        <div class="v4-lane-filter-bar" role="navigation" aria-label="v4 Outreach Lane Filter">
+          {% include "partials/_sidebar_lanes.html" %}
         </div>
-        {% endblock %}
       </div>
 
       <div class="ws-sidebar-footer">
-        <a href="/workspace/erase"
-           class="ws-erase-link {% if active_nav == 'workspace_erase' %}active{% endif %}"
-           title="Password-locked database erase">
-          <span>🔒</span> Erase DB...
-        </a>
+        <button type="button"
+                id="btn-workspace-settings"
+                class="ws-settings-btn"
+                onclick="openWorkspaceSettingsModal()"
+                title="Workspace switcher, merge &amp; database tools">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Settings</span>
+        </button>
       </div>
     </aside>
     <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="closeMobileSidebar()" aria-hidden="true"></div>
@@ -255,201 +231,58 @@
     </div>
   </div>
 
+  <!-- Shared Workspace Settings Modal -->
+  <div id="workspace-settings-modal" class="email-modal-backdrop" onclick="handleWorkspaceSettingsBackdropClick(event)" role="dialog" aria-modal="true" aria-label="Workspace Settings">
+    <div class="email-modal-card ws-settings-card" onclick="event.stopPropagation()">
+      <div class="email-modal-header">
+        <div class="email-modal-title-wrap">
+          <h3 style="margin: 0; font-size: 16px;">Workspace Settings</h3>
+        </div>
+        <button type="button" class="screenshot-lightbox-close" onclick="closeWorkspaceSettingsModal()" aria-label="Close workspace settings">✕</button>
+      </div>
+
+      {% if active_workspace is defined and active_workspace %}
+      <div class="ws-settings-section">
+        <form method="GET" action="/workspace/switch" class="ws-switch-form">
+          <input type="hidden" name="next" value="{{ request.url.path if request is defined else '/' }}">
+          <label for="ws-select" class="ws-switch-label">Active Workspace Switcher</label>
+          <select id="ws-select"
+                  name="ws"
+                  class="ws-switch-select"
+                  onchange="this.form.submit()"
+                  aria-label="Active workspace database">
+            {% for ws_item in available_workspaces | default([]) %}
+            <option value="{{ ws_item.id }}" {% if ws_item.id == active_workspace.id %}selected{% endif %}>
+              {% if ws_item.kind == 'saved_sandbox' %}Sandbox: {{ ws_item.label }}{% elif ws_item.kind == 'temp_sandbox' %}Temp QA: {{ ws_item.label }}{% else %}{{ ws_item.label }}{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+        </form>
+      </div>
+
+      {% if active_workspace.kind == 'saved_sandbox' %}
+      <div class="ws-settings-section">
+        <span class="ws-switch-label">Sandbox Merge</span>
+        <form method="POST" action="/workspace/merge-to-normal">
+          <input type="hidden" name="workspace_id" value="{{ active_workspace.id }}">
+          <button type="submit" class="ws-sidebar-merge-btn" title="Merge non-duplicate leads into Normal DB">
+            Merge Sandbox &rarr; Normal DB
+          </button>
+        </form>
+      </div>
+      {% endif %}
+      {% endif %}
+
+      <div class="ws-settings-section ws-danger-zone">
+        <span class="ws-switch-label" style="color: #dc2626;">Danger Zone</span>
+        <a href="/workspace/erase" class="ws-danger-btn" title="Password-locked database erase">
+          <span>🔒</span> Erase Workspace DB...
+        </a>
+      </div>
+    </div>
+  </div>
+
   <script>
-    // --- 4-Slot Swappable Pitch System & Interactive Telemetry ---
-    window.leadTrackedApproaches = window.leadTrackedApproaches || {};
-
-    function setTrackedPitch(leadId, approachKey) {
-      if (!leadId || !approachKey) return;
-      var cleanId = String(leadId).replace(/^drawer-/, '');
-      window.leadTrackedApproaches[cleanId] = approachKey;
-      try {
-        localStorage.setItem('tracked_pitch_' + cleanId, approachKey);
-      } catch (e) {}
-
-      var inputEl = document.getElementById('tracked-pitch-' + cleanId);
-      if (inputEl) inputEl.value = approachKey;
-      var drawerInputEl = document.getElementById('tracked-pitch-drawer-' + cleanId);
-      if (drawerInputEl) drawerInputEl.value = approachKey;
-    }
-
-    function getPitchesData(leadId) {
-      var dataScript = document.getElementById('pitches-data-' + leadId);
-      if (!dataScript) {
-        var cleanId = String(leadId).replace(/^drawer-/, '');
-        dataScript = document.getElementById('pitches-data-' + cleanId) ||
-                     document.getElementById('pitches-data-drawer-' + cleanId);
-      }
-      if (!dataScript) return null;
-      try {
-        return JSON.parse(dataScript.textContent);
-      } catch (e) {
-        console.error('Error parsing pitches data for', leadId, e);
-        return null;
-      }
-    }
-
-    function updateWhatsAppUrl(leadId, digits, text, title) {
-      var cleanId = String(leadId).replace(/^drawer-/, '');
-      var freshWaUrl = digits ? ('https://wa.me/' + digits + (text ? '?text=' + encodeURIComponent(text) : '')) : null;
-      if (!freshWaUrl) return;
-      var candidates = [
-        document.getElementById('btn-wa-launcher-' + leadId),
-        document.getElementById('btn-wa-launcher-' + cleanId),
-        document.getElementById('btn-wa-launcher-drawer-' + cleanId)
-      ];
-      candidates.forEach(function(btn) {
-        if (btn) {
-          btn.href = freshWaUrl;
-          if (title) btn.setAttribute('title', 'Launch WhatsApp with ' + title + ' message');
-        }
-      });
-    }
-
-    function markBackupPitchUsed(leadId) {
-      var cleanId = String(leadId || '').replace(/^drawer-/, '');
-      [
-        document.getElementById('use-backup-pitch-' + leadId),
-        document.getElementById('use-backup-pitch-' + cleanId),
-        document.getElementById('use-backup-pitch-drawer-' + cleanId)
-      ].forEach(function(el) {
-        if (el) el.value = '1';
-      });
-    }
-
-    function updatePitchWordCount(leadId, text) {
-      var countEl = document.getElementById('pitch-word-count-' + leadId);
-      if (!countEl) return;
-      var trimmed = (text || '').trim();
-      var words = trimmed ? trimmed.split(/\s+/).length : 0;
-      countEl.textContent = words + ' words • Zero Links';
-    }
-
-    function handleSlotTabClick(leadId, slotId) {
-      markBackupPitchUsed(leadId);
-      var data = getPitchesData(leadId);
-      if (!data || !data.slots || !data.slots[slotId]) return;
-
-      var tab = document.getElementById('tab-' + leadId + '-' + slotId);
-      if (!tab) return;
-      var variant = tab.getAttribute('data-active-variant') || 'primary';
-      var approachKey = data.slots[slotId][variant];
-      var approach = data.approaches ? data.approaches[approachKey] : null;
-      if (!approach) return;
-
-      // Update active styling on tabs container
-      var container = document.getElementById('slot-tabs-container-' + leadId);
-      if (container) {
-        container.querySelectorAll('.slot-tab-btn').forEach(function(btn) {
-          btn.classList.toggle('active', btn.id === tab.id);
-        });
-      }
-
-      // Update hidden tracked pitch input
-      setTrackedPitch(leadId, approachKey);
-
-      // Load pitch text into single textarea
-      var textarea = document.getElementById('pitch-textarea-' + leadId);
-      if (textarea) {
-        textarea.value = approach.text || '';
-      }
-
-      // Update dynamic WhatsApp link
-      updateWhatsAppUrl(leadId, data.digits, approach.text, approach.title);
-      updatePitchWordCount(leadId, approach.text);
-    }
-
-    function handleSlotSwapClick(leadId, slotId, event) {
-      if (event && event.stopPropagation) {
-        event.stopPropagation();
-      }
-
-      var data = getPitchesData(leadId);
-      if (!data || !data.slots || !data.slots[slotId]) return;
-
-      var tab = document.getElementById('tab-' + leadId + '-' + slotId);
-      if (!tab) return;
-
-      var currVariant = tab.getAttribute('data-active-variant') || 'primary';
-      var nextVariant = (currVariant === 'primary') ? 'alt' : 'primary';
-      tab.setAttribute('data-active-variant', nextVariant);
-
-      var slotDef = data.slots[slotId];
-      var nextLabel = slotDef[nextVariant + '_label'];
-      var swapTitle = 'Switch to ' + (nextVariant === 'primary' ? slotDef.alt_label : slotDef.primary_label);
-
-      // Update tab title
-      var titleEl = document.getElementById('slot-title-' + leadId + '-' + slotId);
-      if (titleEl) {
-        titleEl.textContent = nextLabel;
-      }
-      var swapBtn = tab.querySelector('.slot-swap-btn');
-      if (swapBtn) {
-        swapBtn.setAttribute('title', swapTitle);
-      }
-
-      // Trigger selection of this swapped approach
-      var approachKey = slotDef[nextVariant];
-      var approach = data.approaches ? data.approaches[approachKey] : null;
-      if (!approach) return;
-
-      // Update active tab class
-      var container = document.getElementById('slot-tabs-container-' + leadId);
-      if (container) {
-        container.querySelectorAll('.slot-tab-btn').forEach(function(btn) {
-          btn.classList.toggle('active', btn.id === tab.id);
-        });
-      }
-
-      setTrackedPitch(leadId, approachKey);
-      markBackupPitchUsed(leadId);
-
-      var textarea = document.getElementById('pitch-textarea-' + leadId);
-      if (textarea) {
-        textarea.value = approach.text || '';
-      }
-
-      updateWhatsAppUrl(leadId, data.digits, approach.text, approach.title);
-      updatePitchWordCount(leadId, approach.text);
-    }
-
-    function copyActivePitchToClipboard(leadId, btnElement) {
-      markBackupPitchUsed(leadId);
-      var textarea = document.getElementById('pitch-textarea-' + leadId);
-      if (!textarea) return;
-      var text = (textarea.value || '').trim();
-
-      var inputEl = document.getElementById('tracked-pitch-' + leadId) ||
-                    document.getElementById('tracked-pitch-' + String(leadId).replace(/^drawer-/, ''));
-      var approachKey = inputEl ? inputEl.value : 'naive_curiosity';
-
-      var cleanId = String(leadId).replace(/^drawer-/, '');
-      try {
-        fetch('/api/leads/' + cleanId + '/track-pitch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'pitch_type=' + encodeURIComponent(approachKey)
-        }).catch(function() {});
-      } catch (e) {}
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function() {
-          showCopySuccess(btnElement);
-        }).catch(function() {
-          fallbackCopyText(text, btnElement);
-        });
-      } else {
-        fallbackCopyText(text, btnElement);
-      }
-    }
-
-    function handleTextareaLiveInput(leadId, textareaEl) {
-      markBackupPitchUsed(leadId);
-      var digits = textareaEl.getAttribute('data-digits');
-      var text = textareaEl.value;
-      updateWhatsAppUrl(leadId, digits, text, 'Customized');
-      updatePitchWordCount(leadId, text);
-    }
 
     function _findAiDmTextInRoot(root, prefixId, cleanId, isDrawer) {
       if (!root) return '';
@@ -577,10 +410,6 @@
         });
 
       return false;
-    }
-
-    function syncActiveTextareaToWa(btn, leadId) {
-      return handleOpenWhatsAppClick(null, btn, leadId);
     }
 
     function fallbackCopyText(text, btnElement) {
@@ -738,12 +567,72 @@
     document.addEventListener('keydown', function(e) {
       if (e.key === 'Escape') {
         closeScreenshotModal();
+        closeWorkspaceSettingsModal();
         closeMobileSidebar();
-        if (typeof closeRealWorldModal === 'function') closeRealWorldModal();
         closeEmailModal();
         closeDrawer();
       }
     });
+
+    function openWorkspaceSettingsModal() {
+      var modal = document.getElementById('workspace-settings-modal');
+      if (modal) modal.classList.add('open');
+    }
+
+    function closeWorkspaceSettingsModal() {
+      var modal = document.getElementById('workspace-settings-modal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function handleWorkspaceSettingsBackdropClick(e) {
+      if (e.target && e.target.id === 'workspace-settings-modal') {
+        closeWorkspaceSettingsModal();
+      }
+    }
+
+    if (!window._globalUiTabsBound) {
+      window._globalUiTabsBound = true;
+      document.addEventListener('click', function(e) {
+        var target = e.target;
+        if (!target || !target.closest) return;
+
+        var capTab = target.closest('[data-screenshot-tab]');
+        if (capTab && !capTab.disabled) {
+          var mode = capTab.getAttribute('data-screenshot-tab');
+          var col = capTab.closest('.v4-capture-col');
+          if (col && mode) {
+            col.querySelectorAll('[data-screenshot-tab]').forEach(function(btn) { btn.classList.toggle('active', btn === capTab); });
+            col.querySelectorAll('[data-screenshot-panel]').forEach(function(panel) {
+              panel.classList.toggle('v4-hidden', panel.getAttribute('data-screenshot-panel') !== mode);
+            });
+          }
+          return;
+        }
+
+        var outTab = target.closest('[data-outreach-tab]');
+        if (outTab) {
+          var tabKey = outTab.getAttribute('data-outreach-tab');
+          var sec = outTab.closest('.ai-pitch-section');
+          if (sec && tabKey) {
+            sec.querySelectorAll('[data-outreach-tab]').forEach(function(btn) { btn.classList.toggle('active', btn === outTab); });
+            sec.querySelectorAll('[data-outreach-panel]').forEach(function(panel) {
+              panel.classList.toggle('v4-hidden', panel.getAttribute('data-outreach-panel') !== tabKey);
+            });
+          }
+          return;
+        }
+
+        var settingsBtn = target.closest('[data-toggle-ai-settings]');
+        if (settingsBtn) {
+          var pSec = settingsBtn.closest('.ai-pitch-section');
+          var panel = pSec ? pSec.querySelector('[data-ai-settings-panel]') : null;
+          if (panel) {
+            var isHidden = panel.classList.toggle('v4-hidden');
+            settingsBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+          }
+        }
+      });
+    }
 
     function openScreenshotModal(triggerEl) {
       if (!triggerEl) return;
@@ -1157,7 +1046,7 @@
       if (!refreshActiveQueueLeadCardInPlace()) {
         htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
       }
-      htmx.ajax('GET', currentUrl, { target: '#sidebar-counts', select: '#sidebar-counts', swap: 'outerHTML' });
+      htmx.ajax('GET', currentUrl, { target: '#v4-sidebar-lanes', select: '#v4-sidebar-lanes', swap: 'outerHTML' });
       var drawer = document.getElementById('lead-drawer');
       var openMarker = document.querySelector('#lead-drawer-content [data-open-lead-id]');
       if (drawer && drawer.classList.contains('open') && openMarker) {
@@ -1197,44 +1086,6 @@
       }
     }
 
-    function submitStatusAction(leadId, stay, inGrid) {
-      const chEl = document.getElementById('sel-channel-' + leadId);
-      const actEl = document.getElementById('sel-status-' + leadId);
-      const outEl = document.getElementById('sel-outcome-' + leadId);
-      const notesEl = document.getElementById('txt-notes-' + leadId);
-      const pitchTypeEl = document.getElementById('tracked-pitch-' + leadId);
-      const textareaEl = document.getElementById('pitch-textarea-' + leadId);
-
-      const ch = chEl ? chEl.value : 'phone';
-      const act = actEl ? actEl.value : 'contacted';
-      const outcome = outEl ? outEl.value : 'sent';
-      const notes = notesEl ? notesEl.value : '';
-      const pitchType = pitchTypeEl ? pitchTypeEl.value : 'naive_curiosity';
-      const msgText = textareaEl ? textareaEl.value : '';
-
-      const targetSelector = (stay || inGrid) ? ('#lead-card-' + leadId) : '#queue-card-container';
-      const swapMode = (stay || inGrid) ? 'outerHTML' : 'innerHTML';
-
-      const vals = {
-        action: act,
-        channel: ch,
-        outcome: outcome,
-        notes: notes,
-        stay: stay ? 'true' : 'false',
-        pitch_type: pitchType,
-        message_text: msgText
-      };
-      if (inGrid) {
-        vals.in_grid = 'true';
-      }
-
-      htmx.ajax('POST', '/api/leads/' + leadId + '/action', {
-        target: targetSelector,
-        swap: swapMode,
-        values: vals
-      });
-    }
-
     function toggleDrawerEdit(id) {
       const panel = document.getElementById('drawer-edit-panel-' + id);
       const viewContent = document.getElementById('drawer-view-content-' + id);
@@ -1272,7 +1123,7 @@
             if (typeof htmx !== 'undefined') {
               const currentUrl = window.location.pathname + window.location.search;
               htmx.ajax('GET', currentUrl, { target: '.content-container', select: '.content-container', swap: 'outerHTML' });
-              htmx.ajax('GET', currentUrl, { target: '#sidebar-counts', select: '#sidebar-counts', swap: 'outerHTML' });
+              htmx.ajax('GET', currentUrl, { target: '#v4-sidebar-lanes', select: '#v4-sidebar-lanes', swap: 'outerHTML' });
             }
           }
         }

@@ -1,4 +1,4 @@
-"""Tests for the restored v4 dashboard (`068cf13`) rewired to the lean core modules."""
+"""Tests for the streamlined v4 dashboard (`v4.10k-1`)."""
 
 from datetime import date, timedelta
 import json
@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 import dashboard
-from core import database, email_sender, workspaces
+from core import database, email_sender, v4_outreach, workspaces
 
 
 def _insert_seed_lead(db_path: str, *, place_id: str, name: str, status: str, lane: str, score: float, extra_cols: dict) -> int:
@@ -41,6 +41,7 @@ def _insert_seed_lead(db_path: str, *, place_id: str, name: str, status: str, la
         "screenshot_path": extra_cols.get("screenshot_path"),
         "desktop_screenshot_path": extra_cols.get("desktop_screenshot_path"),
         "ai_pitches_json": extra_cols.get("ai_pitches_json"),
+        "visual_breakdown_json": extra_cols.get("visual_breakdown_json"),
         "followup_stage": extra_cols.get("followup_stage", 0),
         "followup_channel": extra_cols.get("followup_channel"),
         "next_followup_due_at": extra_cols.get("next_followup_due_at"),
@@ -87,10 +88,16 @@ def dash_env(isolated_cfg: dict, monkeypatch: pytest.MonkeyPatch):
             "followup_2": "No rush at all.",
         }
     })
+    vision_blob = json.dumps({
+        "model": "gemini-2.5-flash",
+        "overall_impression": "Dated hero banner and low mobile CTA contrast.",
+        "visual_grade": "D",
+        "top_visual_flaws": ["Text overlaps background photo", "Weak above-the-fold CTA"],
+    })
     today_iso = date.today().isoformat()
     q_id = _insert_seed_lead(db_path, place_id="q1", name="Apex Med Spa", status="outreach_ready", lane="lane_prime_rebuild", score=86.5, extra_cols={
         "dm_email": "owner@apexspa.com", "is_top10_selected": 1, "screenshot_path": "screenshots/lead_1.jpg",
-        "desktop_screenshot_path": "screenshots/lead_1_desktop.jpg", "ai_pitches_json": pitch_blob,
+        "desktop_screenshot_path": "screenshots/lead_1_desktop.jpg", "ai_pitches_json": pitch_blob, "visual_breakdown_json": vision_blob,
     })
     c_id = _insert_seed_lead(db_path, place_id="c1", name="Crown Dental", status="contacted", lane="lane_conversion_fix", score=74.0, extra_cols={
         "generic_email": "info@crowndental.com", "deal_stage": "interested",
@@ -104,72 +111,159 @@ def dash_env(isolated_cfg: dict, monkeypatch: pytest.MonkeyPatch):
         "audit_confidence": "bot_gated", "next_followup_due_at": (date.today() + timedelta(days=3)).isoformat(),
     })
 
-    sb = workspaces.create_temp_sandbox(config=isolated_cfg, tag="qa_dash")
-    database.init_db(sb["db_path"])
-    sb_lead_id = _insert_seed_lead(sb["db_path"], place_id="sb1", name="Sandbox Test Biz", status="outreach_ready", lane="lane_prime_rebuild", score=82.0, extra_cols={
+    temp_sb = workspaces.create_temp_sandbox(config=isolated_cfg, tag="qa_temp")
+    database.init_db(temp_sb["db_path"])
+    sb_lead_id = _insert_seed_lead(temp_sb["db_path"], place_id="sb1", name="Sandbox Test Biz", status="outreach_ready", lane="lane_prime_rebuild", score=82.0, extra_cols={
         "dm_email": "owner@sandboxbiz.com", "ai_pitches_json": pitch_blob,
     })
+
+    sb2 = workspaces.create_temp_sandbox(config=isolated_cfg, tag="qa_saved")
+    database.init_db(sb2["db_path"])
+    saved_sb = workspaces.save_temp_sandbox(sb2["id"], new_name="saved_qa", config=isolated_cfg)
 
     with TestClient(dashboard.app) as client:
         yield {
             "client": client, "cfg": isolated_cfg, "db_path": db_path, "shots_dir": shots,
-            "q_id": q_id, "c_id": c_id, "log_id": log_id, "f_id": f_id, "sb_id": sb["id"], "sb_db": sb["db_path"], "sb_lead_id": sb_lead_id,
+            "q_id": q_id, "c_id": c_id, "log_id": log_id, "f_id": f_id,
+            "sb_id": temp_sb["id"], "sb_db": temp_sb["db_path"], "sb_lead_id": sb_lead_id,
+            "saved_sb_id": saved_sb["id"],
         }
 
 
-def test_restored_pages_and_v4_json_endpoints(dash_env):
-    client, q_id, c_id, f_id = dash_env["client"], dash_env["q_id"], dash_env["c_id"], dash_env["f_id"]
+def test_streamlined_pages_sidebar_settings_and_removed_legacy_ui(dash_env):
+    client, q_id, c_id, f_id, saved_sb_id = (
+        dash_env["client"], dash_env["q_id"], dash_env["c_id"], dash_env["f_id"], dash_env["saved_sb_id"],
+    )
 
-    # Main Queue Cockpit & filters
-    for url in ("/", "/?lane=lane_prime_rebuild&country=US&top_n=1&search=Apex"):
-        r = client.get(url)
-        assert r.status_code == 200 and "Apex Med Spa" in r.text
+    # Deleted legacy partials must not exist
+    for dead_tpl in (
+        "templates/partials/lead_drawer.html",
+        "templates/partials/_lead_pitch_cockpit.html",
+        "templates/partials/_visual_triage.html",
+        "templates/partials/sidebar_counts.html",
+    ):
+        assert not Path(dead_tpl).exists()
 
-    # Dedicated Follow-Ups Today (strictly today-only)
+    # Main Daily Queue: Split Workspace ONLY, no top filter strip, no All Cards Grid
+    r_q = client.get("/")
+    assert r_q.status_code == 200 and "Apex Med Spa" in r_q.text
+    for removed in ("All Cards Grid", "Cards Grid", "All Tiers", "Pipeline Breakdown", "v4-top-controls-strip"):
+        assert removed not in r_q.text
+
+    # Dedicated Follow-Ups Today (Split Workspace with HTMX tile loading, strictly today-only)
     r_fu = client.get("/followups")
     assert r_fu.status_code == 200 and "Jaipur Glow Clinic" in r_fu.text and "Blocked WAF Site" not in r_fu.text
+    assert f'/api/leads/{f_id}/card?context=followup' in r_fu.text
     assert client.get("/followups?country=IN&channel=whatsapp").status_code == 200
 
-    # Contacted Directory + Leads Master + Analytics + Workspace Erase
-    assert "Crown Dental" in client.get("/contacted").text
-    assert "Crown Dental" in client.get("/contacted?view=grid").text
-    assert "Apex Med Spa" in client.get("/leads?status=all&view=table").text
-    assert "Blocked WAF Site" in client.get("/leads?lane=lane_quarantine_blocked&view=grid").text
+    # Contacted & Master Leads: Table View ONLY; /leads mirrors /contacted without Backup/Tier/B:/R:
+    r_contacted = client.get("/contacted")
+    assert r_contacted.status_code == 200 and "Crown Dental" in r_contacted.text and "Cards Grid" not in r_contacted.text
+
+    r_leads = client.get("/leads?status=all")
+    assert r_leads.status_code == 200 and "Apex Med Spa" in r_leads.text
+    for removed_lead_ui in ("Cards Grid", "Backup (", "Tier 2 Patch", "B:", "R:"):
+        assert removed_lead_ui not in r_leads.text
+    assert "Prime Rebuild" in r_leads.text
+    assert client.get("/leads?lane=lane_quarantine_blocked").status_code == 200
+
+    # Analytics & Workspace Erase
     for url in ("/analytics", "/analytics?days=30", "/analytics?days=7", "/workspace/erase"):
         assert client.get(url).status_code == 200
 
-    # JSON endpoints
+    # Unified OUTREACH LANES sidebar + Settings button + Modal on all pages (no Active v4)
+    for page_url in ("/", "/followups", "/contacted", "/leads", "/analytics", "/workspace/erase"):
+        html = client.get(page_url).text
+        assert 'id="v4-sidebar-lanes"' in html
+        assert "Active v4" not in html
+        assert "Pipeline Breakdown" not in html
+        assert 'id="btn-workspace-settings"' in html
+        assert 'id="workspace-settings-modal"' in html
+        assert "/workspace/switch" in html
+        assert "/workspace/erase" in html
+
+    # Saved sandbox workspace reveals Merge Sandbox action inside Settings modal (then restore normal cookie)
+    r_sb_page = client.get(f"/?ws={saved_sb_id}")
+    assert r_sb_page.status_code == 200 and "/workspace/merge-to-normal" in r_sb_page.text
+    client.get("/?ws=normal")
+
+    # Removed visual-grade & legacy routes return 404/405
+    assert client.post(f"/leads/{q_id}/visual-grade", data={"grade": "B"}).status_code in (404, 405)
+    assert client.post(f"/api/leads/{q_id}/track-pitch", data={"strategy": "x"}).status_code in (404, 405)
+    assert client.post(f"/api/leads/{q_id}/mark-facebook").status_code in (404, 405)
+
+    # JSON endpoints (including /api/v4/health ok boolean)
     assert client.get("/health").json()["ok"] is True
     assert client.get("/api/health").json()["ok"] is True
     assert client.get("/api/v4/lanes").status_code == 200
     assert client.get("/api/v4/analytics?days=30").status_code == 200
-    assert client.get("/api/v4/health").status_code == 200
+    v4_health = client.get("/api/v4/health").json()
+    assert v4_health["ok"] is True and v4_health["status"] == "ok"
     fu_js = client.get("/api/v4/followups/today").json()
     assert fu_js["count"] == 1 and fu_js["leads"][0]["id"] == f_id
     assert q_id != c_id
 
 
-def test_restored_card_modal_crm_and_followup_mutations(dash_env):
-    client, db_path, q_id, f_id = dash_env["client"], dash_env["db_path"], dash_env["q_id"], dash_env["f_id"]
+def test_unified_card_drawer_pitch_tabs_crm_and_followup_mutations(dash_env, monkeypatch: pytest.MonkeyPatch):
+    client, db_path, q_id, c_id, log_id, f_id = (
+        dash_env["client"], dash_env["db_path"], dash_env["q_id"], dash_env["c_id"], dash_env["log_id"], dash_env["f_id"],
+    )
 
-    # Card & Drawer Modal
-    assert "Apex Med Spa" in client.get(f"/api/leads/{q_id}/card").text
-    assert "Apex Med Spa" in client.get(f"/api/leads/{q_id}/modal").text
+    # Split Card & Follow-Up Card & Unified Drawer Card all render lead_card.html
+    split_html = client.get(f"/api/leads/{q_id}/card").text
+    assert "Apex Med Spa" in split_html and "is-drawer-card" not in split_html
+
+    fu_card_html = client.get(f"/api/leads/{f_id}/card?context=followup").text
+    assert "Jaipur Glow Clinic" in fu_card_html and "v4-followup-action-strip" in fu_card_html
+
+    drawer_q_html = client.get(f"/api/leads/{q_id}/modal").text
+    assert "Apex Med Spa" in drawer_q_html and "is-drawer-card" in drawer_q_html
+    assert "Vision Audit Breakdown" in drawer_q_html
+    assert "next_followup_at" not in drawer_q_html
+
+    drawer_c_html = client.get(f"/api/leads/{c_id}/modal").text
+    assert f'/api/leads/{c_id}/outreach/{log_id}/delete' in drawer_c_html
+
     assert client.get("/api/leads/999999/card").status_code == 404
     assert client.get("/api/leads/999999/modal").status_code == 404
 
-    # Inline Contact Update
+    # AI Pitch Generation returns unified tabbed cockpit (_v4_pitch_tabs.html)
+    def _fake_ai_pitches(*a, **kw):
+        return {
+            "ok": True,
+            "model": "gemini-2.5-flash",
+            "key_slot": "GEMINI_API_KEY",
+            "used_screenshot": True,
+            "pitches": {
+                "approach_used": "v4_luxury_perception_gap_concept",
+                "initial_email": {
+                    "subject": "Fresh homepage look for Apex",
+                    "subject_options": ["Fresh homepage look for Apex", "Apex homepage layout"],
+                    "body": "Hi team,\n\nQuick note on Apex Med Spa.\n\nBest,\nKapil",
+                },
+                "initial_dm_sms": "Quick note on Apex Med Spa.",
+                "followup_1": "Second angle follow-up.",
+                "followup_2": "Final check-in.",
+            },
+        }
+
+    monkeypatch.setattr(v4_outreach, "generate_ai_pitches_for_lead", _fake_ai_pitches)
+    monkeypatch.setattr(dashboard, "generate_ai_pitches_for_lead", _fake_ai_pitches)
+    r_ai = client.post(f"/leads/{q_id}/generate-ai-pitch", data={"is_drawer": "true", "force": "1"})
+    assert r_ai.status_code == 200
+    assert "Day 1" in r_ai.text and "Follow-Up 1" in r_ai.text and "Model / API" in r_ai.text
+
+    # Inline Contact Update & Quick Actions
     r_upd = client.post(f"/api/leads/{q_id}/update", data={"dm_email": "ceo@apexspa.com", "phone": "(512) 555-0199"})
     assert r_upd.status_code == 200 and database.get_lead_by_id(q_id, db_path=db_path)["dm_email"] == "ceo@apexspa.com"
 
-    # Quick Action + Top-10 disqualification without backup promotion crash
     assert client.post(f"/api/leads/{q_id}/action", data={"action": "defer"}).status_code == 200
     assert database.get_lead_by_id(q_id, db_path=db_path)["status"] == "deferred"
     assert client.post(f"/api/leads/{q_id}/action", data={"action": "disqualified", "reason": "Test"}).status_code == 200
     row_dq = database.get_lead_by_id(q_id, db_path=db_path)
     assert row_dq["status"] == "disqualified" and row_dq["is_top10_selected"] == 0
 
-    # Channel status log + Delete outreach log re-classification (v4 classifier rewire)
+    # Channel status log + Delete outreach log
     assert client.post(f"/leads/{q_id}/channel-status", data={"channel": "whatsapp", "outcome": "sent", "mode": "log", "notes": "Test WA"}).status_code == 200
     hist = database.get_lead_outreach_history(q_id, db_path=db_path)
     assert len(hist) == 1
@@ -186,7 +280,9 @@ def test_restored_card_modal_crm_and_followup_mutations(dash_env):
 
 
 def test_email_modal_sandbox_guard_mocked_send_and_screenshots(dash_env, monkeypatch: pytest.MonkeyPatch):
-    client, db_path, q_id, sb_id, sb_lead_id = dash_env["client"], dash_env["db_path"], dash_env["q_id"], dash_env["sb_id"], dash_env["sb_lead_id"]
+    client, db_path, q_id, sb_id, sb_lead_id = (
+        dash_env["client"], dash_env["db_path"], dash_env["q_id"], dash_env["sb_id"], dash_env["sb_lead_id"],
+    )
 
     assert "Quick layout idea for Apex Spa" in client.get(f"/leads/{q_id}/email-modal").text
     monkeypatch.setenv("SMTP_USER", "sender@example.com")
@@ -195,7 +291,7 @@ def test_email_modal_sandbox_guard_mocked_send_and_screenshots(dash_env, monkeyp
     monkeypatch.setattr(email_sender, "send_plain_text_email", smtp_spy)
     monkeypatch.setattr(dashboard, "send_plain_text_email", smtp_spy)
 
-    # Temp QA sandbox blocks live SMTP sends
+    # Sandbox blocks live SMTP sends
     r_blocked = client.post(
         f"/leads/{sb_lead_id}/send-email?ws={sb_id}",
         data={"to_email": "owner@sandboxbiz.com", "sender_email": "sender@example.com", "subject": "Hi", "body": "Body"},

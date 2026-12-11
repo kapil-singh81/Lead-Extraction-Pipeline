@@ -2,12 +2,11 @@
 {% include "partials/lead_card.html" %}
 
 <!-- Out of band sidebar & progress updates (Returned ONLY on action submissions) -->
-<div id="sidebar-counts" hx-swap-oob="true" class="stats-list">
-  {% include "partials/sidebar_counts.html" %}
+<div id="v4-sidebar-lanes" hx-swap-oob="true" class="stats-list">
+  {% include "partials/_sidebar_lanes.html" %}
 </div>
 
 {% if queue_leads is defined %}
-<strong id="queue-toolbar-count" hx-swap-oob="true">{{ queue_leads | length }}</strong>
 <span id="queue-nav-count" class="badge-mini" hx-swap-oob="true">{{ queue_leads | length }}</span>
 <div id="queue-tiles-container" hx-swap-oob="true" class="queue-tiles-scroll-box">
   {% include "partials/queue_tiles.html" %}

@@ -177,22 +177,6 @@ def _db_update_lead_status(
         conn.close()
 
 
-def _db_update_lead_visual_grade(lead_id: int, visual_grade: Optional[str], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    if visual_grade is None or str(visual_grade).strip() == "":
-        normalized = None
-    else:
-        normalized = str(visual_grade).strip().lower()
-        if normalized not in VALID_VISUAL_GRADES:
-            raise ValueError(f"Invalid visual_grade: {visual_grade}")
-    conn = database.get_connection(db_path)
-    try:
-        with conn:
-            conn.execute("UPDATE leads SET visual_grade = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (normalized, lead_id))
-        return database.get_lead_by_id(lead_id, db_path=db_path)
-    finally:
-        conn.close()
-
-
 def _db_update_lead_deal_stage(
     lead_id: int, deal_stage: Optional[str], deal_value: Any = _DB_UNSET, next_followup_at: Any = _DB_UNSET,
     manual_notes: Any = _DB_UNSET, status: Any = _DB_UNSET, cfg: Optional[Dict[str, Any]] = None, db_path: Optional[str] = None,
@@ -688,6 +672,12 @@ def _workspace_template_context(
     ctx.setdefault("followups_due_today_count", fu_count)
     ctx.setdefault("sqlite_wal_active", _check_wal_mode(db_path))
     ctx.setdefault("current_country", "ALL")
+    if "v4_lane_counts" not in ctx:
+        try:
+            ctx["v4_lane_counts"] = _query_v4_lane_and_diagnosis_counts(db_path)["lane_counts"]
+        except Exception:
+            ctx["v4_lane_counts"] = {}
+    ctx.setdefault("active_lane", "all")
     ctx.setdefault("ws_notice", str(request.query_params.get("notice") or "").strip() or None)
     ctx.setdefault("ws_error", str(request.query_params.get("error") or "").strip() or None)
     return ctx
@@ -818,7 +808,6 @@ def format_external_url(url: Optional[str]) -> str:
 templates.env.filters["external_url"] = format_external_url
 
 VALID_DEAL_TIERS = {"tier_1_rebuild", "tier_2_patch_only", "disqualified"}
-VALID_VISUAL_GRADES = {"dated", "average", "modern"}
 
 _AD_PLATFORM_LABELS = {
     "google_ads": "Google Ads",
@@ -1076,6 +1065,13 @@ def _query_v4_lane_and_diagnosis_counts(
         conn.close()
 
     lane_counts["active_v4"] = lane_counts["lane_prime_rebuild"] + lane_counts["lane_conversion_fix"]
+    lane_counts["all"] = (
+        lane_counts["lane_prime_rebuild"]
+        + lane_counts["lane_conversion_fix"]
+        + lane_counts["lane_no_site_or_broken"]
+        + lane_counts["lane_quarantine_blocked"]
+        + lane_counts["lane_skip_modern_or_locked"]
+    )
     return {"lane_counts": lane_counts, "diagnosis_counts": diag_counts}
 
 
@@ -2061,7 +2057,7 @@ async def get_daily_queue_view(
             raw_leads = [l for l in raw_leads if _lead_country_code(l) == active_country]
 
     queue_leads = [
-        unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir)
         for l in raw_leads
     ]
 
@@ -2122,7 +2118,7 @@ async def get_daily_queue_view(
             "remaining_quota": queue_data.get("remaining_quota", 0),
             "stats": stats,
             "active_nav": "queue",
-            "view_mode": view or "split",
+            "view_mode": "split",
             "search": search or "",
             "current_deal_tier": active_deal_tier,
             "top10_only": top10_only,
@@ -2194,40 +2190,6 @@ async def get_lead_desktop_screenshot(request: Request, lead_id: int):
     return FileResponse(str(shot_file), media_type="image/jpeg")
 
 
-@app.post("/leads/{lead_id}/visual-grade", response_class=HTMLResponse)
-async def post_lead_visual_grade(
-    request: Request,
-    lead_id: int,
-    visual_grade: Optional[str] = Form(None),
-    grade: Optional[str] = Form(None),
-):
-    """Saves or toggles 1-click human visual triage grade and returns the updated triage partial."""
-    cfg = load_config()
-    active_ws = resolve_request_workspace(request, cfg)
-    db_path = active_ws["db_path"]
-    lead = database.get_lead_by_id(lead_id, db_path=db_path)
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-
-    raw_val = visual_grade if visual_grade is not None else grade
-    norm_val = (raw_val or "").strip().lower()
-    if norm_val and norm_val not in VALID_VISUAL_GRADES:
-        raise HTTPException(status_code=400, detail="Invalid visual grade")
-
-    current_grade = (lead.get("visual_grade") or "").strip().lower()
-    if not norm_val or norm_val == current_grade:
-        new_grade: Optional[str] = None
-    else:
-        new_grade = norm_val
-
-    updated = _db_update_lead_visual_grade(lead_id, new_grade, db_path=db_path)
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/_visual_triage.html",
-        context={"lead": updated or lead},
-    )
-
-
 @app.post("/leads/{lead_id}/reaudit", response_class=HTMLResponse)
 async def post_lead_reaudit(
     request: Request,
@@ -2290,10 +2252,13 @@ async def post_lead_reaudit(
         unpacked_lead = _attach_drawer_defaults(unpacked_lead, history)
         return templates.TemplateResponse(
             request=request,
-            name="partials/lead_drawer.html",
+            name="partials/lead_card.html",
             context={
                 "lead": unpacked_lead,
                 "history": history,
+                "is_drawer": True,
+                "suppress_oob_tiles": True,
+                "is_contacted_page": ((unpacked_lead or {}).get("status") == "contacted"),
                 "status_saved": status_saved,
                 "status_message": status_message,
                 "reaudit_error": reaudit_error,
@@ -2380,7 +2345,7 @@ def post_generate_ai_pitch(
     if not force_regen and not override_flag and not v4_active and unpacked and unpacked.get("ai_pitches"):
         return templates.TemplateResponse(
             request=request,
-            name="partials/_lead_pitch_cockpit.html",
+            name="partials/_v4_pitch_tabs.html",
             context={
                 "lead": unpacked,
                 "is_drawer": drawer_flag,
@@ -2398,7 +2363,7 @@ def post_generate_ai_pitch(
         if gate_preview.get("allowed"):
             return templates.TemplateResponse(
                 request=request,
-                name="partials/_lead_pitch_cockpit.html",
+                name="partials/_v4_pitch_tabs.html",
                 context={
                     "lead": unpacked,
                     "is_drawer": drawer_flag,
@@ -2454,7 +2419,7 @@ def post_generate_ai_pitch(
 
     return templates.TemplateResponse(
         request=request,
-        name="partials/_lead_pitch_cockpit.html",
+        name="partials/_v4_pitch_tabs.html",
         context={
             "lead": unpacked,
             "is_drawer": drawer_flag,
@@ -2950,7 +2915,7 @@ async def post_send_lead_email(
         if ctx_mode == "cockpit":
             return templates.TemplateResponse(
                 request=request,
-                name="partials/_lead_pitch_cockpit.html",
+                name="partials/_v4_pitch_tabs.html",
                 context={
                     "lead": unpacked_row,
                     "is_drawer": drawer_flag,
@@ -3367,8 +3332,14 @@ async def post_lead_channel_status(
 
 
 @app.get("/api/leads/{lead_id}/card", response_class=HTMLResponse)
-async def get_lead_card_partial(request: Request, lead_id: int):
-    """Returns single detailed lead inspection card for interactive selection."""
+async def get_lead_card_partial(
+    request: Request,
+    lead_id: int,
+    context: Optional[str] = None,
+    ref_date: Optional[str] = None,
+    filter_channel: Optional[str] = None,
+):
+    """Returns single detailed lead inspection card for interactive selection (split queue or followups)."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
@@ -3377,26 +3348,35 @@ async def get_lead_card_partial(request: Request, lead_id: int):
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
-    unpacked_lead = unpack_audit(lead, include_pitches=True, db_path=db_path)
+    is_fu = str(context or "").strip().lower() == "followup"
+    unpacked_lead = unpack_audit(lead, include_pitches=True, include_history=True, db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
     stats = database.get_pipeline_stats(db_path=db_path)
 
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context={
-            "lead": unpacked_lead,
-            "done_today": queue_data.get("done_today", 0),
-            "daily_queue_size": daily_size,
-            "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats
-        }
-    )
+    ctx: Dict[str, Any] = {
+        "lead": unpacked_lead,
+        "done_today": queue_data.get("done_today", 0),
+        "daily_queue_size": daily_size,
+        "remaining_quota": queue_data.get("remaining_quota", 0),
+        "stats": stats,
+        "suppress_oob_tiles": True,
+    }
+    if is_fu and unpacked_lead:
+        fu_num = 1 if int(unpacked_lead.get("followup_stage") or 0) == 0 else 2
+        unpacked_lead.setdefault("due_followup_number", fu_num)
+        ctx.update({
+            "is_followups_page": True,
+            "ref_date": ref_date or "",
+            "active_channel": filter_channel or "all",
+            "default_outreach_tab": unpacked_lead.get("recommended_outreach_tab", f"followup{fu_num}"),
+        })
+
+    return templates.TemplateResponse(request=request, name="partials/lead_card.html", context=ctx)
 
 
 @app.get("/api/leads/{lead_id}/modal", response_class=HTMLResponse)
 async def get_lead_modal_partial(request: Request, lead_id: int):
-    """Returns slide-over inspection card for any lead in master leads archive."""
+    """Returns unified lead inspection card inside the slide-over drawer."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
@@ -3410,54 +3390,15 @@ async def get_lead_modal_partial(request: Request, lead_id: int):
 
     return templates.TemplateResponse(
         request=request,
-        name="partials/lead_drawer.html",
+        name="partials/lead_card.html",
         context={
             "lead": unpacked_lead,
-            "history": history
-        }
+            "history": history,
+            "is_drawer": True,
+            "suppress_oob_tiles": True,
+            "is_contacted_page": ((unpacked_lead or {}).get("status") == "contacted"),
+        },
     )
-
-
-@app.post("/api/leads/{lead_id}/track-pitch")
-async def track_pitch_selection(
-    request: Request,
-    lead_id: int,
-    pitch_type: str = Form(...)
-):
-    """Tracks the latest copied pitch type across all 8 strategy models."""
-    cfg = load_config()
-    active_ws = resolve_request_workspace(request, cfg)
-    db_path = active_ws["db_path"]
-    pitch_map = {
-        "naive_curiosity": "Curiosity",
-        "loss_aversion": "Loss Aversion",
-        "accusation_audit": "Accusation",
-        "no_oriented": "No-Oriented",
-        "local_contrast": "Local Contrast",
-        "reputation_dissonance": "Reputation",
-        "gatekeeper": "Gatekeeper",
-        "reciprocity": "Reciprocity"
-    }
-    label = pitch_map.get(pitch_type, pitch_type.replace("_", " ").title())
-    lead = database.get_lead_by_id(lead_id, db_path=db_path)
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
-
-    audit_raw = lead.get("audit_json")
-    if audit_raw and isinstance(audit_raw, str):
-        try:
-            audit = json.loads(audit_raw)
-        except Exception:
-            audit = {}
-    elif isinstance(audit_raw, dict):
-        audit = dict(audit_raw)
-    else:
-        audit = {}
-
-    audit["last_copied_pitch"] = pitch_type
-    audit["last_copied_pitch_label"] = label
-    database.update_lead_fields(lead_id, {"audit_json": json.dumps(audit)}, db_path=db_path)
-    return {"status": "ok", "lead_id": lead_id, "tracked_pitch": label}
 
 
 @app.post("/api/leads/{lead_id}/action", response_class=HTMLResponse)
@@ -3661,6 +3602,7 @@ async def post_lead_action(
                 "daily_queue_size": daily_size,
                 "remaining_quota": queue_data.get("remaining_quota", 0),
                 "stats": stats,
+                "v4_lane_counts": _query_v4_lane_and_diagnosis_counts(db_path)["lane_counts"],
             }
         )
 
@@ -3672,23 +3614,26 @@ async def post_lead_action(
         unpacked_current = _attach_drawer_defaults(unpacked_current, history)
         return templates.TemplateResponse(
             request=request,
-            name="partials/lead_drawer.html",
+            name="partials/lead_card.html",
             context={
                 "lead": unpacked_current,
                 "history": history,
+                "is_drawer": True,
+                "suppress_oob_tiles": True,
+                "is_contacted_page": ((unpacked_current or {}).get("status") == "contacted"),
                 "status_saved": True,
                 "status_message": f"✓ Status updated to '{action.replace('_', ' ').title()}' ({channel or 'Logged'})"
             }
         )
 
-    # If user selected to stay on the lead in card view or action is from cards grid
+    # If user selected to stay on the lead in card view
     if stay == "true" or in_grid == "true":
         current_lead = database.get_lead_by_id(lead_id, db_path=db_path)
         unpacked_current = unpack_audit(current_lead, include_pitches=True, db_path=db_path)
         queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
         stats = database.get_pipeline_stats(db_path=db_path)
         raw_leads = queue_data.get("leads", [])
-        next_leads = [unpack_audit(l, include_pitches=(in_grid == "true"), include_history=False, db_path=db_path) for l in raw_leads]
+        next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
 
         return templates.TemplateResponse(
             request=request,
@@ -3703,7 +3648,6 @@ async def post_lead_action(
                 "daily_queue_size": daily_size,
                 "remaining_quota": queue_data.get("remaining_quota", 0),
                 "stats": stats,
-                "in_grid": (in_grid == "true")
             }
         )
 
@@ -3724,41 +3668,9 @@ async def post_lead_action(
             "done_today": queue_data.get("done_today", 0),
             "daily_queue_size": daily_size,
             "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats
+            "stats": stats,
+            "v4_lane_counts": _query_v4_lane_and_diagnosis_counts(db_path)["lane_counts"],
         }
-    )
-
-
-@app.post("/api/leads/{lead_id}/mark-facebook", response_class=HTMLResponse)
-async def mark_lead_facebook(
-    request: Request,
-    lead_id: int,
-    notes: Optional[str] = Form(None),
-    message_text: Optional[str] = Form(None),
-    pitch_type: Optional[str] = Form(None),
-    stay: Optional[str] = Form(None),
-    source: Optional[str] = Form(None),
-    in_grid: Optional[str] = Form(None),
-    strategy: Optional[str] = Form(None),
-):
-    """
-    Direct backend action endpoint to mark a lead as contacted via Facebook.
-    Logs outreach touch with channel='facebook' and updates status to 'contacted'.
-    """
-    return await post_lead_action(
-        request=request,
-        lead_id=lead_id,
-        action="contacted",
-        channel="facebook",
-        reason="Contacted via facebook",
-        notes=notes,
-        outcome="sent",
-        stay=stay,
-        source=source,
-        pitch_type=pitch_type,
-        message_text=message_text,
-        in_grid=in_grid,
-        strategy=strategy,
     )
 
 
@@ -3877,10 +3789,13 @@ async def post_lead_update(
         unpacked_lead = _attach_drawer_defaults(unpacked_lead, history)
         return templates.TemplateResponse(
             request=request,
-            name="partials/lead_drawer.html",
+            name="partials/lead_card.html",
             context={
                 "lead": unpacked_lead,
                 "history": history,
+                "is_drawer": True,
+                "suppress_oob_tiles": True,
+                "is_contacted_page": ((unpacked_lead or {}).get("status") == "contacted"),
                 "status_saved": True,
                 "status_message": "✓ Contractor details updated in SQLite!"
             }
@@ -3973,10 +3888,13 @@ async def toggle_whatsapp_channel(
         unpacked = _attach_drawer_defaults(unpacked, history)
         return templates.TemplateResponse(
             request=request,
-            name="partials/lead_drawer.html",
+            name="partials/lead_card.html",
             context={
                 "lead": unpacked,
                 "history": history,
+                "is_drawer": True,
+                "suppress_oob_tiles": True,
+                "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
                 "status_saved": True,
                 "status_message": f"✓ {action_msg}"
             }
@@ -4062,10 +3980,13 @@ async def post_add_channel(
         unpacked = _attach_drawer_defaults(unpacked, history)
         return templates.TemplateResponse(
             request=request,
-            name="partials/lead_drawer.html",
+            name="partials/lead_card.html",
             context={
                 "lead": unpacked,
                 "history": history,
+                "is_drawer": True,
+                "suppress_oob_tiles": True,
+                "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
                 "status_saved": True,
                 "status_message": f"✓ {channel_type.title()} channel added successfully!"
             }
@@ -4141,15 +4062,19 @@ async def delete_outreach_entry(
             lead = database.get_lead_by_id(lead_id, db_path=db_path) or lead
             status_message = "✓ Outreach entry removed"
 
+    is_drawer_ctx = (source == "drawer")
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
     unpacked = _attach_drawer_defaults(unpacked, history)
 
     return templates.TemplateResponse(
         request=request,
-        name="partials/lead_drawer.html",
+        name="partials/lead_card.html",
         context={
             "lead": unpacked,
             "history": history,
+            "is_drawer": is_drawer_ctx,
+            "suppress_oob_tiles": True,
+            "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
             "status_saved": True,
             "status_message": status_message
         }
@@ -4196,7 +4121,7 @@ async def get_contacted_leads_view(
             db_path=db_path
         )
     unpacked_leads = [
-        unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir)
         for l in contacted_leads
     ]
     contacted_stats = database.get_contacted_stats(db_path=db_path, cfg=cfg)
@@ -4212,7 +4137,7 @@ async def get_contacted_leads_view(
             "total_count": total_count,
             "current_channel": channel or "all",
             "search": search or "",
-            "view_mode": view or "table",
+            "view_mode": "table",
             "page": page,
             "contacted_stats": contacted_stats,
             "channel_platforms": cfg.get("outreach_channels", {}).get("platforms", {}),
@@ -4356,6 +4281,7 @@ async def get_v4_health_endpoint(request: Request):
     payload = v4_preflight.run_v4_preflight(cfg, db_path=active_ws["db_path"])
     if isinstance(payload, dict):
         payload.setdefault("workspace_id", active_ws["id"])
+        payload["ok"] = (payload.get("status") == "ok")
     return JSONResponse(payload)
 
 
@@ -4507,7 +4433,7 @@ async def get_master_leads_view(
             db_path=db_path
         )
     unpacked_leads = [
-        unpack_audit(l, include_pitches=(view == "grid"), include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir)
         for l in leads
     ]
     stats = database.get_pipeline_stats(db_path=db_path)
@@ -4534,7 +4460,7 @@ async def get_master_leads_view(
             "active_lane": active_lane,
             "active_diagnosis": active_diagnosis,
             "current_country": active_country,
-            "view_mode": view or "table",
+            "view_mode": "table",
             "page": page,
             "stats": stats,
             "done_today": queue_data.get("done_today", 0),

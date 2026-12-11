@@ -80,18 +80,6 @@
       ".js"
     ]
   },
-  "v3_visual_breakdown": {
-    "enabled": true,
-    "require_valid_non_bot_email": true,
-    "capture_desktop_for_gated": true,
-    "capture_full_page": true,
-    "full_page_max_height_px": 3200,
-    "desktop_viewport": {
-      "width": 1280,
-      "height": 800
-    },
-    "timeout_sec": 25
-  },
   "v3_evidence": {
     "screenshots": {
       "enabled": true,

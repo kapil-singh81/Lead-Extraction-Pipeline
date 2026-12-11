@@ -63,8 +63,6 @@ def test_facade_reexports_exact_identity_with_submodules():
         "_capture_desktop_capped_screenshot",
         "_build_chromium_launch_kwargs",
         "_build_mobile_context_kwargs",
-        "capture_desktop_screenshot",
-        "is_eligible_for_visual_breakdown",
     )
     probes_exports = (
         "V4_SITE_METRICS_JS",

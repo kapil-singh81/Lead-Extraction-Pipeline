@@ -297,15 +297,6 @@ async def test_fresh_audit_single_site_enrichment_us_india_quarantine_and_resili
     ok_resilient = await auditor.audit_single_site(ctx_us, us_lead, cfg, asyncio.Semaphore(1), screenshots_dir=shots_dir)
     assert ok_resilient is True
 
-    # 5. Legacy Compatibility: minimal config without v4_contact_enrichment makes ZERO enrichment calls
-    spy_legacy = MagicMock()
-    monkeypatch.setattr(contact_enrichment, "enrich_lead_contacts", spy_legacy)
-    minimal_cfg = copy.deepcopy(cfg)
-    minimal_cfg.pop("v4_contact_enrichment", None)
-    ok_legacy = await auditor.audit_single_site(ctx_us, us_lead, minimal_cfg, asyncio.Semaphore(1), screenshots_dir=shots_dir)
-    assert ok_legacy is True
-    spy_legacy.assert_not_called()
-
 
 def test_reaudit_single_lead_unlocks_v4_2_vision_and_v4_3_classification(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PIL", None)

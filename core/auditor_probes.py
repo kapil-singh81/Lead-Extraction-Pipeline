@@ -16,7 +16,20 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from core import classifier
+from core.auditor_capture import _safe_close_async
 from core.auditor_gate0 import _extract_host, _get_v4_sub_cfg, _host_matches_domain_list
+
+
+def _load_config_json() -> Dict[str, Any]:
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+_PROBES_BASE_CFG: Dict[str, Any] = _load_config_json()
 
 def detect_cms(page_content: str) -> str:
     """Fingerprints CMS and page builders from HTML content."""
@@ -34,7 +47,12 @@ def detect_cms(page_content: str) -> str:
     return "Custom / Other"
 
 
-DEFAULT_SOCIAL_STOP_TOKENS = ["llc", "inc", "corp", "co", "ltd", "the", "and", "services", "group", "company"]
+DEFAULT_SOCIAL_STOP_TOKENS: List[str] = list(
+    (_PROBES_BASE_CFG.get("auditor") or {}).get(
+        "social_stop_tokens",
+        ["llc", "inc", "corp", "co", "ltd", "the", "and", "services", "group", "company"],
+    )
+)
 
 
 def extract_social_links(
@@ -200,37 +218,35 @@ def extract_whatsapp_info(
         "class=\"whatsapp", "class='whatsapp", "id=\"whatsapp", "id='whatsapp"
     ]
     has_widget_signature = any(sig in html_content.lower() for sig in widget_dom_signatures)
-    if has_widget_signature:
-        if clean_phone:
-            digits = re.sub(r"\D", "", clean_phone)
+    def _to_wa_url(phone_val: str, prefix: str = "1") -> Optional[str]:
+        digits = re.sub(r"\D", "", phone_val)
+        if prefix == "91":
             if len(digits) == 10:
-                digits = f"1{digits}"
-            elif len(digits) == 11 and digits.startswith("1"):
-                pass
-            if len(digits) >= 10:
-                return f"https://wa.me/{digits}", True, "website_widget"
+                digits = f"91{digits}"
+            elif len(digits) == 11 and digits.startswith("0"):
+                digits = f"91{digits[1:]}"
+            return f"https://wa.me/{digits}" if (len(digits) >= 12 and digits.startswith("91") and not digits.startswith("911800")) else None
+        if len(digits) == 10:
+            digits = f"1{digits}"
+        return f"https://wa.me/{digits}" if len(digits) >= 10 else None
+
+    if has_widget_signature and clean_phone:
+        wa_widget = _to_wa_url(clean_phone, "1")
+        if wa_widget:
+            return wa_widget, True, "website_widget"
 
     # 3. India direct WhatsApp rule: valid Indian phone/mobile always supports WhatsApp
     is_indian = (country_code or "").strip().upper() == "IN" or (clean_phone or "").strip().startswith("+91")
     if is_indian and clean_phone and str(line_type).strip().lower() != "toll-free":
-        digits = re.sub(r"\D", "", clean_phone)
-        if len(digits) == 10:
-            digits = f"91{digits}"
-        elif len(digits) == 11 and digits.startswith("0"):
-            digits = f"91{digits[1:]}"
-        if len(digits) >= 12 and digits.startswith("91") and not digits.startswith("911800"):
-            return f"https://wa.me/{digits}", True, "india_direct"
+        wa_in = _to_wa_url(clean_phone, "91")
+        if wa_in:
+            return wa_in, True, "india_direct"
 
     # 4. Validated Mobile Line Fallback (NANPA US mobile registry)
-    # Allows 1-click launch from cockpit, but is_active remains False (unverified on-site)
     if clean_phone and str(line_type).strip().lower() == "mobile":
-        digits = re.sub(r"\D", "", clean_phone)
-        if len(digits) == 10:
-            digits = f"1{digits}"
-        elif len(digits) == 11 and digits.startswith("1"):
-            pass
-        if len(digits) >= 10:
-            return f"https://wa.me/{digits}", False, "mobile_registry"
+        wa_mob = _to_wa_url(clean_phone, "1")
+        if wa_mob:
+            return wa_mob, False, "mobile_registry"
 
     return None, False, "none"
 
@@ -344,10 +360,7 @@ def discover_key_subpages(base_url: str, links: List[Dict[str, str]]) -> Dict[st
     Categorizes internal subpages from links discovered on the homepage.
     Filters to same-domain URLs only to find Contact, Quote, About, and Gallery pages.
     """
-    parsed_base = urllib.parse.urlparse(base_url)
-    base_domain = parsed_base.netloc.lower()
-    if base_domain.startswith("www."):
-        base_domain = base_domain[4:]
+    base_domain = _extract_host(base_url)
 
     subpages: Dict[str, str] = {}
 
@@ -358,9 +371,7 @@ def discover_key_subpages(base_url: str, links: List[Dict[str, str]]) -> Dict[st
             continue
 
         parsed = urllib.parse.urlparse(raw_href)
-        netloc = parsed.netloc.lower()
-        if netloc.startswith("www."):
-            netloc = netloc[4:]
+        netloc = _extract_host(raw_href)
 
         if netloc != base_domain:
             continue
@@ -390,43 +401,20 @@ def discover_key_subpages(base_url: str, links: List[Dict[str, str]]) -> Dict[st
     return subpages
 
 
-DEFAULT_AD_TRACKERS: Dict[str, List[str]] = {
-    "google_ads": [
-        "googleadservices.com",
-        "googleads.g.doubleclick.net/pagead",
-        "google.com/pagead",
-        "gtag/js?id=AW-",
-    ],
-    "meta_pixel": ["fbevents.js", "facebook.com/tr"],
-    "bing_ads": ["bat.bing.com"],
-    "tiktok_pixel": ["analytics.tiktok.com"],
-}
+DEFAULT_AD_TRACKERS: Dict[str, List[str]] = dict(
+    (_PROBES_BASE_CFG.get("v3_evidence") or {}).get("ad_trackers") or {}
+)
 
 
 def build_site_metrics_cfg(config: Dict[str, Any]) -> Dict[str, Any]:
     """Builds lightweight extraction config passed into V4_SITE_METRICS_JS and V4_SUBPAGE_METRICS_JS."""
-    auditor_cfg = config.get("auditor", {})
+    auditor_cfg = (config or {}).get("auditor") or {}
+    base_auditor = _PROBES_BASE_CFG.get("auditor") or {}
     return {
-        "embed_domains": auditor_cfg.get("form_embed_domains", [
-            "typeform", "hubspot", "hsforms", "jotform", "cognitoforms", "gravityforms",
-            "wpforms", "formstack", "formspree", "paperform", "tally.so", "fillout",
-            "leadconnectorhq", "msgsndr", "calendly", "acuityscheduling", "roofr",
-            "jobnimbus", "acculynx", "housecallpro", "podium", "wufoo", "docs.google.com/forms",
-        ]),
-        "form_keywords": auditor_cfg.get("form_keywords", [
-            "contact", "quote", "estimate", "schedule", "book-now", "book-online",
-            "book a", "booking", "appointment", "request", "get-started", "consultation",
-            "reach-us", "get-in-touch",
-        ]),
-        "credit_patterns": auditor_cfg.get("agency_credit_patterns", [
-            "designed by", "powered by", "website by", "built by", "marketing by",
-            "developed by", "seo by", "created by",
-        ]),
-        "trust_keywords": auditor_cfg.get("trust_keywords", [
-            "insured", "licensed", "warranty", "guarantee", "certified", "certifications",
-            "reviews", "bbb", "bonded", "accredited", "experience", "quality", "trusted",
-            "ratings", "satisfaction", "family-owned", "locally-owned", "years",
-        ]),
+        "embed_domains": auditor_cfg.get("form_embed_domains", base_auditor.get("form_embed_domains", [])),
+        "form_keywords": auditor_cfg.get("form_keywords", base_auditor.get("form_keywords", [])),
+        "credit_patterns": auditor_cfg.get("agency_credit_patterns", base_auditor.get("agency_credit_patterns", [])),
+        "trust_keywords": auditor_cfg.get("trust_keywords", base_auditor.get("trust_keywords", [])),
     }
 
 
@@ -767,13 +755,6 @@ def detect_tech_stack_and_agency(
             if name and markers and any(m in html_lower for m in markers):
                 detected_stack = name
                 break
-    elif isinstance(tech_cfg, dict):
-        for name, markers in tech_cfg.items():
-            if name == "modern_builders" or not isinstance(markers, list):
-                continue
-            if any(str(m).strip().lower() in html_lower for m in markers if str(m).strip()):
-                detected_stack = str(name)
-                break
 
     is_modern_builder = detected_stack.lower() in modern_builders
 
@@ -927,17 +908,11 @@ def cross_check_maps_vs_site(
         and maps_10 not in norm_site_phones
     )
 
-    malformed_whatsapp_links: List[str] = []
-    bad_placeholders = {"0000000000", "1234567890", "9999999999"}
-    for link in (whatsapp_links or []):
-        if not isinstance(link, str) or not link.strip():
-            continue
-        wa_str = link.strip()
-        m = re.search(r"(?:wa\.me/|phone=)([^&/?#]+)", wa_str, re.IGNORECASE)
-        digits = re.sub(r"\D", "", m.group(1)) if m else ""
-        tail_10 = digits[-10:] if len(digits) >= 10 else digits
-        if not digits or len(digits) < 10 or tail_10 in bad_placeholders or len(set(digits)) == 1:
-            malformed_whatsapp_links.append(wa_str)
+    malformed_whatsapp_links = [
+        link.strip()
+        for link in (whatsapp_links or [])
+        if isinstance(link, str) and link.strip() and not _is_valid_wa_href(link.strip())
+    ]
 
     return {
         "brand_name_mismatch": brand_name_mismatch,
@@ -1046,32 +1021,22 @@ def _extract_probe_signals_from_html(html_str: str) -> Dict[str, Any]:
             })
 
     ctas: List[Dict[str, Any]] = []
-    for am in re.finditer(r'<a\b([^>]*)>(.*?)</a>', html_str, re.IGNORECASE | re.DOTALL):
-        attrs, inner = am.group(1), am.group(2)
-        href_m = re.search(r'href=["\']([^"\']*)["\']', attrs, re.IGNORECASE)
-        href = href_m.group(1).strip() if href_m else ""
-        text = re.sub(r'<[^>]+>', ' ', inner)
-        text = re.sub(r'\s+', ' ', text).strip()
-        if text:
-            ctas.append({
-                "tag": "a",
-                "text": text,
-                "href": href,
-                "has_modal_attr": bool(re.search(r'data-(?:bs-)?toggle|aria-controls|aria-haspopup', attrs, re.IGNORECASE)),
-                "target_form_fields": 0,
-            })
-    for bm in re.finditer(r'<button\b([^>]*)>(.*?)</button>', html_str, re.IGNORECASE | re.DOTALL):
-        attrs, inner = bm.group(1), bm.group(2)
-        text = re.sub(r'<[^>]+>', ' ', inner)
-        text = re.sub(r'\s+', ' ', text).strip()
-        if text:
-            ctas.append({
-                "tag": "button",
-                "text": text,
-                "href": "",
-                "has_modal_attr": bool(re.search(r'data-(?:bs-)?toggle|aria-controls|aria-haspopup', attrs, re.IGNORECASE)),
-                "target_form_fields": 0,
-            })
+    for tag, pat in (("a", r'<a\b([^>]*)>(.*?)</a>'), ("button", r'<button\b([^>]*)>(.*?)</button>')):
+        for cm in re.finditer(pat, html_str, re.IGNORECASE | re.DOTALL):
+            attrs, inner = cm.group(1), cm.group(2)
+            href = ""
+            if tag == "a":
+                href_m = re.search(r'href=["\']([^"\']*)["\']', attrs, re.IGNORECASE)
+                href = href_m.group(1).strip() if href_m else ""
+            text = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', inner)).strip()
+            if text:
+                ctas.append({
+                    "tag": tag,
+                    "text": text,
+                    "href": href,
+                    "has_modal_attr": bool(re.search(r'data-(?:bs-)?toggle|aria-controls|aria-haspopup', attrs, re.IGNORECASE)),
+                    "target_form_fields": 0,
+                })
 
     plain_text = re.sub(r'<script\b.*?</script>|<style\b.*?</style>|<[^>]+>', ' ', html_str, flags=re.IGNORECASE | re.DOTALL)
     plain_text = re.sub(r'\s+', ' ', plain_text).strip()
@@ -1375,12 +1340,14 @@ async def probe_primary_conversion_flow(
         result["has_valid_booking_iframe"] or result["has_working_form"] or result["has_valid_whatsapp"]
     )
 
+    def _set_form_wall(field_count: int) -> None:
+        result["form_field_count"] = field_count
+        if field_count > max_req_fields:
+            result["interrogation_form_wall"] = True
+
     if onpage_forms:
         top_form = onpage_forms[0]
-        cnt = int(top_form.get("required_count") or 0) or int(top_form.get("visible_count") or 0)
-        result["form_field_count"] = cnt
-        if cnt > max_req_fields:
-            result["interrogation_form_wall"] = True
+        _set_form_wall(int(top_form.get("required_count") or 0) or int(top_form.get("visible_count") or 0))
 
     # 4. Priority CTA matching
     is_in = (
@@ -1434,15 +1401,11 @@ async def probe_primary_conversion_flow(
         if not has_modal_attr and target_form_fields == 0:
             result["dead_cta"] = True
         elif target_form_fields > 0:
-            result["form_field_count"] = target_form_fields
-            if target_form_fields > max_req_fields:
-                result["interrogation_form_wall"] = True
+            _set_form_wall(target_form_fields)
         return result
 
     if target_form_fields > 0 and not href_lower.startswith(("http://", "https://")):
-        result["form_field_count"] = target_form_fields
-        if target_form_fields > max_req_fields:
-            result["interrogation_form_wall"] = True
+        _set_form_wall(target_form_fields)
         return result
 
     # 5. Safe 1-click destination probe for HTTP(S) CTA links
@@ -1513,23 +1476,14 @@ async def probe_primary_conversion_flow(
             dest_forms = [f for f in (dest_data.get("forms") or []) if isinstance(f, dict) and int(f.get("visible_count") or 0) > 0]
             if dest_forms:
                 df = dest_forms[0]
-                dest_cnt = int(df.get("required_count") or 0) or int(df.get("visible_count") or 0)
-                result["form_field_count"] = dest_cnt
-                if dest_cnt > max_req_fields:
-                    result["interrogation_form_wall"] = True
+                _set_form_wall(int(df.get("required_count") or 0) or int(df.get("visible_count") or 0))
                 if not result["login_wall_detected"]:
                     result["has_working_form"] = True
                     result["after_hours_capture_present"] = True
         except Exception as exc:
             logging.debug(f"1-click CTA probe skipped for {cta_href}: {exc}")
         finally:
-            if probe_page is not None:
-                try:
-                    is_closed_fn = getattr(probe_page, "is_closed", None)
-                    if not (callable(is_closed_fn) and is_closed_fn() is True):
-                        await probe_page.close()
-                except Exception:
-                    pass
+            await _safe_close_async(probe_page, check_is_closed=True)
 
     return result
 

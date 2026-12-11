@@ -17,7 +17,12 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse, urlsplit, urlunsp
 
 import requests
 
-from core.auditor_gate0 import PROJECT_ROOT, _extract_host, _extract_indian_10_digit_mobile
+from core.auditor_gate0 import (
+    PROJECT_ROOT,
+    _extract_host,
+    _extract_indian_10_digit_mobile,
+    decode_cloudflare_email,
+)
 
 
 def _load_default_contact_enrichment() -> Dict[str, Any]:
@@ -178,29 +183,17 @@ def is_valid_email_syntax(email: str) -> bool:
 
 
 def decode_cloudflare_cfemail(hex_str: str) -> Optional[str]:
-    """Decodes Cloudflare XOR email obfuscation hex string via stdlib."""
+    """Decodes Cloudflare XOR email obfuscation hex string with strict syntax validation."""
     if not isinstance(hex_str, str):
         return None
-    cleaned = hex_str.strip()
-    if "#" in cleaned:
-        cleaned = cleaned.split("#")[-1].strip()
-    cleaned = re.sub(r"\s+", "", cleaned)
-    if len(cleaned) < 4 or len(cleaned) % 2 != 0:
+    cleaned = re.sub(r"\s+", "", hex_str.strip())
+    decoded = decode_cloudflare_email(cleaned)
+    if not decoded:
         return None
-    if not re.fullmatch(r"[0-9a-fA-F]+", cleaned):
-        return None
-
-    try:
-        key = int(cleaned[0:2], 16)
-        raw_bytes = bytes(int(cleaned[i : i + 2], 16) ^ key for i in range(2, len(cleaned), 2))
-        decoded = raw_bytes.decode("utf-8").strip()
-    except Exception:
-        return None
-
     if decoded.lower().startswith("mailto:"):
         decoded = decoded[7:]
-    decoded = decoded.split("?")[0].strip().lower()
-    return decoded if is_valid_email_syntax(decoded) else None
+    normalized = decoded.split("?")[0].strip().lower()
+    return normalized if is_valid_email_syntax(normalized) else None
 
 
 def _is_excluded_local_part(local: str, excluded_local_parts: Set[str]) -> bool:
@@ -1166,13 +1159,6 @@ def enrich_lead_contacts(
             "tel_numbers": tel_numbers,
         },
     }
-
-
-def should_use_v4_contact_enrichment(config: Optional[Dict[str, Any]]) -> bool:
-    """Returns True only when v4_contact_enrichment is configured and enabled."""
-    if not isinstance(config, dict) or not isinstance(config.get("v4_contact_enrichment"), dict):
-        return False
-    return bool(config["v4_contact_enrichment"].get("enabled", True))
 
 
 def apply_enrichment_to_audit(

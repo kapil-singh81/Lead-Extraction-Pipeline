@@ -21,28 +21,15 @@ if PROJECT_ROOT not in sys.path:
 from core import database, classifier, contact_enrichment
 
 from core.auditor_gate0 import (
-    decode_cloudflare_email,
     extract_emails,
     classify_phone_line,
-    _US_STATE_CODE_TO_NAME,
-    _US_STATE_NAME_TO_CODE,
-    _AMBIGUOUS_STATE_CODES,
-    _NON_CITY_SLUG_PREFIXES,
     DEFAULT_CHAIN_DETECTION,
-    _extract_us_states_from_link,
     detect_chain_signals,
     _should_preserve_status,
     DEFAULT_V4_AUDITOR,
-    _BOT_CHALLENGE_TITLE_INDICATORS,
-    _BOT_CHALLENGE_URL_FRAGMENTS,
     _get_v4_auditor_cfg,
-    _get_v4_sub_cfg,
-    _extract_host,
-    _host_matches_domain_list,
     classify_url_pre_fetch,
     classify_access_outcome,
-    _extract_indian_10_digit_mobile,
-    _collect_whatsapp_candidates,
     is_valid_indian_mobile_or_whatsapp,
     is_contact_eligible,
     _save_quarantined_audit,
@@ -54,30 +41,19 @@ from core.auditor_capture import (
     _is_blank_image_bytes,
     _crop_image_bytes_to_max_height,
     _settle_page_after_navigation,
-    _SAFE_OVERLAY_TEXTS,
-    _SPECIFIC_OVERLAY_SELECTORS,
-    _GENERIC_OVERLAY_SELECTORS,
     _dismiss_common_overlays,
-    _build_desktop_context_kwargs,
     _capture_desktop_capped_screenshot,
     _build_chromium_launch_kwargs,
     _build_mobile_context_kwargs,
     _read_gate0_page_state,
-    DEFAULT_V3_VISUAL_BREAKDOWN,
-    _resolve_existing_screenshot_file,
-    _guess_image_mime,
-    is_eligible_for_visual_breakdown,
-    _capture_desktop_screenshot_async,
-    capture_desktop_screenshot,
+    _safe_close_async,
 )
 from core.auditor_probes import (
     detect_cms,
-    DEFAULT_SOCIAL_STOP_TOKENS,
     extract_social_links,
     extract_whatsapp_info,
     extract_linkedin,
     parse_json_ld,
-    extract_decision_maker,
     discover_key_subpages,
     DEFAULT_AD_TRACKERS,
     build_site_metrics_cfg,
@@ -85,16 +61,11 @@ from core.auditor_probes import (
     V4_SUBPAGE_METRICS_JS,
     match_ad_tracker,
     format_ad_signals_json,
-    _GENERIC_PLATFORM_CREDITS,
-    _BRAND_STOP_WORDS,
     _REPUTATION_CUES,
     detect_tech_stack_and_agency,
     evaluate_visual_hygiene,
     cross_check_maps_vs_site,
     evaluate_industry_closing_proof,
-    _extract_probe_signals_from_html,
-    _is_valid_wa_href,
-    V4_PROBE_ONPAGE_JS,
     V4_BUSINESS_HYGIENE_JS,
     probe_primary_conversion_flow,
     synthesize_business_faults,
@@ -103,28 +74,15 @@ from core.auditor_probes import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 __all__ = [
-    "decode_cloudflare_email",
     "extract_emails",
     "classify_phone_line",
-    "_US_STATE_CODE_TO_NAME",
-    "_US_STATE_NAME_TO_CODE",
-    "_AMBIGUOUS_STATE_CODES",
-    "_NON_CITY_SLUG_PREFIXES",
     "DEFAULT_CHAIN_DETECTION",
-    "_extract_us_states_from_link",
     "detect_chain_signals",
     "_should_preserve_status",
     "DEFAULT_V4_AUDITOR",
-    "_BOT_CHALLENGE_TITLE_INDICATORS",
-    "_BOT_CHALLENGE_URL_FRAGMENTS",
     "_get_v4_auditor_cfg",
-    "_get_v4_sub_cfg",
-    "_extract_host",
-    "_host_matches_domain_list",
     "classify_url_pre_fetch",
     "classify_access_outcome",
-    "_extract_indian_10_digit_mobile",
-    "_collect_whatsapp_candidates",
     "is_valid_indian_mobile_or_whatsapp",
     "is_contact_eligible",
     "_save_quarantined_audit",
@@ -134,28 +92,16 @@ __all__ = [
     "_is_blank_image_bytes",
     "_crop_image_bytes_to_max_height",
     "_settle_page_after_navigation",
-    "_SAFE_OVERLAY_TEXTS",
-    "_SPECIFIC_OVERLAY_SELECTORS",
-    "_GENERIC_OVERLAY_SELECTORS",
     "_dismiss_common_overlays",
-    "_build_desktop_context_kwargs",
     "_capture_desktop_capped_screenshot",
     "_build_chromium_launch_kwargs",
     "_build_mobile_context_kwargs",
     "_read_gate0_page_state",
-    "DEFAULT_V3_VISUAL_BREAKDOWN",
-    "_resolve_existing_screenshot_file",
-    "_guess_image_mime",
-    "is_eligible_for_visual_breakdown",
-    "_capture_desktop_screenshot_async",
-    "capture_desktop_screenshot",
     "detect_cms",
-    "DEFAULT_SOCIAL_STOP_TOKENS",
     "extract_social_links",
     "extract_whatsapp_info",
     "extract_linkedin",
     "parse_json_ld",
-    "extract_decision_maker",
     "discover_key_subpages",
     "DEFAULT_AD_TRACKERS",
     "build_site_metrics_cfg",
@@ -163,16 +109,11 @@ __all__ = [
     "V4_SUBPAGE_METRICS_JS",
     "match_ad_tracker",
     "format_ad_signals_json",
-    "_GENERIC_PLATFORM_CREDITS",
-    "_BRAND_STOP_WORDS",
     "_REPUTATION_CUES",
     "detect_tech_stack_and_agency",
     "evaluate_visual_hygiene",
     "cross_check_maps_vs_site",
     "evaluate_industry_closing_proof",
-    "_extract_probe_signals_from_html",
-    "_is_valid_wa_href",
-    "V4_PROBE_ONPAGE_JS",
     "V4_BUSINESS_HYGIENE_JS",
     "probe_primary_conversion_flow",
     "synthesize_business_faults",
@@ -183,13 +124,59 @@ __all__ = [
     "process_no_website_leads",
     "_should_run_v4_visual_hook",
     "run_site_auditor",
-    "run_audit_pipeline",
     "_resolve_auditor_config",
     "_launch_mobile_browser",
     "_reaudit_lead_async",
     "reaudit_single_lead",
     "run_all_category_reaudit",
 ]
+
+
+def _build_quarantined_payload(
+    *,
+    audit_confidence: str,
+    is_branch_subpage: bool,
+    matched_ad_signals: Dict[str, Set[str]],
+    cms_detected: str = "Unknown",
+    is_unreachable: bool = False,
+    is_bot_gated: Optional[bool] = False,
+    load_time_sec: float = -1.0,
+    ttfb_ms: int = -1,
+    page_weight_mb: float = 0.0,
+    failed_major_test: int = 0,
+    flaw_codes: Optional[List[str]] = None,
+    flaw_labels: Optional[List[str]] = None,
+    primary_flaw_label: str = "",
+    audit_receipts_json: Optional[str] = "[]",
+    include_screenshot_path: bool = True,
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "audit_completed": True,
+        "has_website": True,
+        "is_unreachable": is_unreachable,
+        "audit_confidence": audit_confidence,
+        "is_branch_subpage": is_branch_subpage,
+        "load_time_sec": load_time_sec,
+        "ttfb_ms": ttfb_ms,
+        "page_weight_mb": page_weight_mb,
+        "dom_nodes": 0,
+        "mobile_broken": 0,
+        "cms_detected": cms_detected,
+        "failed_major_test": failed_major_test,
+        "flaw_codes": flaw_codes if flaw_codes is not None else [],
+        "flaw_labels": flaw_labels if flaw_labels is not None else [],
+        "primary_flaw_label": primary_flaw_label,
+        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
+        "is_chain": 0,
+        "desktop_screenshot_path": None,
+    }
+    if is_bot_gated is not None:
+        payload["is_bot_gated"] = is_bot_gated
+    if audit_receipts_json is not None:
+        payload["audit_receipts_json"] = audit_receipts_json
+    if include_screenshot_path:
+        payload["screenshot_path"] = None
+    return payload
 
 
 async def audit_single_site(
@@ -213,28 +200,13 @@ async def audit_single_site(
     generic_prefixes = auditor_cfg["generic_email_prefixes"]
     db_path = config["app"]["db_path"]
 
-    form_embed_domains = auditor_cfg.get("form_embed_domains", [
-        "typeform", "hubspot", "hsforms", "jotform", "cognitoforms", "gravityforms",
-        "wpforms", "formstack", "formspree", "paperform", "tally.so", "fillout",
-        "leadconnectorhq", "msgsndr", "calendly", "acuityscheduling", "roofr",
-        "jobnimbus", "acculynx", "housecallpro", "podium", "wufoo", "docs.google.com/forms"
-    ])
-    form_keywords = auditor_cfg.get("form_keywords", [
-        "contact", "quote", "estimate", "schedule", "book-now", "book-online",
-        "book a", "booking", "appointment", "request", "get-started", "consultation",
-        "reach-us", "get-in-touch"
-    ])
-    agency_credit_patterns = auditor_cfg.get("agency_credit_patterns", [
-        "designed by", "powered by", "website by", "built by", "marketing by",
-        "developed by", "seo by", "created by"
-    ])
-    email_noise_tokens = auditor_cfg.get("email_noise_tokens", None)
+    email_noise_tokens = auditor_cfg.get("email_noise_tokens")
     trust_keywords = auditor_cfg.get("trust_keywords", [
         "insured", "licensed", "warranty", "guarantee", "certified", "certifications",
         "reviews", "bbb", "bonded", "accredited", "experience", "quality", "trusted",
         "ratings", "satisfaction", "family-owned", "locally-owned", "years"
     ])
-    social_stop_tokens = auditor_cfg.get("social_stop_tokens", None)
+    social_stop_tokens = auditor_cfg.get("social_stop_tokens")
     v3_cfg = config.get("v3_evidence") or {}
     screenshots_cfg = v3_cfg.get("screenshots") or {}
     ad_trackers_cfg = v3_cfg.get("ad_trackers") or DEFAULT_AD_TRACKERS
@@ -259,29 +231,15 @@ async def audit_single_site(
         logging.info(f"Auditing [{lead_id}]: {url}")
         if pre_check.get("audit_confidence") == "directory_or_social_only":
             logging.info(f"Target [{lead_id}] short-circuited pre-fetch as directory/social URL ({url}).")
-            audit_payload = {
-                "audit_completed": True,
-                "has_website": True,
-                "is_unreachable": False,
-                "is_bot_gated": False,
-                "audit_confidence": "directory_or_social_only",
-                "is_branch_subpage": False,
-                "load_time_sec": 0.0,
-                "ttfb_ms": 0,
-                "page_weight_mb": 0.0,
-                "dom_nodes": 0,
-                "mobile_broken": 0,
-                "cms_detected": "Directory / Social Profile",
-                "failed_major_test": 0,
-                "flaw_codes": [],
-                "flaw_labels": [],
-                "primary_flaw_label": "Directory or social profile only (no custom website)",
-                "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                "is_chain": 0,
-                "audit_receipts_json": "[]",
-                "screenshot_path": None,
-                "desktop_screenshot_path": None,
-            }
+            audit_payload = _build_quarantined_payload(
+                audit_confidence="directory_or_social_only",
+                is_branch_subpage=False,
+                matched_ad_signals=matched_ad_signals,
+                cms_detected="Directory / Social Profile",
+                load_time_sec=0.0,
+                ttfb_ms=0,
+                primary_flaw_label="Directory or social profile only (no custom website)",
+            )
             _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
             return True
 
@@ -344,57 +302,38 @@ async def audit_single_site(
                     nav_outcome = classify_access_outcome(None, "", "", "", "", nav_err_str, config)
                     if nav_outcome == "ssl_warning":
                         logging.info(f"Target [{lead_id}] SSL certificate warning ({url}): {nav_err}")
-                        audit_payload = {
-                            "audit_completed": True,
-                            "has_website": True,
-                            "is_unreachable": True,
-                            "is_bot_gated": False,
-                            "audit_confidence": "ssl_warning",
-                            "is_branch_subpage": is_branch_subpage,
-                            "load_time_sec": -1.0,
-                            "ttfb_ms": -1,
-                            "page_weight_mb": 0.0,
-                            "dom_nodes": 0,
-                            "mobile_broken": 0,
-                            "cms_detected": "Unknown",
-                            "failed_major_test": 1,
-                            "flaw_codes": ["ssl_warning"],
-                            "flaw_labels": ["SSL certificate security warning"],
-                            "primary_flaw_label": "SSL certificate security warning",
-                            "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                            "is_chain": 0,
-                            "audit_receipts_json": json.dumps(
+                        audit_payload = _build_quarantined_payload(
+                            audit_confidence="ssl_warning",
+                            is_branch_subpage=is_branch_subpage,
+                            matched_ad_signals=matched_ad_signals,
+                            is_unreachable=True,
+                            failed_major_test=1,
+                            flaw_codes=["ssl_warning"],
+                            flaw_labels=["SSL certificate security warning"],
+                            primary_flaw_label="SSL certificate security warning",
+                            audit_receipts_json=json.dumps(
                                 ["Site shows a browser SSL security warning instead of loading cleanly."],
                                 separators=(",", ":"),
                             ),
-                            "screenshot_path": None,
-                            "desktop_screenshot_path": None,
-                        }
+                        )
                         _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                         return True
 
                     logging.info(f"Target [{lead_id}] unreachable / dead domain ({url}): {nav_err}")
                     unreach_label = f"Dead Domain / Site Unreachable: {nav_err_str[:50]}"
-                    audit_payload = {
-                        "audit_completed": True,
-                        "has_website": True,
-                        "is_unreachable": True,
-                        "audit_confidence": "timeout_or_dead",
-                        "is_branch_subpage": is_branch_subpage,
-                        "load_time_sec": -1.0,
-                        "ttfb_ms": -1,
-                        "page_weight_mb": 0.0,
-                        "dom_nodes": 0,
-                        "mobile_broken": 0,
-                        "cms_detected": "Unknown",
-                        "failed_major_test": 1,
-                        "flaw_codes": ["dead_domain"],
-                        "flaw_labels": [unreach_label],
-                        "primary_flaw_label": unreach_label,
-                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                        "is_chain": 0,
-                        "desktop_screenshot_path": None,
-                    }
+                    audit_payload = _build_quarantined_payload(
+                        audit_confidence="timeout_or_dead",
+                        is_branch_subpage=is_branch_subpage,
+                        matched_ad_signals=matched_ad_signals,
+                        is_unreachable=True,
+                        is_bot_gated=None,
+                        failed_major_test=1,
+                        flaw_codes=["dead_domain"],
+                        flaw_labels=[unreach_label],
+                        primary_flaw_label=unreach_label,
+                        audit_receipts_json=None,
+                        include_screenshot_path=False,
+                    )
                     _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                     return True
 
@@ -430,85 +369,44 @@ async def audit_single_site(
 
                 if gate0_outcome == "bot_blocked":
                     logging.info(f"Target [{lead_id}] is gated by host security challenge / firewall ({cur_url or page.url}).")
-                    audit_payload = {
-                        "audit_completed": True,
-                        "has_website": True,
-                        "is_unreachable": False,
-                        "is_bot_gated": True,
-                        "audit_confidence": "bot_blocked",
-                        "is_branch_subpage": is_branch_subpage,
-                        "load_time_sec": 1.0,
-                        "ttfb_ms": 200,
-                        "page_weight_mb": 0.05,
-                        "dom_nodes": 0,
-                        "mobile_broken": 0,
-                        "cms_detected": "Protected (Host Security / Cloudflare / SiteGround)",
-                        "failed_major_test": 0,
-                        "flaw_codes": ["bot_challenge_gated"],
-                        "flaw_labels": [],
-                        "primary_flaw_label": "Protected by Host Security / Bot Gate (Manual Verification Required)",
-                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                        "is_chain": 0,
-                        "audit_receipts_json": "[]",
-                        "screenshot_path": None,
-                        "desktop_screenshot_path": None,
-                    }
+                    audit_payload = _build_quarantined_payload(
+                        audit_confidence="bot_blocked",
+                        is_branch_subpage=is_branch_subpage,
+                        matched_ad_signals=matched_ad_signals,
+                        cms_detected="Protected (Host Security / Cloudflare / SiteGround)",
+                        is_bot_gated=True,
+                        load_time_sec=1.0,
+                        ttfb_ms=200,
+                        page_weight_mb=0.05,
+                        flaw_codes=["bot_challenge_gated"],
+                        primary_flaw_label="Protected by Host Security / Bot Gate (Manual Verification Required)",
+                    )
                     _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                     return True
 
                 if gate0_outcome == "geo_or_waf_blocked":
                     logging.info(f"Target [{lead_id}] quarantined as geo_or_waf_blocked (status={http_status}, url={cur_url or url}).")
-                    audit_payload = {
-                        "audit_completed": True,
-                        "has_website": True,
-                        "is_unreachable": False,
-                        "is_bot_gated": False,
-                        "audit_confidence": "geo_or_waf_blocked",
-                        "is_branch_subpage": is_branch_subpage,
-                        "load_time_sec": -1.0,
-                        "ttfb_ms": -1,
-                        "page_weight_mb": 0.0,
-                        "dom_nodes": 0,
-                        "mobile_broken": 0,
-                        "cms_detected": "Blocked (WAF / Geo)",
-                        "failed_major_test": 0,
-                        "flaw_codes": [],
-                        "flaw_labels": [],
-                        "primary_flaw_label": "",
-                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                        "is_chain": 0,
-                        "audit_receipts_json": "[]",
-                        "screenshot_path": None,
-                        "desktop_screenshot_path": None,
-                    }
+                    audit_payload = _build_quarantined_payload(
+                        audit_confidence="geo_or_waf_blocked",
+                        is_branch_subpage=is_branch_subpage,
+                        matched_ad_signals=matched_ad_signals,
+                        cms_detected="Blocked (WAF / Geo)",
+                    )
                     _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                     return True
 
                 if gate0_outcome == "parked_or_suspended":
                     logging.info(f"Target [{lead_id}] quarantined as parked_or_suspended ({cur_url or url}).")
-                    audit_payload = {
-                        "audit_completed": True,
-                        "has_website": True,
-                        "is_unreachable": False,
-                        "is_bot_gated": False,
-                        "audit_confidence": "parked_or_suspended",
-                        "is_branch_subpage": is_branch_subpage,
-                        "load_time_sec": -1.0,
-                        "ttfb_ms": -1,
-                        "page_weight_mb": 0.0,
-                        "dom_nodes": 0,
-                        "mobile_broken": 0,
-                        "cms_detected": "Parked / Suspended",
-                        "failed_major_test": 1,
-                        "flaw_codes": ["parked_or_suspended"],
-                        "flaw_labels": ["Parked or suspended domain"],
-                        "primary_flaw_label": "Parked or suspended domain",
-                        "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                        "is_chain": 0,
-                        "audit_receipts_json": "[]",
-                        "screenshot_path": None,
-                        "desktop_screenshot_path": None,
-                    }
+                    audit_payload = _build_quarantined_payload(
+                        audit_confidence="parked_or_suspended",
+                        is_branch_subpage=is_branch_subpage,
+                        matched_ad_signals=matched_ad_signals,
+                        cms_detected="Parked / Suspended",
+                        failed_major_test=1,
+                        flaw_codes=["parked_or_suspended"],
+                        flaw_labels=["Parked or suspended domain"],
+                        primary_flaw_label="Parked or suspended domain",
+                    )
                     _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                     return True
 
@@ -566,29 +464,11 @@ async def audit_single_site(
                                     except Exception:
                                         pass
                             logging.info(f"Target [{lead_id}] quarantined as blank_capture ({retry_blank.get('reason')}).")
-                            audit_payload = {
-                                "audit_completed": True,
-                                "has_website": True,
-                                "is_unreachable": False,
-                                "is_bot_gated": False,
-                                "audit_confidence": "blank_capture",
-                                "is_branch_subpage": is_branch_subpage,
-                                "load_time_sec": -1.0,
-                                "ttfb_ms": -1,
-                                "page_weight_mb": 0.0,
-                                "dom_nodes": 0,
-                                "mobile_broken": 0,
-                                "cms_detected": "Unknown",
-                                "failed_major_test": 0,
-                                "flaw_codes": [],
-                                "flaw_labels": [],
-                                "primary_flaw_label": "",
-                                "ad_signals_json": format_ad_signals_json(matched_ad_signals),
-                                "is_chain": 0,
-                                "audit_receipts_json": "[]",
-                                "screenshot_path": None,
-                                "desktop_screenshot_path": None,
-                            }
+                            audit_payload = _build_quarantined_payload(
+                                audit_confidence="blank_capture",
+                                is_branch_subpage=is_branch_subpage,
+                                matched_ad_signals=matched_ad_signals,
+                            )
                             _save_quarantined_audit(lead, lead_id, audit_payload, config, db_path)
                             return True
 
@@ -1001,10 +881,7 @@ async def audit_single_site(
                 "industry_key": resolved_industry_key if resolved_industry_key and resolved_industry_key != "other" else lead.get("industry_key"),
             }
 
-            if (
-                contact_enrichment.should_use_v4_contact_enrichment(config)
-                and str(audit_payload.get("audit_confidence") or "").strip().lower() == "clean"
-            ):
+            if str(audit_payload.get("audit_confidence") or "").strip().lower() == "clean":
                 try:
                     raw_agency = str(stack_info.get("agency_credit") or "").strip().lower()
                     detected_agency_domains = {raw_agency} if "." in raw_agency and " " not in raw_agency else None
@@ -1192,8 +1069,8 @@ def process_no_website_leads(config: Dict[str, Any]) -> int:
 
 
 def _should_run_v4_visual_hook(config: Optional[Dict[str, Any]], flag_key: str) -> bool:
-    """Returns True only when v4_auditor is configured and visual_audit.enabled + flag_key are True."""
-    if not isinstance(config, dict) or not isinstance(config.get("v4_auditor"), dict):
+    """Returns True when visual_audit.enabled and flag_key are both True."""
+    if not isinstance(config, dict):
         return False
     from core import visual_auditor
 
@@ -1291,22 +1168,18 @@ async def run_site_auditor(
                 try:
                     from core import v4_classifier
 
-                    if v4_classifier.should_use_v4_classifier(config):
-                        await asyncio.to_thread(
-                            v4_classifier.reclassify_leads_v4_batch,
-                            audited_leads,
-                            config,
-                            db_path=db_path,
-                        )
+                    await asyncio.to_thread(
+                        v4_classifier.reclassify_leads_v4_batch,
+                        audited_leads,
+                        config,
+                        db_path=db_path,
+                    )
                 except Exception as v4_exc:
                     logging.warning("Single-search v4 reclassification skipped: %s", v4_exc)
         except Exception as va_exc:
             logging.warning("Single-search v4 visual batch skipped: %s", va_exc)
 
     logging.info("--- Site Audits & Routing Pass Complete ---")
-
-
-run_audit_pipeline = run_site_auditor
 
 
 def _resolve_auditor_config(
@@ -1397,16 +1270,8 @@ async def _reaudit_lead_async(
         refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
         return {"ok": False, "lead": refreshed, "error": f"Re-audit failed: {exc}"}
     finally:
-        if context is not None:
-            try:
-                await context.close()
-            except Exception:
-                pass
-        if browser is not None:
-            try:
-                await browser.close()
-            except Exception:
-                pass
+        await _safe_close_async(context)
+        await _safe_close_async(browser)
 
     refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or lead
     if audit_ok is False:
@@ -1434,14 +1299,13 @@ async def _reaudit_lead_async(
     try:
         from core import v4_classifier
 
-        if v4_classifier.should_use_v4_classifier(resolved_cfg):
-            await asyncio.to_thread(
-                v4_classifier.reclassify_single_lead_v4,
-                refreshed,
-                resolved_cfg,
-                db_path=resolved_db,
-            )
-            refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
+        await asyncio.to_thread(
+            v4_classifier.reclassify_single_lead_v4,
+            refreshed,
+            resolved_cfg,
+            db_path=resolved_db,
+        )
+        refreshed = database.get_lead_by_id(lead_id, db_path=resolved_db) or refreshed
     except Exception as v4_cls_exc:
         logging.warning("Re-audit v4 reclassification skipped for lead #%s: %s", lead_id, v4_cls_exc)
 

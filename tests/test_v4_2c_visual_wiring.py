@@ -100,8 +100,6 @@ def test_30day_batch_pre_cutoff_vs_legacy_post_cutoff(tmp_path, monkeypatch, pre
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_file
     cfg["v3_evidence"]["screenshots"]["dir"] = str(shots_dir)
-    cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
-    cfg["v3_visual_breakdown"]["capture_desktop_for_gated"] = False
     cfg["v3_ai_pitches"]["enabled"] = False
     cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
     cfg["industries"]["us_home_services"]["extract_limit"] = 3

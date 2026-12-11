@@ -22,30 +22,34 @@ if PROJECT_ROOT not in sys.path:
 from core import auditor, classifier, database, pitch_generator
 
 
-DEFAULT_V4_VISUAL_AUDIT: Dict[str, Any] = {
-    "enabled": True,
-    "run_pre_cutoff": True,
-    "run_on_single_search": False,
-    "run_on_reaudit": True,
-    "models": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen"],
-    "request_delay_sec": 2.5,
-    "timeout_sec": 30,
-    "skip_chains": True,
-    "skip_if_already_audited": True,
-    "max_flaws": 2,
-    "max_missing_trust_signals": 2,
-    "max_clarity_chars": 220,
-    "allowed_impressions": [
-        "cheap_dated",
-        "generic_template",
-        "credible_average",
-        "luxury_modern",
-    ],
-    "jargon_tokens": [
-        "dom", "ttfb", "lcp", "cls", "inp", "viewport",
-        "html", "css", "javascript", "px", "ms", "kb", "mb", "payload",
-    ],
-}
+def _load_default_visual_audit() -> Dict[str, Any]:
+    fallback: Dict[str, Any] = {
+        "enabled": True,
+        "run_pre_cutoff": True,
+        "run_on_single_search": False,
+        "run_on_reaudit": True,
+        "models": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen"],
+        "request_delay_sec": 2.5,
+        "timeout_sec": 30,
+        "skip_chains": True,
+        "skip_if_already_audited": True,
+        "max_flaws": 2,
+        "max_missing_trust_signals": 2,
+        "max_clarity_chars": 220,
+        "allowed_impressions": ["cheap_dated", "generic_template", "credible_average", "luxury_modern"],
+        "jargon_tokens": ["dom", "ttfb", "lcp", "cls", "inp", "viewport", "html", "css", "javascript", "px", "ms", "kb", "mb", "payload"],
+    }
+    try:
+        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
+            raw = ((json.load(f) or {}).get("v4_auditor") or {}).get("visual_audit")
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return fallback
+
+
+DEFAULT_V4_VISUAL_AUDIT: Dict[str, Any] = _load_default_visual_audit()
 
 
 def get_v4_visual_audit_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -177,7 +181,7 @@ def _resolve_industry_meta(
     config: Optional[Dict[str, Any]],
     country_code: str,
 ) -> Tuple[str, str, str]:
-    """Resolves (industry_key, label, niche_angle) from config['industries'] with test_30day.industries fallback."""
+    """Resolves (industry_key, label, niche_angle) from config['industries']."""
     cfg = config or {}
     industry_key = str(lead.get("industry_key") or "").strip()
     if not industry_key:
@@ -196,15 +200,6 @@ def _resolve_industry_meta(
             str(spec.get("label") or industry_key),
             str(spec.get("niche_angle") or ""),
         )
-
-    industries = ((cfg.get("test_30day") or {}).get("industries") or [])
-    for entry in industries:
-        if isinstance(entry, dict) and str(entry.get("industry_key") or "").strip() == industry_key:
-            return (
-                industry_key,
-                str(entry.get("label") or industry_key),
-                str(entry.get("niche_angle") or ""),
-            )
     return industry_key or "other", "", ""
 
 
@@ -779,13 +774,7 @@ def run_pre_cutoff_visual_batch(
             sleeper(delay)
         attempted += 1
 
-        result = run_v4_visual_audit(lead, cfg, force=force)
-        if result is not None:
-            serialized = json.dumps(result, separators=(",", ":"))
-            if isinstance(lead, dict):
-                lead["visual_breakdown_json"] = serialized
-                if lead.get("id") is not None:
-                    _persist_visual_breakdown(int(lead["id"]), serialized, db_path=db_path)
+        if run_and_persist_v4_visual_audit(lead, cfg, db_path=db_path, force=force) is not None:
             succeeded += 1
         else:
             failed += 1

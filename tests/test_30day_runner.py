@@ -113,7 +113,6 @@ def test_run_30day_batch_recycles_context_and_gates_vision_to_top10_non_bot(tmp_
     db_path = str(tmp_path / "batch_30d.db")
     cfg = copy.deepcopy(_load_config())
     cfg["app"]["db_path"] = db_path
-    cfg["v3_visual_breakdown"]["request_delay_sec"] = 0
     cfg["v4_auditor"]["visual_audit"]["request_delay_sec"] = 0
     cfg["v4_auditor"]["visual_audit"]["run_pre_cutoff"] = True
     cfg["industries"] = {"us_home_services": dict(cfg["industries"]["us_home_services"])}
@@ -363,7 +362,7 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
     assert [l["id"] for l in buckets["deprioritized"]] == [1]
     assert [l["id"] for l in buckets["quarantined"]] == [3]
 
-    # 2. Indian phone classification, automatic WhatsApp activation, and Vision eligibility without email
+    # 2. Indian phone classification and automatic WhatsApp extraction
     assert auditor.classify_phone_line("+919888001489") == "Mobile"
     in_lead = {
         "business_name": "Chandigarh Aesthetics",
@@ -373,10 +372,9 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
         "dm_email": None,
         "generic_email": None,
     }
-    assert auditor.is_eligible_for_visual_breakdown(in_lead, cfg) is True
     assert classifier.extract_indian_whatsapp_url(in_lead, cfg) == "https://wa.me/919888001489"
 
-    # 3. US lead without email still blocked by email gate for Vision and does not get auto WhatsApp
+    # 3. US lead without email does not get auto WhatsApp
     us_lead = {
         "business_name": "Austin Clinic",
         "country_code": "US",
@@ -385,7 +383,6 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
         "dm_email": None,
         "generic_email": None,
     }
-    assert auditor.is_eligible_for_visual_breakdown(us_lead, cfg) is False
     assert classifier.extract_indian_whatsapp_url(us_lead, cfg) is None
 
 

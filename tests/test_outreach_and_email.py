@@ -1,0 +1,239 @@
+"""Consolidated v4 Outreach copy/Gemini/templates and SMTP Email Sender tests."""
+
+from datetime import date, timedelta
+import json
+import os
+import re
+from unittest.mock import patch
+import urllib.error
+
+import pytest
+
+from core import database, email_sender, v4_outreach
+from tests.conftest import FakeHTTPResponse, REPO_ROOT, clear_gemini_env, gemini_envelope
+
+
+def _sample_lead_for_diag(diag: str, *, include_city_in_name: bool = True, reviews: int = 20):
+    base = {
+        "business_name": "Apex Austin Dental" if include_city_in_name else "Apex Dental",
+        "city": "Austin", "country_code": "US", "niche": "Cosmetic Dentistry", "industry_key": "us_cosmetic_dentistry",
+        "website_url": "https://apexdental.com", "clean_domain": "apexdental.com",
+        "dm_email": "dr.apex@apexdental.com", "review_count": reviews, "rating": 4.9,
+        "lead_lane": "lane_prime_rebuild", "opportunity_diagnosis": diag,
+    }
+    if diag == "paid_ad_conversion_leak":
+        base.update({"lead_lane": "lane_conversion_fix", "maps_sponsored": 1, "conversion_probe_json": json.dumps({"dead_cta": True})})
+    elif diag == "ota_commission_leak":
+        base.update({"lead_lane": "lane_conversion_fix", "country_code": "IN", "clean_phone": "+919811012345", "conversion_probe_json": json.dumps({"ota_commission_leak": True, "ota_domain": "booking.com"})})
+    elif diag == "broken_booking_or_intake":
+        base.update({"lead_lane": "lane_conversion_fix", "conversion_probe_json": json.dumps({"login_wall_detected": True})})
+    elif diag == "luxury_perception_gap":
+        base["visual_breakdown_json"] = json.dumps({"luxury_aesthetic_score": 3, "above_the_fold_clarity": "Outdated visual layout weakens trust."})
+    elif diag == "missing_closing_proof":
+        base.update({"lead_lane": "lane_conversion_fix", "business_faults_json": json.dumps({"industry_proof": {"missing_proofs": [{"key": "before_after", "label": "Before-and-after treatment photos"}]}})})
+    elif diag in ("ssl_trust_warning", "parked_or_dead_site", "directory_only_upgrade", "no_website_greenfield"):
+        base["lead_lane"] = "lane_no_site_or_broken"
+        if diag == "directory_only_upgrade":
+            base.update({"website_url": "https://practo.com/apex", "clean_domain": "practo.com"})
+        elif diag == "no_website_greenfield":
+            base.update({"website_url": None, "clean_domain": None})
+    return base
+
+
+def test_gemini_key_loading_dedup_and_local_env(tmp_path, monkeypatch):
+    clear_gemini_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-alpha")
+    monkeypatch.setenv("GEMINI_API_KEYS", "secret-beta, secret-alpha, secret-gamma")
+    monkeypatch.setenv("GEMINI_API_KEY_1", "secret-beta")
+    monkeypatch.setenv("GEMINI_API_KEY_4", "secret-delta")
+    assert v4_outreach.load_gemini_api_keys({}) == ["secret-beta", "secret-alpha", "secret-gamma", "secret-delta"]
+
+    for k in list(os.environ):
+        if k.startswith(("SMTP_", "GEMINI_")):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("EXISTING_KEY", "keep-original")
+    assert email_sender.load_local_env() == 0 and "GEMINI_API_KEYS" not in os.environ
+
+    env_file = tmp_path / ".env"
+    env_file.write_text('GEMINI_API_KEYS="key-a,key-b"\nSMTP_USER=outreach@example.test\nSMTP_PORT=587\nEXISTING_KEY=overwritten\n', encoding="utf-8")
+    assert email_sender.load_local_env(env_file) == 4
+    assert os.environ["GEMINI_API_KEYS"] == "key-a,key-b" and os.environ["EXISTING_KEY"] == "keep-original"
+    assert (REPO_ROOT / ".env.example").is_file() and ".env" in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_outreach_eligibility_gate_and_evidence_packet(base_cfg):
+    assert base_cfg["v4_outreach"]["sender_name"] == "Kapil"
+    for bad in ("geo_or_waf_blocked", "bot_blocked", "blank_capture"):
+        r = v4_outreach.check_v4_outreach_eligibility({"lead_lane": "lane_quarantine_blocked", "audit_confidence": bad, "country_code": "US", "dm_email": "o@b.com"}, base_cfg)
+        assert r["allowed"] is False and r["can_override"] is False and r["reason"] == "quarantined_audit_blocked"
+
+    skip_lead = {"lead_lane": "lane_skip_modern_or_locked", "audit_confidence": "clean", "country_code": "US", "dm_email": "o@m.com"}
+    assert v4_outreach.check_v4_outreach_eligibility(skip_lead, base_cfg)["can_override"] is True
+    assert v4_outreach.check_v4_outreach_eligibility(skip_lead, base_cfg, allow_modern_override=True)["allowed"] is True
+    assert v4_outreach.check_v4_outreach_eligibility({"lead_lane": "lane_prime_rebuild", "audit_confidence": "clean", "country_code": "US", "phone": "+15125550101"}, base_cfg, require_contact=True)["allowed"] is False
+    in_ok = v4_outreach.check_v4_outreach_eligibility({"lead_lane": "lane_prime_rebuild", "audit_confidence": "clean", "country_code": "IN", "clean_phone": "+919811012345"}, base_cfg)
+    assert in_ok["allowed"] is True and in_ok["channel_mode"] == "whatsapp_first" and in_ok["contact_channel"] == "mobile_whatsapp"
+
+    assert v4_outreach.clean_business_name_for_outreach("Apex Clinic (Dr. Sharma)") == "Apex Clinic"
+    assert v4_outreach.clean_business_name_for_outreach("Apex Roofing | Best Commercial Roofer in TX") == "Apex Roofing"
+    assert v4_outreach.clean_business_name_for_outreach("Jean-Luc Salon (Austin) - Best Cuts in TX") == "Jean-Luc Salon"
+
+    pkt = v4_outreach.extract_v4_evidence_packet({
+        "business_name": "Luxe Brand (Flagship)", "website_url": "https://luxebrand.com", "country_code": "IN", "review_count": 45,
+        "lead_lane": "lane_prime_rebuild", "opportunity_diagnosis": "luxury_perception_gap",
+        "conversion_probe_json": json.dumps({"has_valid_booking_iframe": True, "after_hours_capture_present": True}),
+        "visual_breakdown_json": json.dumps({"overlay_obscured_capture": True, "above_the_fold_clarity": "Blurred popup"}),
+        "business_faults_json": json.dumps({"faults": [{"code": "broken_logo_or_hero", "label": "Main headline image fails to load."}]}),
+    }, base_cfg)
+    assert pkt["business_name"] == "Luxe Brand" and pkt["show_reviews_proof"] is True and pkt["vision_clarity"] == ""
+    assert {"no_online_booking", "no_after_hours_capture"}.issubset(set(pkt["forbidden_contradictions"]))
+
+
+def test_grounded_copy_validator_all_9_diagnoses_and_parser(base_cfg):
+    ev = v4_outreach.extract_v4_evidence_packet({
+        "business_name": "Canyon Ridge Dental", "website_url": "https://canyonridgedental.com", "country_code": "US",
+        "review_count": 20, "lead_lane": "lane_conversion_fix", "opportunity_diagnosis": "broken_booking_or_intake",
+        "conversion_probe_json": json.dumps({"has_valid_booking_iframe": True, "after_hours_capture_present": True}),
+    }, base_cfg)
+    clean = {
+        "initial_email": {"subject": "Canyon Ridge Dental scheduling note", "body": "**Hi team**, clicking book hits a login gate.\n\n\nWant my 60-second screen recording?\n\nBest,\nKapil"},
+        "initial_dm_sms": "- Quick note on your website booking link asking visitors to log in first. Want the 60-second clip?",
+        "followup_1": "Following up on that quick clip for your scheduling flow. Worth sending?",
+        "followup_2": "Happy to send that short recording over anytime timing is right. Kapil",
+    }
+    ok = v4_outreach.validate_and_clean_v4_pitch(clean, ev, base_cfg)
+    assert ok["valid"] is True and "**" not in ok["cleaned_pitch"]["initial_email"]["body"] and not ok["cleaned_pitch"]["initial_dm_sms"].startswith("-")
+
+    bad = {"initial_email": {"subject": "Re: Quick question", "body": "I hope this email finds you well [Name]! Visit https://example.com LCP iPhone " + ("word " * 120)}, "initial_dm_sms": "You have no online booking on your website.", "followup_1": "Your 20 reviews rock.", "followup_2": "There is no contact form."}
+    reasons = " | ".join(v4_outreach.validate_and_clean_v4_pitch(bad, ev, base_cfg)["reasons"])
+    for tag in ("banned_subject_prefix:re:", "banned_ai_phrase:", "unresolved_placeholder:", "raw_url_forbidden:", "word_limit_exceeded:", "contradiction_no_online_booking:", "contradiction_reviews_claim:", "contradiction_no_after_hours_capture:", "dev_jargon:", "banned_device_platform_noun:"):
+        assert tag in reasons
+
+    for diag in ("paid_ad_conversion_leak", "ota_commission_leak", "broken_booking_or_intake", "luxury_perception_gap", "missing_closing_proof", "ssl_trust_warning", "parked_or_dead_site", "directory_only_upgrade", "no_website_greenfield"):
+        for mode in ("email_first", "whatsapp_first"):
+            e = v4_outreach.extract_v4_evidence_packet(_sample_lead_for_diag(diag), base_cfg)
+            p = v4_outreach.build_v4_fallback_pitch(e, channel_mode=mode, config=base_cfg)
+            assert p["initial_email"]["body"].rstrip().endswith("Kapil") and len(p["initial_email"]["subject_options"]) == 3
+            assert "in austin" not in (p["initial_email"]["subject"] + p["initial_email"]["body"]).lower()
+            assert "http://" not in p["initial_email"]["body"].lower()
+            assert v4_outreach.validate_and_clean_v4_pitch(p, e, base_cfg)["valid"] is True
+
+    # Prompt & parser + Maps-ads evidence signal integration
+    ads_ev = v4_outreach.extract_v4_evidence_packet({"business_name": "Lone Star HVAC", "city": "Dallas TX", "maps_sponsored": 1, "website_url": "https://lonestar.com", "review_count": 90, "lead_lane": "lane_conversion_fix", "opportunity_diagnosis": "paid_ad_conversion_leak"}, base_cfg)
+    prompt = v4_outreach.build_v4_outreach_prompt(ads_ev, channel_mode="email_first", config=base_cfg)
+    assert ads_ev["verified_facts"]["has_active_paid_ads"] is True and "has_active_paid_ads=True" in prompt and "DO NOT CLAIM" in prompt
+    parsed = v4_outreach.parse_v4_gemini_pitch_response(json.dumps({"subject": "Quick note on apexdental.com booking", "subject_options": ["Quick note on apexdental.com booking", "Alt 2", "Alt 3"], "initial_email_body": "Visitors hit a login wall on apexdental.com before seeing slots. Want a 60-second recording?\n\nBest,\nKapil", "initial_dm_sms": "Quick note on apexdental.com.", "followup_1": "One other detail on apexdental.com.", "followup_2": "Happy to send later."}), _sample_lead_for_diag("broken_booking_or_intake"), config=base_cfg)
+    assert parsed["approach_used"] == "v4_broken_booking_or_intake_teardown" and parsed["initial_email"]["body"].endswith("Kapil")
+    assert v4_outreach.parse_v4_gemini_pitch_response("not json", ev, base_cfg) is None
+
+
+def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, monkeypatch):
+    # Model cascade: first model 503 -> second model returns clean JSON
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["fake-key-1", "fake-key-2"])
+    seen_urls = []
+
+    def fake_urlopen(req, timeout=30):
+        seen_urls.append(req.full_url)
+        if "gemini-4-hydrogen" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 503, "Overloaded", hdrs=None, fp=None)
+        return FakeHTTPResponse(gemini_envelope({
+            "subject": "Quick note on apexdental.com direct bookings",
+            "subject_options": ["Quick note on apexdental.com direct bookings", "Opt 2", "Opt 3"],
+            "initial_email_body": "Hi team,\n\nClicking book on apexdental.com sends visitors to booking.com instead of booking directly. Want my 60-second recording?\n\nBest,\nKapil",
+            "initial_dm_sms": "Saw apexdental.com redirects to booking.com. Want the 60-second clip?",
+            "followup_1": "One other thing I noticed on apexdental.com: adding a simple callback form helps direct inquiries. Happy to share the clip?", "followup_2": "No rush at all — I will keep that recording saved in case timing works better later.",
+        }))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    lead = _sample_lead_for_diag("ota_commission_leak")
+    res = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
+    assert res["blocked"] is False and res["source"] == "gemini_v4" and res["model_used"] == "gemini-3.8-flash" and len(seen_urls) == 3
+
+    # Key-override invalid 403 falls back cleanly to pool key
+    seen_hdrs = []
+
+    def fake_key_ovr(req, timeout=30):
+        key = req.get_header("X-goog-api-key")
+        seen_hdrs.append(key)
+        if key == "bad-key-override":
+            raise urllib.error.HTTPError(req.full_url, 403, "Invalid", hdrs=None, fp=None)
+        return FakeHTTPResponse(gemini_envelope({"subject": "Note on apexdental.com", "subject_options": ["Note on apexdental.com", "B", "C"], "initial_email_body": "Hi team,\n\nNoticed a direct booking redirect on apexdental.com. Want a 60-second screen recording?\n\nBest,\nKapil", "initial_dm_sms": "Quick note on apexdental.com.", "followup_1": "One other detail on apexdental.com.", "followup_2": "Closing note."}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_key_ovr)
+    res_ovr = v4_outreach.generate_ai_pitches_for_lead(lead, base_cfg, preferred_model="gemini-3.6-flash", api_key_override="bad-key-override", require_contact=False)
+    assert res_ovr["ok"] is True and res_ovr["model"] == "gemini-3.6-flash" and seen_hdrs[:2] == ["bad-key-override", "fake-key-1"]
+
+    # Bad AI copy with dev jargon falls back cleanly to deterministic_v4_fallback
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=30: FakeHTTPResponse(gemini_envelope({"subject": "Re: Hi", "subject_options": ["Re: Hi", "B", "C"], "initial_email_body": "Your LCP and DOM on iPhone hurt apexdental.com.", "initial_dm_sms": "Bad DOM", "followup_1": "x", "followup_2": "y"})))
+    res_fb = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
+    assert res_fb["blocked"] is False and res_fb["source"] == "deterministic_v4_fallback" and res_fb["validation_fallback_reasons"]
+
+
+def test_smtp_account_loading_validation_send_and_safety(tmp_path, fresh_db, base_cfg, monkeypatch):
+    for k in list(os.environ):
+        if k.startswith("SMTP_"):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SMTP_USER", "Alpha@OutreachOne.example")
+    monkeypatch.setenv("SMTP_PASS", "pass-1")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_ACCOUNT_1_USER", "alpha@outreachone.example")
+    monkeypatch.setenv("SMTP_ACCOUNT_1_PASS", "dup")
+    monkeypatch.setenv("SMTP_ACCOUNT_2_USER", "beta@outreachtwo.example")
+    monkeypatch.setenv("SMTP_ACCOUNT_2_PASS", "pass-2")
+    monkeypatch.setenv("SMTP_ACCOUNT_2_FROM_NAME", "Alex from Studio")
+
+    accounts = email_sender.load_smtp_accounts(base_cfg)
+    assert len(accounts) == 2 and (accounts[0]["port"], accounts[0]["use_ssl"]) == (587, False) and (accounts[1]["port"], accounts[1]["use_ssl"], accounts[1]["from_name"]) == (465, True, "Alex from Studio")
+
+    ecfg = base_cfg["v3_email_sender"]
+    assert email_sender.validate_recipient_email("  Owner@RealShop.com ", ecfg) == "owner@realshop.com"
+    for bad in ("", None, "noreply@shop.com", "user@wixpress.com", "alert@sentry.io", "logo@2x.png", "a@b.com\r\nBcc: x", "a@b.com,c@d.com"):
+        with pytest.raises(email_sender.EmailSendError):
+            email_sender.validate_recipient_email(bad, ecfg)
+    assert email_sender.collect_lead_emails({"dm_email": "CEO@Roof.com", "generic_email": "info@roof.com", "audit_json": json.dumps({"emails": ["ceo@roof.com", "noreply@roof.com", "sales@roof.com"]})}, ecfg) == ["ceo@roof.com", "info@roof.com", "sales@roof.com"]
+
+    # SSL secret redaction + STARTTLS + header verification
+    ssl_acct = {"user": "Sender@MyAgency.example", "password": "top-secret-password-999", "host": "smtp.gmail.com", "port": 465, "use_ssl": True, "from_name": "Jordan Lee"}
+    with patch("smtplib.SMTP_SSL") as mock_ssl:
+        srv = mock_ssl.return_value.__enter__.return_value
+        res = email_sender.send_plain_text_email(ssl_acct, "owner@targetbiz.example", "Hello", "Test body", config=base_cfg)
+        msg = srv.send_message.call_args[0][0]
+        assert res["sent"] is True and msg["From"] == "Jordan Lee <sender@myagency.example>" and res["message_id"].endswith("@myagency.example>")
+
+    with patch("smtplib.SMTP") as mock_smtp:
+        srv = mock_smtp.return_value.__enter__.return_value
+        assert email_sender.send_plain_text_email({**ssl_acct, "port": 587, "use_ssl": False}, "owner@targetbiz.example", "Hi", "Body", config=base_cfg)["sent"] is True
+        assert srv.starttls.called and srv.login.called
+
+    with patch("smtplib.SMTP_SSL") as mock_ssl:
+        mock_ssl.return_value.__enter__.return_value.login.side_effect = RuntimeError("Auth failed for top-secret-password-999")
+        with pytest.raises(email_sender.EmailSendError) as ei:
+            email_sender.send_plain_text_email(ssl_acct, "owner@targetbiz.example", "Hi", "Body", config=base_cfg)
+        assert "top-secret-password-999" not in str(ei.value) and "[REDACTED]" in str(ei.value)
+
+    # Pre-send safety checks: suppressed lead, initial dry-run scheduling (+2d), FU1 (+3d), daily cap block
+    monkeypatch.setenv("SMTP_USER", "kapil@agency.example")
+    monkeypatch.setenv("SMTP_PASS", "smtp-secret")
+    sup_id = database.insert_lead({"place_id": "sup1", "business_name": "Replied Biz", "dm_email": "o@replied.example"}, db_path=fresh_db)
+    with database.get_connection(fresh_db) as conn:
+        conn.execute("UPDATE leads SET suppression_reason = 'replied', status = 'replied' WHERE id = ?", (sup_id,))
+    r_sup = email_sender.send_plain_text_email({"user": "kapil@agency.example", "password": "pw", "host": "smtp.gmail.com", "port": 465, "use_ssl": True}, "o@replied.example", "Subj", "Body", lead_id=sup_id, db_path=fresh_db, config=base_cfg, dry_run=True)
+    assert r_sup["blocked"] is True and r_sup["block_reason"] == "suppressed_replied"
+
+    lid = database.insert_lead({"place_id": "fu_seq", "business_name": "Clinic", "dm_email": "o@clinic.example"}, db_path=fresh_db)
+    with database.get_connection(fresh_db) as conn:
+        conn.execute("UPDATE leads SET status = 'outreach_ready', lead_lane = 'lane_prime_rebuild' WHERE id = ?", (lid,))
+    today_d = date.today()
+    acct_live = {"user": "kapil@agency.example", "password": "pw", "host": "smtp.gmail.com", "port": 465, "use_ssl": True}
+    assert email_sender.send_plain_text_email(acct_live, "o@clinic.example", "S1", "B1", lead_id=lid, db_path=fresh_db, config=base_cfg, dry_run=True)["ok"] is True
+    assert database.get_lead_by_id(lid, db_path=fresh_db)["next_followup_due_at"] == (today_d + timedelta(days=2)).isoformat()
+    with patch("smtplib.SMTP_SSL"):
+        assert email_sender.send_plain_text_email(acct_live, "o@clinic.example", "S2", "B2", lead_id=lid, db_path=fresh_db, config=base_cfg, followup_event="followup_1_sent", allow_duplicate=True)["sent"] is True
+    assert database.get_lead_by_id(lid, db_path=fresh_db)["followup_stage"] == 1
+    assert database.get_lead_by_id(lid, db_path=fresh_db)["next_followup_due_at"] == (today_d + timedelta(days=3)).isoformat()
+
+    # Daily cap reached blocks SMTP
+    cap_cfg = {**base_cfg, "v4_operations": {**base_cfg["v4_operations"], "daily_email_cap_per_sender": 1}}
+    database.log_outreach(lid, "email", outcome="sent", sender_account="kapil@agency.example", db_path=fresh_db, bypass_burst_dedup=True)
+    r_cap = email_sender.send_plain_text_email(acct_live, "o@clinic.example", "S3", "B3", lead_id=lid, db_path=fresh_db, config=cap_cfg, allow_duplicate=True)
+    assert r_cap["blocked"] is True and r_cap["block_reason"] == "daily_cap_reached"

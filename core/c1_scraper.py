@@ -97,45 +97,20 @@ def extract_phone_from_text(text: str) -> Optional[str]:
     return None
 
 
-DEFAULT_V3_SCRAPER_SIGNALS: Dict[str, Any] = {
-    "sponsored_detection": {
-        "enabled": True,
-        "badge_markers": ["sponsored", "ad"],
-        "ad_url_markers": ["/aclk", "googleadservices.com", "adurl="],
-    },
-    "review_mining": {
-        "enabled": True,
-        "max_snippets": 3,
-        "max_snippet_chars": 160,
-        "min_snippet_chars": 20,
-        "tab_timeout_ms": 1500,
-        "praised_themes": {
-            "fast_response": ["fast", "quick", "prompt", "on time", "same day", "responsive"],
-            "trustworthy_service": ["honest", "transparent", "fair price", "fair pricing", "upfront", "professional"],
-            "quality_workmanship": ["thorough", "clean", "great job", "fixed right", "knowledgeable"],
-        },
-        "pain_themes": {
-            "hard_to_reach": ["no answer", "never called back", "hard to reach", "voicemail", "unresponsive", "slow reply"],
-            "booking_friction": ["scheduling", "appointment", "website", "online form", "quoted", "wait time"],
-            "pricing_confusion": ["expensive", "overcharged", "surprise", "hidden fee", "unclear quote"],
-        },
-    },
+_SPONSORED_BADGE_SEL = (
+    "[aria-label='Sponsored' i], [aria-label='Ad' i], [aria-label*='Why this ad' i], "
+    "span.jGGQ5e, span.f5kc3, span.hGz87c"
+)
+_DEFAULT_SPONSORED_CFG: Dict[str, Any] = {
+    "enabled": True,
+    "badge_markers": ("sponsored", "ad"),
+    "ad_url_markers": ("/aclk", "googleadservices.com", "adurl="),
 }
 
-_CHROME_REVIEW_PATTERNS = (
-    re.compile(r"^local guide(?:\s*[·•|\-]\s*(?:\d[\d,]*\s*(?:reviews?|photos?)|[·•|\s]))*$", re.IGNORECASE),
-    re.compile(r"^(?:see all reviews|write a review|more reviews|filter reviews|sort reviews|translated by google)\b", re.IGNORECASE),
-    re.compile(r"^(?:overview|reviews|photos|about|sort by|most relevant|newest|highest|lowest)$", re.IGNORECASE),
-    re.compile(r"^\d[\d,]*\s+reviews?$", re.IGNORECASE),
-    re.compile(r"^\d(?:\.\d)?\s*stars?$", re.IGNORECASE),
-)
 
-
-def _get_v3_scraper_signals(config: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    raw = (config or {}).get("v3_scraper_signals") or DEFAULT_V3_SCRAPER_SIGNALS
-    sponsored_cfg = raw.get("sponsored_detection") or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]
-    review_cfg = raw.get("review_mining") or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]
-    return sponsored_cfg, review_cfg
+def _get_sponsored_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    raw = (config or {}).get("v3_scraper_signals") or {}
+    return raw.get("sponsored_detection") or _DEFAULT_SPONSORED_CFG
 
 
 def is_sponsored_ad_card(
@@ -148,13 +123,13 @@ def is_sponsored_ad_card(
     Strictly detects Google Maps sponsored ad cards via standalone badge lines/tokens
     or dedicated ad-tracker URL markers, never substring-matching 'ad' against business names.
     """
-    cfg = sponsored_cfg or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]
+    cfg = sponsored_cfg or _DEFAULT_SPONSORED_CFG
     if not cfg.get("enabled", True):
         return False
 
     ad_url_markers = [
         str(m).strip().lower()
-        for m in (cfg.get("ad_url_markers") or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]["ad_url_markers"])
+        for m in (cfg.get("ad_url_markers") or _DEFAULT_SPONSORED_CFG["ad_url_markers"])
         if str(m).strip()
     ]
     for href in hrefs or []:
@@ -164,7 +139,7 @@ def is_sponsored_ad_card(
 
     badge_markers = [
         re.escape(str(m).strip())
-        for m in (cfg.get("badge_markers") or DEFAULT_V3_SCRAPER_SIGNALS["sponsored_detection"]["badge_markers"])
+        for m in (cfg.get("badge_markers") or _DEFAULT_SPONSORED_CFG["badge_markers"])
         if str(m).strip()
     ]
     if not badge_markers:
@@ -175,92 +150,30 @@ def is_sponsored_ad_card(
         s_txt = str(b_txt or "").strip()
         if not s_txt:
             continue
-        if badge_re.match(s_txt):
-            return True
-        if any(badge_re.match(line) for line in s_txt.splitlines()):
+        if badge_re.match(s_txt) or any(badge_re.match(line) for line in s_txt.splitlines()):
             return True
 
-    for line in str(card_text or "").splitlines():
-        if badge_re.match(line):
-            return True
-
-    return False
+    return any(badge_re.match(line) for line in str(card_text or "").splitlines())
 
 
-def _is_ui_chrome_review(text: str) -> bool:
-    """Filters UI chrome labels such as 'Local Guide', 'See all reviews', or pure review counts."""
-    s = text.strip()
-    if not s:
-        return True
-    return any(pat.match(s) for pat in _CHROME_REVIEW_PATTERNS)
-
-
-def _match_theme_map(corpus_lower: str, theme_map: Dict[str, Any]) -> List[str]:
-    matched: List[str] = []
-    if not isinstance(theme_map, dict):
-        return matched
-    for theme_name, keywords in theme_map.items():
-        if not isinstance(keywords, list):
-            continue
-        for kw in keywords:
-            kw_clean = str(kw or "").strip().lower()
-            if not kw_clean:
-                continue
-            if re.search(r"(?<!\w)" + re.escape(kw_clean) + r"(?!\w)", corpus_lower):
-                matched.append(str(theme_name))
-                break
-    return matched
-
-
-def extract_review_highlights(
-    raw_snippets: Optional[List[str]],
-    review_cfg: Optional[Dict[str, Any]] = None,
-) -> Optional[str]:
-    """
-    Cleans, deduplicates, filters UI chrome, and extracts praised/pain theme tags from
-    raw review snippets into compact JSON, returning None when no valid reviews exist.
-    """
-    cfg = review_cfg or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]
-    if not cfg.get("enabled", True):
-        return None
-    if not raw_snippets:
-        return None
-
-    max_snippets = max(1, int(cfg.get("max_snippets", 3)))
-    max_chars = max(40, int(cfg.get("max_snippet_chars", 160)))
-    min_chars = max(1, int(cfg.get("min_snippet_chars", 20)))
-
-    cleaned_snippets: List[str] = []
-    seen_lower = set()
-    for raw in raw_snippets:
-        if not raw or not isinstance(raw, str):
-            continue
-        norm = " ".join(raw.split()).strip()
-        if len(norm) < min_chars or _is_ui_chrome_review(norm):
-            continue
-        if len(norm) > max_chars:
-            norm = norm[: max_chars - 3].rstrip() + "..."
-        key = norm.lower()
-        if key in seen_lower:
-            continue
-        seen_lower.add(key)
-        cleaned_snippets.append(norm)
-        if len(cleaned_snippets) >= max_snippets:
-            break
-
-    if not cleaned_snippets:
-        return None
-
-    corpus_lower = " ".join(cleaned_snippets).lower()
-    praised_cfg = cfg.get("praised_themes") or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]["praised_themes"]
-    pain_cfg = cfg.get("pain_themes") or DEFAULT_V3_SCRAPER_SIGNALS["review_mining"]["pain_themes"]
-
-    payload = {
-        "snippets": cleaned_snippets,
-        "praised_themes": _match_theme_map(corpus_lower, praised_cfg),
-        "pain_themes": _match_theme_map(corpus_lower, pain_cfg),
-    }
-    return json.dumps(payload, ensure_ascii=False)
+async def _collect_badge_texts(root, selectors: Dict[str, Any], max_items: int) -> List[str]:
+    badge_texts: List[str] = []
+    try:
+        badge_sel = selectors.get("sponsored_badge", _SPONSORED_BADGE_SEL)
+        badge_loc = root.locator(badge_sel)
+        b_cnt = min(max_items, await badge_loc.count())
+        for idx in range(b_cnt):
+            elem = badge_loc.nth(idx)
+            for getter in (lambda e: e.get_attribute("aria-label"), lambda e: e.inner_text()):
+                try:
+                    val = await getter(elem)
+                    if val:
+                        badge_texts.append(val)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return badge_texts
 
 
 async def _detect_card_sponsored(
@@ -281,32 +194,9 @@ async def _detect_card_sponsored(
             badge_texts.append(card_aria)
     except Exception:
         pass
+    badge_texts.extend(await _collect_badge_texts(card, selectors, max_items=5))
     try:
-        badge_sel = selectors.get(
-            "sponsored_badge",
-            "[aria-label='Sponsored' i], [aria-label='Ad' i], [aria-label*='Why this ad' i], span.jGGQ5e, span.f5kc3, span.hGz87c",
-        )
-        badge_loc = card.locator(badge_sel)
-        b_cnt = min(5, await badge_loc.count())
-        for idx in range(b_cnt):
-            elem = badge_loc.nth(idx)
-            try:
-                aria = await elem.get_attribute("aria-label")
-                if aria:
-                    badge_texts.append(aria)
-            except Exception:
-                pass
-            try:
-                txt = await elem.inner_text()
-                if txt:
-                    badge_texts.append(txt)
-            except Exception:
-                pass
-    except Exception:
-        pass
-    try:
-        anchors = await card.locator("a[href]").all()
-        for anc in anchors[:10]:
+        for anc in (await card.locator("a[href]").all())[:10]:
             try:
                 href = await anc.get_attribute("href")
                 if href:
@@ -331,92 +221,14 @@ async def _detect_single_result_sponsored(
     """Passively inspects single-result detail view for sponsored markers."""
     if not sponsored_cfg.get("enabled", True):
         return False
-    hrefs: List[str] = []
-    if getattr(page, "url", None):
-        hrefs.append(str(page.url))
-    badge_texts: List[str] = []
-    try:
-        badge_sel = selectors.get(
-            "sponsored_badge",
-            "[aria-label='Sponsored' i], [aria-label='Ad' i], span.jGGQ5e, span.f5kc3, span.hGz87c",
-        )
-        badge_loc = page.locator(badge_sel)
-        b_cnt = min(4, await badge_loc.count())
-        for idx in range(b_cnt):
-            elem = badge_loc.nth(idx)
-            try:
-                aria = await elem.get_attribute("aria-label")
-                if aria:
-                    badge_texts.append(aria)
-                txt = await elem.inner_text()
-                if txt:
-                    badge_texts.append(txt)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    hrefs: List[str] = [str(page.url)] if getattr(page, "url", None) else []
+    badge_texts = await _collect_badge_texts(page, selectors, max_items=4)
     return is_sponsored_ad_card(
         card_text="",
         badge_texts=badge_texts,
         hrefs=hrefs,
         sponsored_cfg=sponsored_cfg,
     )
-
-
-async def _collect_detail_pane_reviews(
-    page: Page,
-    selectors: Dict[str, Any],
-    review_cfg: Dict[str, Any],
-) -> Optional[str]:
-    """
-    Bounded review-mining helper intended to run LAST inside the detail pane after all
-    Overview fields have been captured. Reads visible Overview snippets first, falling back
-    to a single bounded Reviews-tab click only when Overview yields zero usable snippets.
-    """
-    if not review_cfg.get("enabled", True):
-        return None
-
-    tab_timeout = max(500, int(review_cfg.get("tab_timeout_ms", 1500)))
-    review_sel = selectors.get("detail_pane_review_snippets", "div[data-review-id] span.wiI7pd, span.wiI7pd")
-
-    async def _read_visible_snippets() -> List[str]:
-        collected: List[str] = []
-        try:
-            loc = page.locator(review_sel)
-            cnt = await loc.count()
-            for idx in range(min(8, cnt)):
-                try:
-                    txt = (await loc.nth(idx).inner_text()).strip()
-                    if txt:
-                        collected.append(txt)
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        return collected
-
-    try:
-        overview_raw = await _read_visible_snippets()
-        highlights = extract_review_highlights(overview_raw, review_cfg=review_cfg)
-        if highlights:
-            return highlights
-
-        tab_sel = selectors.get(
-            "detail_pane_reviews_tab",
-            "button[role='tab'][aria-label*='Reviews' i], button[role='tab']:has-text('Reviews')",
-        )
-        tab_loc = page.locator(tab_sel).first
-        if await tab_loc.count() > 0:
-            await tab_loc.click(timeout=tab_timeout)
-            try:
-                await page.wait_for_selector(review_sel, timeout=tab_timeout)
-            except Exception:
-                await page.wait_for_timeout(min(600, tab_timeout))
-            tab_raw = await _read_visible_snippets()
-            return extract_review_highlights(tab_raw, review_cfg=review_cfg)
-    except Exception as rev_err:
-        logging.debug(f"Bounded review mining degraded cleanly: {rev_err}")
-    return None
 
 
 SOCIAL_DOMAIN_MAP = (
@@ -605,6 +417,116 @@ async def handle_consent(page: Page, selectors: dict) -> None:
             continue
 
 
+async def _extract_rating_from_scope(scope, rating_sel: str) -> float:
+    rating_elem = scope.locator(rating_sel).first
+    if await rating_elem.count() > 0:
+        aria_text = (await rating_elem.get_attribute("aria-label")) or ""
+        r_match = re.search(r"([0-9.]+)\s*star", aria_text)
+        if r_match:
+            try:
+                return float(r_match.group(1))
+            except ValueError:
+                pass
+    return 0.0
+
+
+async def _extract_review_count_from_scope(scope, rev_sel: str) -> int:
+    review_elem = scope.locator(rev_sel).first
+    if await review_elem.count() > 0:
+        rev_text = (await review_elem.get_attribute("aria-label")) or (await review_elem.inner_text())
+        rev_match = re.search(r"([0-9,]+)", rev_text)
+        if rev_match:
+            return int(rev_match.group(1).replace(",", ""))
+    return 0
+
+
+async def _probe_mobile_review_count(page: Page, maps_url: Optional[str], config: dict) -> int:
+    if not maps_url or "/maps/place/" not in maps_url:
+        return 0
+    probe_page = None
+    try:
+        probe_page = await page.context.new_page()
+        mobile_ua = config.get("auditor", {}).get(
+            "mobile_user_agent",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1",
+        )
+        await probe_page.set_extra_http_headers({"User-Agent": mobile_ua})
+        await probe_page.goto(maps_url, wait_until="domcontentloaded", timeout=7000)
+        await probe_page.wait_for_timeout(1000)
+        return extract_review_count_from_text(await probe_page.inner_text("body"))
+    except Exception:
+        return 0
+    finally:
+        if probe_page and not probe_page.is_closed():
+            await probe_page.close()
+
+
+async def _extract_detail_pane_phone(page: Page, selectors: dict, detail_pane=None) -> Optional[str]:
+    phone_sel = selectors.get("detail_pane_phone", "[data-item-id^='phone:tel:']")
+    phone_btn = page.locator(phone_sel).first
+    if await phone_btn.count() > 0:
+        data_id = (await phone_btn.get_attribute("data-item-id")) or ""
+        if "phone:tel:" in data_id:
+            return data_id.split("phone:tel:")[-1].strip()
+    phone_aria_sel = selectors.get("detail_pane_phone_aria", "button[aria-label*='Phone:' i]")
+    p_loc = page.locator(phone_aria_sel).first
+    if await p_loc.count() > 0:
+        aria = (await p_loc.get_attribute("aria-label")) or ""
+        m = re.search(r"(\+?[0-9\s\-\(\)]{8,18}[0-9])", aria)
+        if m:
+            return m.group(1).strip()
+    if detail_pane is not None and await detail_pane.count() > 0:
+        try:
+            return extract_phone_from_text(await detail_pane.inner_text())
+        except Exception:
+            pass
+    return None
+
+
+def _save_scraped_lead(
+    *,
+    run_id: Optional[int],
+    place_id: str,
+    business_name: str,
+    niche: str,
+    city: str,
+    target_country: str,
+    maps_url: Optional[str],
+    rating: float,
+    review_count: int,
+    clean_domain: Optional[str],
+    website_url: Optional[str],
+    phone: Optional[str],
+    clean_phone: Optional[str],
+    lead_origin: str,
+    query: str,
+    maps_sponsored: int,
+    social_links: Dict[str, Optional[str]],
+    db_path: str,
+) -> None:
+    lead_payload = {
+        "run_id": run_id,
+        "place_id": place_id,
+        "business_name": business_name,
+        "niche": niche,
+        "city": city,
+        "country": target_country,
+        "maps_url": maps_url,
+        "rating": rating,
+        "review_count": review_count,
+        "clean_domain": clean_domain,
+        "website_url": website_url,
+        "phone": phone.strip() if phone else None,
+        "clean_phone": clean_phone,
+        "lead_origin": lead_origin,
+        "search_query": query,
+        "status": "new",
+        "maps_sponsored": maps_sponsored,
+        **social_links,
+    }
+    database.insert_lead(lead_payload, db_path=db_path)
+
+
 async def extract_single_result(
     page: Page,
     query: str,
@@ -627,7 +549,6 @@ async def extract_single_result(
 
     logging.info(f"Direct single-result business view detected for query: '{query}'")
 
-    # Extract business title from detail pane
     title_sel = selectors.get("detail_pane_title", "h1.DUwDvf")
     name_elem = page.locator(title_sel).first
     business_name = None
@@ -645,64 +566,22 @@ async def extract_single_result(
         logging.warning("Could not extract business name from single-result view.")
         return 0
 
-    # Wait for the permanent /maps/place/ URL to resolve before capturing it
     try:
         await page.wait_for_url(lambda u: "/maps/place/" in u, timeout=3000)
     except Exception:
         pass
 
     maps_url = page.url
-
-    # Extract rating & review count
-    rating = 0.0
-    review_count = 0
     rating_sel = selectors.get("rating_aria", "span[role='img'][aria-label*='stars'], span[aria-label*='stars']")
-    rating_elem = page.locator(rating_sel).first
-    if await rating_elem.count() > 0:
-        aria_text = (await rating_elem.get_attribute("aria-label")) or ""
-        r_match = re.search(r"([0-9.]+)\s*star", aria_text)
-        if r_match:
-            try:
-                rating = float(r_match.group(1))
-            except ValueError:
-                pass
-
     rev_sel = selectors.get("review_count", "span.UY7F9, span[aria-label*='reviews'], span[aria-label*='review']")
-    review_elem = page.locator(rev_sel).first
-    if await review_elem.count() > 0:
-        rev_text = (await review_elem.get_attribute("aria-label")) or (await review_elem.inner_text())
-        rev_match = re.search(r"([0-9,]+)", rev_text)
-        if rev_match:
-            review_count = int(rev_match.group(1).replace(",", ""))
+    rating = await _extract_rating_from_scope(page, rating_sel)
+    review_count = await _extract_review_count_from_scope(page, rev_sel)
 
-    # Fallback 1: Extract from page text regex if still 0
     if review_count == 0:
-        body_text = await page.inner_text("body")
-        review_count = extract_review_count_from_text(body_text)
+        review_count = extract_review_count_from_text(await page.inner_text("body"))
+    if rating > 0 and review_count == 0:
+        review_count = await _probe_mobile_review_count(page, maps_url, config)
 
-    # Fallback 2: Mobile header probe if rating > 0 but review_count is 0 (bypasses Google Maps desktop guest view limitation)
-    if rating > 0 and review_count == 0 and maps_url and "/maps/place/" in maps_url:
-        probe_page = None
-        try:
-            probe_page = await page.context.new_page()
-            mobile_ua = config.get("auditor", {}).get(
-                "mobile_user_agent",
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1"
-            )
-            await probe_page.set_extra_http_headers({
-                "User-Agent": mobile_ua
-            })
-            await probe_page.goto(maps_url, wait_until="domcontentloaded", timeout=7000)
-            await probe_page.wait_for_timeout(1000)
-            pr_text = await probe_page.inner_text("body")
-            review_count = extract_review_count_from_text(pr_text)
-        except Exception:
-            pass
-        finally:
-            if probe_page and not probe_page.is_closed():
-                await probe_page.close()
-
-    # Extract website or social profile (e.g. Instagram/Facebook/WhatsApp when no website exists)
     website_url = None
     clean_domain = None
     social_links: Dict[str, Optional[str]] = {}
@@ -717,54 +596,23 @@ async def extract_single_result(
         elif classified_link["social_channel"]:
             social_links[classified_link["social_channel"]] = classified_link["social_url"]
 
-    # Extract phone
-    phone = None
-    phone_sel = selectors.get("detail_pane_phone", "[data-item-id^='phone:tel:']")
-    phone_btn = page.locator(phone_sel).first
-    if await phone_btn.count() > 0:
-        data_id = (await phone_btn.get_attribute("data-item-id")) or ""
-        if "phone:tel:" in data_id:
-            phone = data_id.split("phone:tel:")[-1].strip()
-    if not phone:
-        phone_aria_sel = selectors.get("detail_pane_phone_aria", "button[aria-label*='Phone:' i]")
-        p_loc = page.locator(phone_aria_sel).first
-        if await p_loc.count() > 0:
-            aria = (await p_loc.get_attribute("aria-label")) or ""
-            m = re.search(r"(\+?[0-9\s\-\(\)]{8,18}[0-9])", aria)
-            if m:
-                phone = m.group(1).strip()
-
-    # Extract featured review snippet for outreach personalization
-    review_snippet = None
-    snippet_elem = page.locator("span.wiI7pd").first
-    if await snippet_elem.count() > 0:
-        try:
-            raw_snippet = (await snippet_elem.inner_text()).strip()
-            review_snippet = " ".join(raw_snippet.split())[:180]
-        except Exception:
-            pass
-
-    sponsored_cfg, review_cfg = _get_v3_scraper_signals(config)
+    phone = await _extract_detail_pane_phone(page, selectors)
+    sponsored_cfg = _get_sponsored_cfg(config)
     maps_sponsored = 1 if await _detect_single_result_sponsored(page, selectors, sponsored_cfg) else 0
-    # Run review mining LAST in detail pane after all Overview fields are captured
-    review_highlights_json = await _collect_detail_pane_reviews(page, selectors, review_cfg)
 
     clean_phone = clean_phone_number(phone, default_prefix)
     parsed_niche, parsed_city = parse_niche_and_city(query, target_country)
     niche = explicit_niche if explicit_niche is not None else parsed_niche
     city = explicit_city if explicit_city is not None else parsed_city
-
-    # Deterministic place_id guarantee (never NULL)
     place_id = get_or_derive_place_id(maps_url, business_name, city, clean_phone)
 
-    # Deduplication check against SQLite
     if database.lead_exists(
         place_id=place_id,
         clean_domain=clean_domain,
         clean_phone=clean_phone,
         business_name=business_name,
         city=city,
-        db_path=db_path
+        db_path=db_path,
     ):
         database.merge_scraped_lead_signals(
             place_id=place_id,
@@ -772,36 +620,31 @@ async def extract_single_result(
             business_name=business_name,
             city=city,
             maps_sponsored=maps_sponsored,
-            review_highlights_json=review_highlights_json,
             db_path=db_path,
         )
         logging.info(f"Skipping duplicate lead: '{business_name}' ({clean_domain or clean_phone or place_id})")
         return 0
 
-    lead_payload = {
-        "run_id": run_id,
-        "place_id": place_id,
-        "business_name": business_name,
-        "niche": niche,
-        "city": city,
-        "country": target_country,
-        "maps_url": maps_url,
-        "rating": rating,
-        "review_count": review_count,
-        "clean_domain": clean_domain,
-        "website_url": website_url,
-        "phone": phone.strip() if phone else None,
-        "clean_phone": clean_phone,
-        "lead_origin": lead_origin,
-        "search_query": query,
-        "status": "new",
-        "review_snippet": review_snippet,
-        "maps_sponsored": maps_sponsored,
-        "review_highlights_json": review_highlights_json,
-        **social_links,
-    }
-
-    database.insert_lead(lead_payload, db_path=db_path)
+    _save_scraped_lead(
+        run_id=run_id,
+        place_id=place_id,
+        business_name=business_name,
+        niche=niche,
+        city=city,
+        target_country=target_country,
+        maps_url=maps_url,
+        rating=rating,
+        review_count=review_count,
+        clean_domain=clean_domain,
+        website_url=website_url,
+        phone=phone,
+        clean_phone=clean_phone,
+        lead_origin=lead_origin,
+        query=query,
+        maps_sponsored=maps_sponsored,
+        social_links=social_links,
+        db_path=db_path,
+    )
     logging.info(f"[+] Saved Single-Result: '{business_name}' | Site: {clean_domain or social_links.get('instagram_url')} | Phone: {clean_phone}")
     return 1
 
@@ -1065,7 +908,7 @@ async def scrape_single_query(
 
     # Path A: Multi-result virtualized feed scroll
     seen_card_keys = set()
-    sponsored_cfg, review_cfg = _get_v3_scraper_signals(config)
+    sponsored_cfg = _get_sponsored_cfg(config)
     sponsored_names = set()
     sponsored_place_ids = set()
     sponsored_entries: List[Dict[str, Optional[str]]] = []
@@ -1175,35 +1018,16 @@ async def scrape_single_query(
                     continue
 
                 # Extract Rating and Review Count
-                rating = 0.0
-                review_count = 0
-                rating_elem = card.locator(selectors["rating_aria"]).first
-                if await rating_elem.count() > 0:
-                    aria_text = (await rating_elem.get_attribute("aria-label")) or ""
-                    r_match = re.search(r"([0-9.]+)\s*star", aria_text)
-                    if r_match:
-                        try:
-                            rating = float(r_match.group(1))
-                        except ValueError:
-                            pass
+                rating = await _extract_rating_from_scope(card, selectors["rating_aria"])
+                review_count = await _extract_review_count_from_scope(card, selectors["review_count"])
 
-                review_elem = card.locator(selectors["review_count"]).first
-                if await review_elem.count() > 0:
-                    rev_text = (await review_elem.get_attribute("aria-label")) or (await review_elem.inner_text())
-                    rev_match = re.search(r"([0-9,]+)", rev_text)
-                    if rev_match:
-                        review_count = int(rev_match.group(1).replace(",", ""))
-
-                # Fallback on feed card text for (26) or 26 reviews
                 if review_count == 0:
-                    c_txt = await card.inner_text()
-                    review_count = extract_review_count_from_text(c_txt)
+                    review_count = extract_review_count_from_text(await card.inner_text())
 
                 # Tier 1: Extract Website/Social & Phone directly from feed card (if present)
                 website_url = None
                 clean_domain = None
                 social_links: Dict[str, Optional[str]] = {}
-                review_snippet = None
                 web_btn = card.locator(selectors["website_button"]).first
                 if await web_btn.count() > 0:
                     raw_href = await web_btn.get_attribute("href")
@@ -1225,24 +1049,14 @@ async def scrape_single_query(
                         if phone and "phone:" in phone.lower():
                             phone = re.sub(r"(?i)phone:\s*", "", phone).strip()
                 if not phone:
-                    card_text = await card.inner_text()
-                    phone = extract_phone_from_text(card_text)
-
-                snippet_elem = card.locator("span.wiI7pd").first
-                if await snippet_elem.count() > 0:
-                    try:
-                        raw_snippet = (await snippet_elem.inner_text()).strip()
-                        if len(raw_snippet) >= 15:
-                            review_snippet = " ".join(raw_snippet.split())[:180]
-                    except Exception:
-                        pass
+                    phone = extract_phone_from_text(await card.inner_text())
 
                 if database.lead_exists(
                     place_id=raw_place_id,
                     clean_domain=clean_domain,
                     business_name=business_name,
                     city=city,
-                    db_path=db_path
+                    db_path=db_path,
                 ):
                     if is_sponsored_match:
                         database.merge_scraped_lead_signals(
@@ -1256,10 +1070,8 @@ async def scrape_single_query(
                     logging.info(f"Skipping known lead (Tier 1): '{business_name}'")
                     continue
 
-                review_highlights_json = None
-
-                # Tier 2: Automatic Detail Pane Fallback (for missing fields, missing reviews when rating > 0, or review snippet)
-                needs_detail_pane = (not website_url) or (not phone) or (rating > 0 and review_count == 0) or (review_count > 0 and not review_snippet)
+                # Tier 2: Automatic Detail Pane Fallback (for missing fields or missing reviews when rating > 0)
+                needs_detail_pane = (not website_url) or (not phone) or (rating > 0 and review_count == 0)
                 if needs_detail_pane:
                     try:
                         await card.scroll_into_view_if_needed(timeout=1500)
@@ -1354,23 +1166,18 @@ async def scrape_single_query(
                                 pass
 
                             detail_pane = page.locator("div[role='main'][aria-label]").first
-                            # Re-extract rating & review count from detail pane if missing
-                            if rating == 0 or review_count == 0:
-                                if await detail_pane.count() > 0:
-                                    p_txt = await detail_pane.inner_text()
-                                    if rating == 0:
-                                        r_loc = detail_pane.locator("span[role='img'][aria-label*='stars'], span[aria-label*='stars']").first
-                                        if await r_loc.count() > 0:
-                                            r_aria = (await r_loc.get_attribute("aria-label")) or ""
-                                            rm = re.search(r"([0-9.]+)\s*star", r_aria)
-                                            if rm:
-                                                rating = float(rm.group(1))
-                                    if review_count == 0:
-                                        review_count = extract_review_count_from_text(p_txt)
+                            if (rating == 0 or review_count == 0) and await detail_pane.count() > 0:
+                                p_txt = await detail_pane.inner_text()
+                                if rating == 0:
+                                    rating = await _extract_rating_from_scope(
+                                        detail_pane,
+                                        "span[role='img'][aria-label*='stars'], span[aria-label*='stars']",
+                                    )
+                                if review_count == 0:
+                                    review_count = extract_review_count_from_text(p_txt)
 
                             if not website_url:
-                                authority_btns = await page.locator(authority_sel).all()
-                                for abtn in authority_btns:
+                                for abtn in await page.locator(authority_sel).all():
                                     raw_href = await abtn.get_attribute("href")
                                     classified_link = classify_social_or_website_url(raw_href, excluded_domains=excluded_domains)
                                     if classified_link["website_url"]:
@@ -1383,8 +1190,7 @@ async def scrape_single_query(
                             # Also capture any social/messaging links rendered inside the detail pane
                             if await detail_pane.count() > 0:
                                 try:
-                                    pane_anchors = await detail_pane.locator("a[href]").all()
-                                    for anc in pane_anchors[:25]:
+                                    for anc in (await detail_pane.locator("a[href]").all())[:25]:
                                         a_href = await anc.get_attribute("href")
                                         if not a_href or "google.com/maps" in a_href:
                                             continue
@@ -1395,36 +1201,7 @@ async def scrape_single_query(
                                     pass
 
                             if not phone:
-                                phone_btn = page.locator(phone_sel).first
-                                if await phone_btn.count() > 0:
-                                    data_id = (await phone_btn.get_attribute("data-item-id")) or ""
-                                    if "phone:tel:" in data_id:
-                                        phone = data_id.split("phone:tel:")[-1].strip()
-                                if not phone:
-                                    phone_aria_sel = selectors.get("detail_pane_phone_aria", "button[aria-label*='Phone:' i]")
-                                    p_loc = page.locator(phone_aria_sel).first
-                                    if await p_loc.count() > 0:
-                                        aria = (await p_loc.get_attribute("aria-label")) or ""
-                                        m = re.search(r"(\+?[0-9\s\-\(\)]{8,18}[0-9])", aria)
-                                        if m:
-                                            phone = m.group(1).strip()
-                                if not phone and await detail_pane.count() > 0:
-                                    try:
-                                        dp_txt = await detail_pane.inner_text()
-                                        phone = extract_phone_from_text(dp_txt)
-                                    except Exception:
-                                        pass
-
-                            snippet_elem = page.locator("span.wiI7pd").first
-                            if await snippet_elem.count() > 0:
-                                try:
-                                    raw_snippet = (await snippet_elem.inner_text()).strip()
-                                    review_snippet = " ".join(raw_snippet.split())[:180]
-                                except Exception:
-                                    pass
-
-                            # Run bounded review mining LAST in detail pane after all Overview fields are captured
-                            review_highlights_json = await _collect_detail_pane_reviews(page, selectors, review_cfg)
+                                phone = await _extract_detail_pane_phone(page, selectors, detail_pane=detail_pane)
 
                         # Dismiss the detail pane and restore feed focus
                         await page.keyboard.press("Escape")
@@ -1433,26 +1210,8 @@ async def scrape_single_query(
                         logging.debug(f"Detail pane extraction error for '{business_name}': {pane_err}")
 
                 # Tier 3: Mobile header probe if rating > 0 but review_count is still 0
-                if rating > 0 and review_count == 0 and maps_url and "/maps/place/" in maps_url:
-                    probe_page = None
-                    try:
-                        probe_page = await page.context.new_page()
-                        mobile_ua = config.get("auditor", {}).get(
-                            "mobile_user_agent",
-                            "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1"
-                        )
-                        await probe_page.set_extra_http_headers({
-                            "User-Agent": mobile_ua
-                        })
-                        await probe_page.goto(maps_url, wait_until="domcontentloaded", timeout=7000)
-                        await probe_page.wait_for_timeout(1000)
-                        pr_text = await probe_page.inner_text("body")
-                        review_count = extract_review_count_from_text(pr_text)
-                    except Exception:
-                        pass
-                    finally:
-                        if probe_page and not probe_page.is_closed():
-                            await probe_page.close()
+                if rating > 0 and review_count == 0:
+                    review_count = await _probe_mobile_review_count(page, maps_url, config)
 
                 clean_phone = clean_phone_number(phone, default_prefix)
                 place_id = get_or_derive_place_id(maps_url, business_name, city, clean_phone)
@@ -1470,45 +1229,40 @@ async def scrape_single_query(
                     clean_phone=clean_phone,
                     business_name=business_name,
                     city=city,
-                    db_path=db_path
+                    db_path=db_path,
                 ):
-                    database.merge_scraped_lead_signals(
-                        place_id=place_id,
-                        clean_domain=clean_domain,
-                        business_name=business_name,
-                        city=city,
-                        maps_sponsored=is_sponsored_final,
-                        review_highlights_json=review_highlights_json,
-                        db_path=db_path,
-                    )
+                    if is_sponsored_final:
+                        database.merge_scraped_lead_signals(
+                            place_id=place_id,
+                            clean_domain=clean_domain,
+                            business_name=business_name,
+                            city=city,
+                            maps_sponsored=1,
+                            db_path=db_path,
+                        )
                     logging.info(f"Skipping duplicate lead from detail pane: '{business_name}'")
                     continue
 
-                # Stage New Record immediately into SQLite
-                lead_payload = {
-                    "run_id": run_id,
-                    "place_id": place_id,
-                    "business_name": business_name,
-                    "niche": niche,
-                    "city": city,
-                    "country": target_country,
-                    "maps_url": maps_url,
-                    "rating": rating,
-                    "review_count": review_count,
-                    "clean_domain": clean_domain,
-                    "website_url": website_url,
-                    "phone": phone.strip() if phone else None,
-                    "clean_phone": clean_phone,
-                    "lead_origin": lead_origin,
-                    "search_query": query,
-                    "status": "new",
-                    "review_snippet": review_snippet,
-                    "maps_sponsored": is_sponsored_final,
-                    "review_highlights_json": review_highlights_json,
-                    **social_links,
-                }
-
-                database.insert_lead(lead_payload, db_path=db_path)
+                _save_scraped_lead(
+                    run_id=run_id,
+                    place_id=place_id,
+                    business_name=business_name,
+                    niche=niche,
+                    city=city,
+                    target_country=target_country,
+                    maps_url=maps_url,
+                    rating=rating,
+                    review_count=review_count,
+                    clean_domain=clean_domain,
+                    website_url=website_url,
+                    phone=phone,
+                    clean_phone=clean_phone,
+                    lead_origin=lead_origin,
+                    query=query,
+                    maps_sponsored=is_sponsored_final,
+                    social_links=social_links,
+                    db_path=db_path,
+                )
                 total_saved_for_query += 1
                 saved_in_pass += 1
                 site_or_social = clean_domain or social_links.get("instagram_url") or social_links.get("facebook_url")
@@ -1575,87 +1329,61 @@ async def scrape_single_query(
     return total_saved_for_query
 
 
+_MISSING_BROWSER_MARKERS = (
+    "executable", "not found", "distribution", "cannot find",
+    "no such file", "does not exist", "channel", "failed to launch",
+)
+_LOCK_ERROR_MARKERS = ("processsingleton", "already in use", "profile appears to be in use")
+
+
+async def _launch_with_channel_fallback(launch_fn, scraper_cfg: dict, *, check_lock: bool = False, **launch_kwargs):
+    channel = scraper_cfg.get("browser_channel")
+    if isinstance(channel, str):
+        channel = channel.strip() or None
+    if channel:
+        try:
+            return await launch_fn(channel=channel, **launch_kwargs)
+        except Exception as channel_err:
+            err_lower = str(channel_err).lower()
+            is_locked = check_lock and any(tok in err_lower for tok in _LOCK_ERROR_MARKERS)
+            if not is_locked and any(tok in err_lower for tok in _MISSING_BROWSER_MARKERS):
+                logging.warning(
+                    f"Configured browser_channel='{channel}' is unavailable on this device ({channel_err}). "
+                    "Falling back to Playwright bundled Chromium."
+                )
+                return await launch_fn(**launch_kwargs)
+            raise
+    return await launch_fn(**launch_kwargs)
+
+
 async def _launch_persistent_browser(
     playwright_instance,
     user_data_dir: str,
-    scraper_cfg: dict
+    scraper_cfg: dict,
 ):
-    """
-    Launches a persistent Chromium context, preferring the configured browser channel
-    (e.g. 'chrome') and automatically falling back to Playwright's bundled Chromium
-    if the system browser distribution is not installed on the current device.
-    """
-    launch_kwargs = {
-        "user_data_dir": user_data_dir,
-        "headless": scraper_cfg.get("headless", False),
-        "args": scraper_cfg.get("launch_args", []),
-        "viewport": scraper_cfg.get("viewport", {"width": 1920, "height": 1080}),
-    }
-    channel = scraper_cfg.get("browser_channel")
-    if isinstance(channel, str):
-        channel = channel.strip() or None
-
-    if channel:
-        try:
-            return await playwright_instance.chromium.launch_persistent_context(
-                channel=channel,
-                **launch_kwargs
-            )
-        except Exception as channel_err:
-            err_lower = str(channel_err).lower()
-            lock_indicators = ("processsingleton", "already in use", "profile appears to be in use")
-            missing_indicators = (
-                "executable", "not found", "distribution", "cannot find",
-                "no such file", "does not exist", "channel", "failed to launch"
-            )
-            if not any(tok in err_lower for tok in lock_indicators) and any(tok in err_lower for tok in missing_indicators):
-                logging.warning(
-                    f"Configured browser_channel='{channel}' is unavailable on this device ({channel_err}). "
-                    "Falling back to Playwright bundled Chromium."
-                )
-                return await playwright_instance.chromium.launch_persistent_context(**launch_kwargs)
-            raise
-
-    return await playwright_instance.chromium.launch_persistent_context(**launch_kwargs)
+    """Launches a persistent Chromium context with channel fallback while preserving profile locks."""
+    return await _launch_with_channel_fallback(
+        playwright_instance.chromium.launch_persistent_context,
+        scraper_cfg,
+        check_lock=True,
+        user_data_dir=user_data_dir,
+        headless=scraper_cfg.get("headless", False),
+        args=scraper_cfg.get("launch_args", []),
+        viewport=scraper_cfg.get("viewport", {"width": 1920, "height": 1080}),
+    )
 
 
 async def _launch_ephemeral_browser(playwright_instance, scraper_cfg: dict):
-    """
-    Launches a non-persistent Chromium browser and fresh BrowserContext (no user profile),
-    preferring the configured browser channel and falling back to Playwright Chromium
-    if the system browser distribution is unavailable.
-    """
-    launch_kwargs = {
-        "headless": scraper_cfg.get("headless", False),
-        "args": scraper_cfg.get("launch_args", []),
-    }
-    viewport = scraper_cfg.get("viewport", {"width": 1920, "height": 1080})
-    channel = scraper_cfg.get("browser_channel")
-    if isinstance(channel, str):
-        channel = channel.strip() or None
-
-    browser = None
-    if channel:
-        try:
-            browser = await playwright_instance.chromium.launch(channel=channel, **launch_kwargs)
-        except Exception as channel_err:
-            err_lower = str(channel_err).lower()
-            missing_indicators = (
-                "executable", "not found", "distribution", "cannot find",
-                "no such file", "does not exist", "channel", "failed to launch"
-            )
-            if any(tok in err_lower for tok in missing_indicators):
-                logging.warning(
-                    f"Configured browser_channel='{channel}' is unavailable on this device ({channel_err}). "
-                    "Falling back to Playwright bundled Chromium."
-                )
-                browser = await playwright_instance.chromium.launch(**launch_kwargs)
-            else:
-                raise
-    else:
-        browser = await playwright_instance.chromium.launch(**launch_kwargs)
-
-    context = await browser.new_context(viewport=viewport)
+    """Launches a non-persistent Chromium browser and fresh BrowserContext with channel fallback."""
+    browser = await _launch_with_channel_fallback(
+        playwright_instance.chromium.launch,
+        scraper_cfg,
+        headless=scraper_cfg.get("headless", False),
+        args=scraper_cfg.get("launch_args", []),
+    )
+    context = await browser.new_context(
+        viewport=scraper_cfg.get("viewport", {"width": 1920, "height": 1080})
+    )
     return browser, context
 
 
@@ -1802,24 +1530,14 @@ async def run_maps_scraper(config, run_id: Optional[int] = None) -> int:
                             "source": "config_fallback",
                         }
 
-                    if not geo_info:
-                        logging.warning(f"[GEO] Could not geocode '{loc_for_geo}'; running standard query fallback if needed.")
-                        if grid_mode == "on":
-                            count = await scrape_single_query(
-                                page,
-                                query,
-                                config,
-                                run_id=run_id,
-                                max_results_override=total_budget - saved_for_query,
-                                explicit_niche=niche,
-                                explicit_city=city,
+                    if not geo_info or should_skip_grid_for_small_area(geo_info.get("bbox"), step_deg=step_deg):
+                        if not geo_info:
+                            logging.warning(f"[GEO] Could not geocode '{loc_for_geo}'; running standard query fallback if needed.")
+                        else:
+                            logging.info(
+                                f"[GEO] Area '{loc_for_geo}' is smaller than a single grid tile; "
+                                "auto-disabling grid for this query."
                             )
-                            total_harvested += count
-                    elif should_skip_grid_for_small_area(geo_info.get("bbox"), step_deg=step_deg):
-                        logging.info(
-                            f"[GEO] Area '{loc_for_geo}' is smaller than a single grid tile; "
-                            "auto-disabling grid for this query."
-                        )
                         if grid_mode == "on":
                             count = await scrape_single_query(
                                 page,

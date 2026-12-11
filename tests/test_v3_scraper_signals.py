@@ -20,9 +20,6 @@ def test_config_v3_scraper_signals_and_ad_points():
         "googleadservices.com",
         "adurl=",
     }
-    rev_cfg = sig_cfg["review_mining"]
-    assert "praised_themes" in rev_cfg
-    assert "pain_themes" in rev_cfg
 
 
 def test_db_migration_and_safe_merge_rules(tmp_path):
@@ -411,86 +408,6 @@ def test_bottom_of_feed_and_top_of_feed_sponsored_never_click_ads(tmp_path):
         by_name_recheck = {l["business_name"]: l for l in leads_recheck}
         assert by_name_recheck["Top Sponsored Roofers"]["maps_sponsored"] == 1
         assert by_name_recheck["Bottom Sponsored Plumbers"]["maps_sponsored"] == 1
-
-    asyncio.run(run())
-
-
-def test_extract_review_highlights_chrome_filtering_and_theme_split():
-    # Only short strings or UI chrome labels -> None
-    assert c1_scraper.extract_review_highlights(
-        ["Too short", "Local Guide", "Local Guide · 42 reviews · 12 photos", "See all reviews", "42 reviews"]
-    ) is None
-
-    raw_cfg = _load_real_config()["v3_scraper_signals"]["review_mining"]
-    raw_snippets = [
-        "Local Guide",
-        "See all reviews",
-        "Great!",
-        "Fast same day dispatch and honest transparent pricing from start to finish.",
-        "Fast same day dispatch and honest transparent pricing from start to finish.",  # duplicate
-        "Tried calling three times and left a voicemail with no answer before booking on their site.",
-        "Very knowledgeable crew fixed right on the first visit and left everything clean.",
-        "Fourth review should be capped cleanly because max_snippets is three.",
-    ]
-    hl_json = c1_scraper.extract_review_highlights(raw_snippets, review_cfg=raw_cfg)
-    assert hl_json is not None
-    parsed = json.loads(hl_json)
-    assert len(parsed["snippets"]) == 3
-    assert "fast_response" in parsed["praised_themes"]
-    assert "trustworthy_service" in parsed["praised_themes"]
-    assert "quality_workmanship" in parsed["praised_themes"]
-    assert "hard_to_reach" in parsed["pain_themes"]
-
-
-def test_collect_detail_pane_reviews_overview_first_and_bounded_tab_fallback():
-    raw_cfg = _load_real_config()["v3_scraper_signals"]["review_mining"]
-
-    async def run():
-        # Case 1: Overview already has valid review snippet -> Reviews tab never clicked
-        tab_btn = MagicMock()
-        tab_btn.click = AsyncMock()
-        snippet_ok = MagicMock()
-        snippet_ok.inner_text = AsyncMock(
-            return_value="Prompt technician showed up on time and explained pricing upfront."
-        )
-
-        page_overview = MagicMock()
-        page_overview.locator.side_effect = lambda sel: (
-            _MockLocator([tab_btn])
-            if "role='tab'" in sel
-            else _MockLocator([snippet_ok])
-        )
-        res1 = await c1_scraper._collect_detail_pane_reviews(page_overview, {}, raw_cfg)
-        assert res1 is not None
-        assert not tab_btn.click.called
-
-        # Case 2: Overview only has chrome -> single bounded Reviews tab click succeeds cleanly
-        chrome_only = MagicMock()
-        chrome_only.inner_text = AsyncMock(return_value="See all reviews")
-        tab_snippet = MagicMock()
-        tab_snippet.inner_text = AsyncMock(
-            return_value="Called twice with no answer until I submitted an online form."
-        )
-        clicked = {"yes": False}
-
-        async def do_click(**kwargs):
-            clicked["yes"] = True
-
-        tab_btn2 = MagicMock()
-        tab_btn2.click = AsyncMock(side_effect=do_click)
-
-        page_fallback = MagicMock()
-        page_fallback.wait_for_selector = AsyncMock()
-        page_fallback.wait_for_timeout = AsyncMock()
-        page_fallback.locator.side_effect = lambda sel: (
-            _MockLocator([tab_btn2])
-            if "role='tab'" in sel
-            else _MockLocator([tab_snippet] if clicked["yes"] else [chrome_only])
-        )
-        res2 = await c1_scraper._collect_detail_pane_reviews(page_fallback, {}, raw_cfg)
-        assert tab_btn2.click.called
-        assert res2 is not None
-        assert "hard_to_reach" in json.loads(res2)["pain_themes"]
 
     asyncio.run(run())
 

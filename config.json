@@ -160,63 +160,6 @@
         "googleadservices.com",
         "adurl="
       ]
-    },
-    "review_mining": {
-      "enabled": true,
-      "max_snippets": 3,
-      "max_snippet_chars": 160,
-      "min_snippet_chars": 20,
-      "tab_timeout_ms": 1500,
-      "praised_themes": {
-        "fast_response": [
-          "fast",
-          "quick",
-          "prompt",
-          "on time",
-          "same day",
-          "responsive"
-        ],
-        "trustworthy_service": [
-          "honest",
-          "transparent",
-          "fair price",
-          "fair pricing",
-          "upfront",
-          "professional"
-        ],
-        "quality_workmanship": [
-          "thorough",
-          "clean",
-          "great job",
-          "fixed right",
-          "knowledgeable"
-        ]
-      },
-      "pain_themes": {
-        "hard_to_reach": [
-          "no answer",
-          "never called back",
-          "hard to reach",
-          "voicemail",
-          "unresponsive",
-          "slow reply"
-        ],
-        "booking_friction": [
-          "scheduling",
-          "appointment",
-          "website",
-          "online form",
-          "quoted",
-          "wait time"
-        ],
-        "pricing_confusion": [
-          "expensive",
-          "overcharged",
-          "surprise",
-          "hidden fee",
-          "unclear quote"
-        ]
-      }
     }
   },
   "auditor": {

@@ -17,7 +17,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database
+from core import database, v4_preflight
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -209,8 +209,7 @@ def seed_prefixes(db_path: Optional[str] = None, force: bool = False) -> bool:
         cfg = database.get_default_config()
         db_path = cfg.get("app", {}).get("db_path", "data/lead_pipeline.db")
 
-    if not os.path.isabs(db_path):
-        db_path = os.path.normpath(os.path.join(PROJECT_ROOT, db_path))
+    db_path = v4_preflight.resolve_repo_path(db_path, "data/lead_pipeline.db")
 
     logging.info(f"Connecting to database '{db_path}'...")
     try:

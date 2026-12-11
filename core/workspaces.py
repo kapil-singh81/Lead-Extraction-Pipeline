@@ -21,56 +21,6 @@ if PROJECT_ROOT not in sys.path:
 from core import database, v4_preflight
 
 
-DEFAULT_WORKSPACES_CFG: Dict[str, Any] = {
-    "default_workspace": "normal",
-    "sandbox_dir": "data/sandboxes",
-    "screenshot_root": "data/screenshots",
-    "erase_password_env": "DB_ERASE_PASSWORD",
-    "pre_erase_backup": True,
-    "named": {
-        "normal": {
-            "label": "Normal Extraction",
-            "db_path": "data/lead_pipeline.db",
-            "screenshot_dir": "data/screenshots",
-            "screenshot_subdir": "normal",
-            "allow_live_send": True,
-        },
-        "test_30day": {
-            "label": "30-Day Test",
-            "db_path": "data/test_30day.db",
-            "screenshot_dir": "data/screenshots_30day",
-            "screenshot_subdir": "test_30day",
-            "allow_live_send": True,
-        },
-    },
-}
-
-DEFAULT_ORCHESTRATORS_CFG: Dict[str, Any] = {
-    "normal": {
-        "workspace_id": "normal",
-        "default_extract_limit": 40,
-        "top_n_cutoff": None,
-        "context_refresh_every": 25,
-        "vision_enabled": True,
-    },
-    "test_30day": {
-        "workspace_id": "test_30day",
-        "default_extract_limit": 50,
-        "top_n_cutoff": 10,
-        "context_refresh_every": 25,
-        "vision_enabled": True,
-        "inter_industry_delay_sec": 15,
-    },
-    "real_world_qa": {
-        "workspace_id": "sandbox_temp",
-        "default_extract_limit": 10,
-        "top_n_cutoff": None,
-        "context_refresh_every": 25,
-        "vision_enabled": True,
-        "allow_live_send": False,
-    },
-}
-
 _SANDBOX_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _TEMP_STEM_RE = re.compile(r"^_temp_[a-z0-9_-]{1,64}$")
 _RESERVED_SANDBOX_NAMES: Set[str] = {"normal", "test_30day", "sandbox_temp"}
@@ -86,13 +36,6 @@ def _resolve_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if isinstance(config, dict):
         return config
     return database.get_default_config() or {}
-
-
-def _resolve_repo_path(raw_path: Optional[str], fallback: str) -> str:
-    val = str(raw_path or "").strip() or fallback
-    if os.path.isabs(val):
-        return os.path.realpath(val)
-    return os.path.realpath(os.path.join(PROJECT_ROOT, val))
 
 
 def _is_within_dir(candidate_path: str, root_dir: str) -> bool:
@@ -147,10 +90,17 @@ def _sqlite_online_backup(src_db_path: str, dst_db_path: str) -> None:
 
 
 def get_workspaces_cfg(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Safely merges config['workspaces'] onto DEFAULT_WORKSPACES_CFG."""
-    cfg = _resolve_config(config)
-    merged = copy.deepcopy(DEFAULT_WORKSPACES_CFG)
-    raw = cfg.get("workspaces")
+    """Merges config['workspaces'] onto config.json defaults."""
+    base_ws = (database.get_default_config() or {}).get("workspaces")
+    merged: Dict[str, Any] = copy.deepcopy(base_ws) if isinstance(base_ws, dict) else {}
+    merged.setdefault("default_workspace", "normal")
+    merged.setdefault("sandbox_dir", "data/sandboxes")
+    merged.setdefault("screenshot_root", "data/screenshots")
+    merged.setdefault("erase_password_env", "DB_ERASE_PASSWORD")
+    merged.setdefault("pre_erase_backup", True)
+    merged.setdefault("named", {})
+
+    raw = _resolve_config(config).get("workspaces")
     if isinstance(raw, dict):
         for k, v in raw.items():
             if k == "named" and isinstance(v, dict):
@@ -168,10 +118,14 @@ def get_workspaces_cfg(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any
 
 def get_orchestrator_cfg(mode: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Returns merged orchestrator settings for a given run mode."""
-    cfg = _resolve_config(config)
     mode_key = str(mode or "").strip()
-    merged = copy.deepcopy(DEFAULT_ORCHESTRATORS_CFG.get(mode_key, {}))
-    raw_all = cfg.get("orchestrators")
+    base_all = (database.get_default_config() or {}).get("orchestrators")
+    merged: Dict[str, Any] = (
+        copy.deepcopy(base_all.get(mode_key, {}))
+        if isinstance(base_all, dict) and isinstance(base_all.get(mode_key), dict)
+        else {}
+    )
+    raw_all = _resolve_config(config).get("orchestrators")
     if isinstance(raw_all, dict) and isinstance(raw_all.get(mode_key), dict):
         merged.update(copy.deepcopy(raw_all[mode_key]))
     return merged
@@ -230,44 +184,16 @@ def _normalize_industry_spec(key: str, raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def get_industries_registry(config: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
-    """
-    Returns unified industry definitions from config['industries'], falling back
-    to legacy test_30day.industries + v4_classifier.industry_weights when absent.
-    """
-    cfg = _resolve_config(config)
-    raw_industries = cfg.get("industries")
-    if isinstance(raw_industries, dict) and raw_industries:
-        out: Dict[str, Dict[str, Any]] = {}
-        for key, spec in raw_industries.items():
-            k = str(key or "").strip()
-            if k and isinstance(spec, dict):
-                out[k] = _normalize_industry_spec(k, spec)
-        if out:
-            return out
-
-    # Legacy fallback for minimal/legacy test configs
-    legacy_t30 = (cfg.get("test_30day") or {}).get("industries")
-    v4_weights = (cfg.get("v4_classifier") or {}).get("industry_weights") or {}
-    fallback: Dict[str, Dict[str, Any]] = {}
-    if isinstance(legacy_t30, list):
-        for entry in legacy_t30:
-            if not isinstance(entry, dict):
-                continue
-            k = str(entry.get("industry_key") or "").strip()
-            if not k:
-                continue
-            merged = dict(entry)
-            if "scoring_weights" not in merged:
-                merged["scoring_weights"] = v4_weights.get(k) or v4_weights.get("default")
-            fallback[k] = _normalize_industry_spec(k, merged)
-    elif isinstance(legacy_t30, dict):
-        for k, entry in legacy_t30.items():
-            if isinstance(entry, dict):
-                merged = dict(entry)
-                if "scoring_weights" not in merged:
-                    merged["scoring_weights"] = v4_weights.get(k) or v4_weights.get("default")
-                fallback[str(k)] = _normalize_industry_spec(str(k), merged)
-    return fallback
+    """Returns unified industry definitions from config['industries']."""
+    raw_industries = _resolve_config(config).get("industries")
+    if not isinstance(raw_industries, dict) or not raw_industries:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, spec in raw_industries.items():
+        k = str(key or "").strip()
+        if k and isinstance(spec, dict):
+            out[k] = _normalize_industry_spec(k, spec)
+    return out
 
 
 def get_enabled_industries(
@@ -354,15 +280,15 @@ def _build_descriptor(
 
 def _workspace_dirs(config: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], str, str]:
     ws_cfg = get_workspaces_cfg(config)
-    sandbox_dir = _resolve_repo_path(ws_cfg.get("sandbox_dir"), "data/sandboxes")
-    screenshot_root = _resolve_repo_path(ws_cfg.get("screenshot_root"), "data/screenshots")
+    sandbox_dir = v4_preflight.resolve_repo_path(ws_cfg.get("sandbox_dir"), "data/sandboxes")
+    screenshot_root = v4_preflight.resolve_repo_path(ws_cfg.get("screenshot_root"), "data/screenshots")
     return ws_cfg, sandbox_dir, screenshot_root
 
 
 def _resolve_named_screenshot_dir(ws_id: str, spec: Dict[str, Any], screenshot_root: str) -> str:
     explicit = str(spec.get("screenshot_dir") or "").strip()
     if explicit:
-        return _resolve_repo_path(explicit, screenshot_root)
+        return v4_preflight.resolve_repo_path(explicit, screenshot_root)
     subdir = str(spec.get("screenshot_subdir") or ws_id).strip()
     return os.path.realpath(os.path.join(screenshot_root, subdir))
 
@@ -379,7 +305,7 @@ def list_workspaces(
     for ws_id, spec in named.items():
         if not isinstance(spec, dict):
             continue
-        db_path = _resolve_repo_path(spec.get("db_path"), f"data/{ws_id}.db")
+        db_path = v4_preflight.resolve_repo_path(spec.get("db_path"), f"data/{ws_id}.db")
         shot_dir = _resolve_named_screenshot_dir(str(ws_id), spec, screenshot_root)
         results.append(
             _build_descriptor(
@@ -456,7 +382,7 @@ def resolve_workspace(
     named = ws_cfg.get("named") if isinstance(ws_cfg.get("named"), dict) else {}
     if raw_id in named and isinstance(named[raw_id], dict):
         spec = named[raw_id]
-        db_path = _resolve_repo_path(spec.get("db_path"), f"data/{raw_id}.db")
+        db_path = v4_preflight.resolve_repo_path(spec.get("db_path"), f"data/{raw_id}.db")
         shot_dir = _resolve_named_screenshot_dir(raw_id, spec, screenshot_root)
         return _build_descriptor(
             ws_id=raw_id,

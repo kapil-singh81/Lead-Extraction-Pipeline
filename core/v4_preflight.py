@@ -21,15 +21,6 @@ if PROJECT_ROOT not in sys.path:
 from core import database, v4_outreach
 
 
-DEFAULT_V4_HARDENING: Dict[str, Any] = {
-    "enabled": True,
-    "auto_backup_enabled": True,
-    "backup_dir": "data/backups",
-    "backup_keep_last": 7,
-    "backup_min_interval_hours": 20,
-    "warn_cloud_sync_path": True,
-}
-
 REQUIRED_V4_COLUMNS: Tuple[str, ...] = (
     "audit_confidence",
     "desktop_screenshot_path",
@@ -53,8 +44,15 @@ _BACKUP_NAME_RE = re.compile(r"^lead_pipeline_\d{8}_\d{6}(?:_\d+)?\.db$")
 
 
 def get_v4_hardening_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Deep-merges config['v4_hardening'] onto DEFAULT_V4_HARDENING safely."""
-    merged = copy.deepcopy(DEFAULT_V4_HARDENING)
+    """Merges config['v4_hardening'] onto config.json defaults safely."""
+    base = (database.get_default_config() or {}).get("v4_hardening")
+    merged: Dict[str, Any] = copy.deepcopy(base) if isinstance(base, dict) else {}
+    merged.setdefault("enabled", True)
+    merged.setdefault("auto_backup_enabled", True)
+    merged.setdefault("backup_dir", "data/backups")
+    merged.setdefault("backup_keep_last", 7)
+    merged.setdefault("backup_min_interval_hours", 20)
+    merged.setdefault("warn_cloud_sync_path", True)
     raw = (config or {}).get("v4_hardening")
     if isinstance(raw, dict):
         for k, v in raw.items():
@@ -72,22 +70,23 @@ def should_use_v4_hardening(config: Optional[Dict[str, Any]]) -> bool:
     return bool(block.get("enabled", True)) is True
 
 
-def _resolve_repo_path(path_value: Optional[str], fallback: str) -> str:
+def resolve_repo_path(path_value: Optional[str], fallback: str) -> str:
+    """Resolves a repo-relative or absolute path canonically, preserving ':memory:'."""
     raw = str(path_value or "").strip() or fallback
     if raw == ":memory:":
         return raw
     if os.path.isabs(raw):
-        return os.path.abspath(raw)
-    return os.path.abspath(os.path.join(PROJECT_ROOT, raw))
+        return os.path.realpath(raw)
+    return os.path.realpath(os.path.join(PROJECT_ROOT, raw))
 
 
 def _resolve_source_db_path(db_path: Optional[str], config: Optional[Dict[str, Any]]) -> str:
     if db_path and str(db_path).strip():
-        return _resolve_repo_path(db_path, "data/lead_pipeline.db")
+        return resolve_repo_path(db_path, "data/lead_pipeline.db")
     cfg_db = ((config or {}).get("app") or {}).get("db_path")
     if not cfg_db:
         cfg_db = database.get_default_config().get("app", {}).get("db_path", "data/lead_pipeline.db")
-    return _resolve_repo_path(cfg_db, "data/lead_pipeline.db")
+    return resolve_repo_path(cfg_db, "data/lead_pipeline.db")
 
 
 def _list_backup_files(target_dir: str) -> List[str]:
@@ -151,7 +150,7 @@ def create_rolling_sqlite_backup(
             "pruned_files": [],
         }
 
-    target_dir = _resolve_repo_path(
+    target_dir = resolve_repo_path(
         backup_dir if backup_dir is not None else cfg.get("backup_dir"),
         "data/backups",
     )
@@ -366,7 +365,7 @@ def run_v4_preflight(
     if configured_count == 0:
         warnings.append("No Gemini API keys configured in environment variables.")
 
-    target_backup_dir = _resolve_repo_path(
+    target_backup_dir = resolve_repo_path(
         backup_dir if backup_dir is not None else cfg.get("backup_dir"),
         "data/backups",
     )

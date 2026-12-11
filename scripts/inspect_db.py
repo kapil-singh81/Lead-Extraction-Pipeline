@@ -12,7 +12,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import database
+from core import database, v4_preflight
 
 
 def inspect_database(db_path: Optional[str] = None) -> None:
@@ -20,10 +20,7 @@ def inspect_database(db_path: Optional[str] = None) -> None:
         cfg = database.get_default_config()
         db_path = cfg.get("app", {}).get("db_path", "data/lead_pipeline.db")
 
-    if not os.path.isabs(db_path):
-        resolved_path = os.path.normpath(os.path.join(PROJECT_ROOT, db_path))
-    else:
-        resolved_path = os.path.normpath(db_path)
+    resolved_path = v4_preflight.resolve_repo_path(db_path, "data/lead_pipeline.db")
 
     if not os.path.exists(resolved_path):
         print(f"Database file not found: {resolved_path}")

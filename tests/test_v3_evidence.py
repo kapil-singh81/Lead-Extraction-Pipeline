@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-from core import auditor, database, qa_runner
+from core import auditor_capture, auditor_gate0, auditor_probes, database, qa_runner
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -153,12 +153,12 @@ def test_ad_tracker_matching_and_deduplication():
 
     matched = {}
     for u in urls:
-        hit = auditor.match_ad_tracker(u, ad_cfg)
+        hit = auditor_probes.match_ad_tracker(u, ad_cfg)
         if hit:
             platform, pattern = hit
             matched.setdefault(platform, set()).add(pattern)
 
-    payload = json.loads(auditor.format_ad_signals_json(matched))
+    payload = json.loads(auditor_probes.format_ad_signals_json(matched))
     assert payload["platforms"] == ["bing_ads", "google_ads", "meta_pixel", "tiktok_pixel"]
     assert payload["signals"]["google_ads"] == [
         "googleads.g.doubleclick.net/pagead",
@@ -169,8 +169,8 @@ def test_ad_tracker_matching_and_deduplication():
     assert payload["signals"]["bing_ads"] == ["bat.bing.com"]
     assert payload["signals"]["tiktok_pixel"] == ["analytics.tiktok.com"]
 
-    assert auditor.match_ad_tracker("https://connect.facebook.net/en_US/sdk.js", ad_cfg) is None
-    assert auditor.match_ad_tracker("https://example.com/logo.png", ad_cfg) is None
+    assert auditor_probes.match_ad_tracker("https://connect.facebook.net/en_US/sdk.js", ad_cfg) is None
+    assert auditor_probes.match_ad_tracker("https://example.com/logo.png", ad_cfg) is None
 
 
 def test_chain_detection_flags_chains_and_ignores_local_suburbs():
@@ -180,7 +180,7 @@ def test_chain_detection_flags_chains_and_ignores_local_suburbs():
 
     # 1. Final page_url matches branch_url_patterns -> chain
     assert (
-        auditor.detect_chain_signals(
+        auditor_gate0.detect_chain_signals(
             page_url="https://bigbrandroofing.com/locations/dallas/",
             body_text="Welcome to Big Brand Roofing",
             raw_links=[],
@@ -191,7 +191,7 @@ def test_chain_detection_flags_chains_and_ignores_local_suburbs():
 
     # 2. Franchise keyword in body text -> chain
     assert (
-        auditor.detect_chain_signals(
+        auditor_gate0.detect_chain_signals(
             page_url="https://nationalroofer.com/",
             body_text="Learn how to own a franchise in your territory today.",
             raw_links=[],
@@ -207,7 +207,7 @@ def test_chain_detection_flags_chains_and_ignores_local_suburbs():
         {"href": "https://chain.com/denver-co/", "text": "Denver, CO"},
     ]
     assert (
-        auditor.detect_chain_signals(
+        auditor_gate0.detect_chain_signals(
             page_url="https://chain.com/",
             body_text="Serving residential roofs.",
             raw_links=multi_state_links,
@@ -227,7 +227,7 @@ def test_chain_detection_flags_chains_and_ignores_local_suburbs():
         {"href": "https://planoroof.com/ok-services", "text": "ARE WE OK"},
     ]
     assert (
-        auditor.detect_chain_signals(
+        auditor_gate0.detect_chain_signals(
             page_url="https://planoroof.com/",
             body_text="Family owned roofer serving Plano, Frisco, and McKinney TX. Contact me or sign in.",
             raw_links=local_suburb_links,
@@ -239,12 +239,12 @@ def test_chain_detection_flags_chains_and_ignores_local_suburbs():
 
 def test_screenshot_relative_path_formatting_and_timeout_handling(tmp_path):
     """Stores relative POSIX path inside PROJECT_ROOT, safe relative path outside, and survives timeouts."""
-    abs_in, rel_in = auditor.resolve_screenshot_paths(42, configured_dir="data/screenshots")
+    abs_in, rel_in = auditor_capture.resolve_screenshot_paths(42, configured_dir="data/screenshots")
     assert rel_in == "data/screenshots/lead_42.jpg"
     assert not os.path.isabs(rel_in)
     assert "\\" not in rel_in
 
-    abs_ext, rel_ext = auditor.resolve_screenshot_paths(
+    abs_ext, rel_ext = auditor_capture.resolve_screenshot_paths(
         42,
         configured_dir="data/screenshots",
         screenshots_dir=str(tmp_path / "shots"),
@@ -257,7 +257,7 @@ def test_screenshot_relative_path_formatting_and_timeout_handling(tmp_path):
     async def run_timeout_check():
         mock_page = MagicMock()
         mock_page.screenshot = AsyncMock(side_effect=TimeoutError("Screenshot timed out"))
-        res = await auditor.capture_mobile_screenshot(
+        res = await auditor_capture.capture_mobile_screenshot(
             mock_page,
             lead_id=99,
             screenshots_cfg={"enabled": True, "dir": str(tmp_path / "shots"), "quality": 70, "full_page": False},

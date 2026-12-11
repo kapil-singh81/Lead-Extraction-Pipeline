@@ -155,34 +155,22 @@
       "admin@",
       "office@",
       "hello@",
-      "team@",
-      "help@",
-      "billing@",
-      "enquiry@"
+      "team@"
     ],
     "form_embed_domains": [
       "typeform",
       "hubspot",
       "hsforms",
       "jotform",
-      "cognitoforms",
       "gravityforms",
       "wpforms",
-      "formstack",
       "formspree",
-      "paperform",
       "tally.so",
-      "fillout",
       "leadconnectorhq",
-      "msgsndr",
       "calendly",
       "acuityscheduling",
-      "roofr",
-      "jobnimbus",
-      "acculynx",
       "housecallpro",
       "podium",
-      "wufoo",
       "docs.google.com/forms"
     ],
     "form_keywords": [
@@ -190,40 +178,26 @@
       "quote",
       "estimate",
       "schedule",
-      "book-now",
-      "book-online",
-      "book a",
       "booking",
       "appointment",
-      "request",
-      "get-started",
       "consultation",
-      "reach-us",
-      "get-in-touch"
+      "book-now"
     ],
     "agency_credit_patterns": [
       "designed by",
-      "powered by",
-      "website by",
       "built by",
-      "marketing by",
+      "website by",
+      "powered by",
       "developed by",
-      "seo by",
-      "created by"
+      "web design",
+      "digital agency"
     ],
     "email_noise_tokens": [
       "sentry",
       "wixpress",
       "cloudflare",
-      "google",
-      "gstatic",
-      "schema.org",
       "wordpress",
-      "elementor",
-      "example.com",
-      "domain.com",
-      "yourdomain.com",
-      "email.com"
+      "yourdomain.com"
     ],
     "trust_keywords": [
       "insured",
@@ -231,29 +205,19 @@
       "warranty",
       "guarantee",
       "certified",
-      "certifications",
       "reviews",
       "bbb",
       "bonded",
       "accredited",
       "experience",
-      "quality",
       "trusted",
       "ratings",
-      "satisfaction",
       "family-owned",
-      "locally-owned",
       "years",
-      "reseña",
-      "reseñas",
+      "rese\u00f1a",
+      "rese\u00f1as",
       "testimonio",
-      "testimonios",
-      "calificación",
-      "estrellas",
-      "licencia",
-      "garantía",
-      "asegurado",
-      "acreditado"
+      "calificaci\u00f3n"
     ],
     "social_stop_tokens": [
       "llc",
@@ -337,29 +301,17 @@
     "stealth_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "directory_social_domains": [
       "linktr.ee",
-      "facebook.com",
       "fb.com",
-      "instagram.com",
       "practo.com",
       "justdial.com",
-      "yelp.com",
       "vagaro.com",
-      "book.squareup.com",
       "calendly.com",
-      "sulekha.com",
-      "indiamart.com",
-      "houzz.com",
-      "zocdoc.com",
-      "healthgrades.com",
-      "avvo.com"
+      "zocdoc.com"
     ],
     "branch_subpage_patterns": [
       "/locations/",
       "/location/",
       "/branches/",
-      "/branch/",
-      "/clinics/",
-      "/stores/",
       "/find-a-location"
     ],
     "waf_block_http_statuses": [
@@ -372,24 +324,17 @@
       "attention required! | cloudflare",
       "sorry, you have been blocked",
       "access denied",
-      "your access to this site has been limited",
       "not available in your country",
-      "not available in your region",
-      "request blocked",
       "incapsula incident",
-      "sucuri website firewall",
-      "error 1020",
-      "error 1009"
+      "error 1020"
     ],
     "bot_challenge_signatures": [
       "just a moment...",
       "checking your browser",
       "verify you are human",
-      "challenges.cloudflare.com",
       "cf-turnstile",
       "hcaptcha.com",
-      "g-recaptcha",
-      "please enable cookies"
+      "g-recaptcha"
     ],
     "waf_max_clean_text_chars": 2500,
     "parked_suspended_signatures": [
@@ -397,18 +342,14 @@
       "this domain is for sale",
       "domain is parked",
       "hugedomains",
-      "sedoparking",
       "godaddy.com/domainsearch",
-      "account suspended",
-      "index of /"
+      "account suspended"
     ],
     "ssl_error_tokens": [
       "ERR_CERT_DATE_INVALID",
       "ERR_CERT_AUTHORITY_INVALID",
       "ERR_CERT_COMMON_NAME_INVALID",
-      "ERR_CERT_REVOKED",
-      "ERR_SSL_PROTOCOL_ERROR",
-      "ERR_SSL_VERSION_OR_CIPHER_MISMATCH"
+      "ERR_SSL_PROTOCOL_ERROR"
     ],
     "contact_gate": {
       "US": {
@@ -454,56 +395,37 @@
         "book online",
         "schedule",
         "free consultation",
-        "book consultation",
-        "request quote",
         "get a quote",
-        "request estimate",
         "free estimate",
         "free case evaluation",
-        "case evaluation",
-        "request appointment",
         "contact us",
-        "get started",
         "consulta gratis",
-        "evaluación gratis",
-        "contáctenos",
-        "llámenos",
-        "agenda una cita"
+        "request quote"
       ],
       "cta_keywords_in": [
         "enquire now",
         "inquire now",
         "book appointment",
-        "book consultation",
         "request callback",
-        "call back",
         "download brochure",
-        "tariff",
         "get quote",
         "whatsapp",
-        "book now",
         "book stay",
-        "reserve",
-        "contact us"
+        "reserve"
       ],
       "valid_booking_domains": [
         "janeapp.com",
         "joinblvd.com",
-        "boulevard.io",
         "zenoti.com",
         "mindbodyonline.com",
-        "localmed.com",
         "calendly.com",
         "acuityscheduling.com",
         "lawmatics.com",
         "clio.com",
         "zocdoc.com",
         "practo.com",
-        "nexhealth.com",
-        "vagaro.com",
         "fresha.com",
-        "squareup.com",
-        "hubspot.com"
+        "squareup.com"
       ],
       "ota_redirect_domains": [
         "booking.com",
@@ -511,29 +433,18 @@
         "goibibo.com",
         "agoda.com",
         "airbnb.com",
-        "airbnb.co.in",
-        "expedia.com",
-        "hotels.com",
-        "tripadvisor.com",
-        "trivago.in",
-        "yatra.com",
-        "cleartrip.com"
+        "expedia.com"
       ],
       "login_wall_indicators": [
         "sign in to continue",
         "log in to book",
-        "create an account to",
         "member login",
-        "patient portal login",
-        "please log in",
         "login required"
       ],
       "call_tracking_vendors": [
         "callrail",
         "calltrackingmetrics",
-        "invoca",
-        "marchex",
-        "whatconverts"
+        "invoca"
       ]
     },
     "visual_hygiene": {
@@ -555,111 +466,90 @@
         "Next.js/React",
         "Shopify"
       ],
-      "signatures": [
-        {
-          "name": "WordPress/Elementor",
-          "markers": [
-            "elementor",
-            "wp-content/plugins/elementor"
-          ]
-        },
-        {
-          "name": "WordPress/Divi",
-          "markers": [
-            "et-db",
-            "wp-content/themes/divi",
-            "divi-theme"
-          ]
-        },
-        {
-          "name": "WordPress",
-          "markers": [
-            "wp-content",
-            "wp-includes",
-            "content=\"wordpress"
-          ]
-        },
-        {
-          "name": "Webflow",
-          "markers": [
-            "webflow.js",
-            "data-wf-domain",
-            "data-wf-site",
-            "assets.website-files.com",
-            "assets-global.website-files.com"
-          ]
-        },
-        {
-          "name": "Framer",
-          "markers": [
-            "framerusercontent.com",
-            "framer.com/m",
-            "data-framer-hydrate",
-            "__framer__"
-          ]
-        },
-        {
-          "name": "Shopify",
-          "markers": [
-            "cdn.shopify.com",
-            "shopify.theme",
-            "shopify-section"
-          ]
-        },
-        {
-          "name": "Next.js/React",
-          "markers": [
-            "/_next/static",
-            "__next_data__",
-            "next-head-count",
-            "data-reactroot"
-          ]
-        },
-        {
-          "name": "Squarespace",
-          "markers": [
-            "static1.squarespace.com",
-            "squarespace-cdn.com",
-            "squarespace.com"
-          ]
-        },
-        {
-          "name": "Wix",
-          "markers": [
-            "static.wixstatic.com",
-            "wixstatic.com",
-            "wix.com",
-            "x-wix-"
-          ]
-        },
-        {
-          "name": "GoDaddy Builder",
-          "markers": [
-            "img1.wsimg.com",
-            "secureserver.net",
-            "godaddy website builder",
-            "wsimg.com/isteam"
-          ]
-        },
-        {
-          "name": "Weebly",
-          "markers": [
-            "editmysite.com",
-            "weebly.com",
-            "weeblycloud.com"
-          ]
-        },
-        {
-          "name": "Blogger",
-          "markers": [
-            "blogspot.com",
-            "blogger.com",
-            "b:skin"
-          ]
-        }
-      ]
+      "signatures": {
+        "WordPress/Elementor": [
+          "elementor"
+        ],
+        "WordPress/Divi": [
+          "et-db",
+          "divi-theme"
+        ],
+        "WordPress": [
+          "wp-content",
+          "wp-includes"
+        ],
+        "Webflow": [
+          "webflow.js",
+          "data-wf-domain"
+        ],
+        "Framer": [
+          "framerusercontent.com",
+          "data-framer-hydrate"
+        ],
+        "Shopify": [
+          "cdn.shopify.com",
+          "shopify-section"
+        ],
+        "Next.js/React": [
+          "/_next/static",
+          "__next_data__"
+        ],
+        "Squarespace": [
+          "squarespace.com",
+          "squarespace-cdn.com"
+        ],
+        "Wix": [
+          "wixstatic.com",
+          "wix.com"
+        ],
+        "GoDaddy Builder": [
+          "img1.wsimg.com",
+          "godaddy website builder"
+        ],
+        "Weebly": [
+          "editmysite.com",
+          "weebly.com"
+        ],
+        "Blogger": [
+          "blogspot.com",
+          "blogger.com"
+        ]
+      }
     },
     "industry_proof_rules": {
+      "shared_rules": {
+        "gallery": {
+          "keywords": [
+            "gallery",
+            "before and after",
+            "portfolio"
+          ],
+          "min_images": 2
+        },
+        "reviews": {
+          "keywords": [
+            "reviews",
+            "testimonials",
+            "google reviews"
+          ]
+        },
+        "clinical_creds": {
+          "keywords": [
+            "md",
+            "dr.",
+            "board certified",
+            "meet our team"
+          ]
+        },
+        "inquiry_path": {
+          "keywords": [
+            "whatsapp",
+            "enquire",
+            "book consultation"
+          ],
+          "check_whatsapp_or_form": true
+        }
+      },
       "us_home_services": [
         {
           "key": "licenses_insured",
@@ -668,11 +558,7 @@
             "licensed",
             "insured",
             "bonded",
-            "license #",
-            "lic #",
-            "roc #",
-            "ccb #",
-            "contractor license"
+            "license #"
           ]
         },
         {
@@ -682,180 +568,104 @@
             "warranty",
             "guarantee",
             "financing",
-            "payment plan",
-            "0% apr",
-            "monthly payments"
+            "free estimate"
           ]
         },
         {
-          "key": "project_gallery",
-          "label": "Project or before-and-after gallery missing",
-          "keywords": [
-            "gallery",
-            "portfolio",
-            "our work",
-            "projects",
-            "before and after",
-            "before & after"
-          ],
-          "min_images": 2
+          "use": "gallery",
+          "key": "before_after_projects",
+          "label": "Recent completed projects or gallery missing"
         }
       ],
       "us_med_spas": [
         {
+          "use": "gallery",
           "key": "before_after_gallery",
-          "label": "Before & after treatment gallery missing",
-          "keywords": [
-            "before and after",
-            "before & after",
-            "gallery",
-            "results",
-            "transformations"
-          ],
-          "min_images": 2
+          "label": "Before-and-after treatment gallery missing"
         },
         {
+          "use": "clinical_creds",
           "key": "provider_credentials",
-          "label": "Provider bio & clinical credentials missing",
-          "keywords": [
-            "md",
-            "np",
-            "pa-c",
-            "rn",
-            "board certified",
+          "label": "Medical director or injector credentials missing",
+          "extra_keywords": [
             "medical director",
-            "dr.",
-            "nurse practitioner",
-            "meet our team",
-            "provider"
+            "np",
+            "rn"
           ]
         },
         {
-          "key": "embedded_reviews",
-          "label": "Embedded client reviews missing",
-          "keywords": [
-            "reviews",
-            "testimonials",
-            "client stories",
-            "patient stories",
-            "google reviews",
-            "realself",
-            "birdeye",
-            "podium",
-            "elfsight"
-          ]
+          "use": "reviews",
+          "key": "verified_patient_reviews",
+          "label": "Verified patient reviews missing"
         }
       ],
       "us_cosmetic_dentistry": [
         {
+          "use": "gallery",
           "key": "smile_gallery",
-          "label": "Smile or before-and-after gallery missing",
-          "keywords": [
+          "label": "Smile makeover gallery missing",
+          "extra_keywords": [
             "smile gallery",
-            "before and after",
-            "before & after",
-            "patient results",
-            "gallery",
             "veneers"
-          ],
-          "min_images": 2
-        },
-        {
-          "key": "doctor_credentials",
-          "label": "Doctor bio & dental credentials missing",
-          "keywords": [
-            "dds",
-            "dmd",
-            "dr.",
-            "meet the doctor",
-            "meet our team",
-            "ada",
-            "aacd",
-            "fellow",
-            "board certified"
           ]
         },
         {
-          "key": "embedded_reviews",
-          "label": "Embedded patient reviews missing",
-          "keywords": [
-            "reviews",
-            "testimonials",
-            "patient stories",
-            "what our patients say",
-            "google reviews",
-            "birdeye",
-            "podium",
-            "elfsight"
+          "use": "clinical_creds",
+          "key": "dentist_credentials",
+          "label": "Dentist bio and credentials missing",
+          "extra_keywords": [
+            "dds",
+            "dmd"
+          ]
+        },
+        {
+          "use": "reviews",
+          "key": "patient_reviews_financing",
+          "label": "Patient testimonials or financing info missing",
+          "extra_keywords": [
+            "financing",
+            "carecredit"
           ]
         }
       ],
       "us_boutique_law": [
         {
-          "key": "case_results",
-          "label": "Case results, verdicts, or settlements missing",
-          "keywords": [
+          "use": "reviews",
+          "key": "case_results_testimonials",
+          "label": "Case results or client reviews missing",
+          "extra_keywords": [
             "case results",
-            "verdicts",
-            "settlements",
-            "recovered",
-            "million",
-            "notable cases",
-            "resultados",
-            "casos ganados",
-            "veredictos",
-            "acuerdos"
+            "verdicts"
           ]
         },
         {
           "key": "attorney_profiles",
-          "label": "Attorney credentials & bar profiles missing",
+          "label": "Attorney bios and bar credentials missing",
           "keywords": [
             "attorney",
             "partner",
-            "esq",
-            "j.d.",
-            "bar association",
-            "super lawyers",
-            "avvo",
-            "our team",
-            "meet our attorneys",
-            "abogado",
-            "abogada",
-            "abogados",
-            "nuestro equipo"
+            "esquire"
           ]
         },
         {
-          "key": "practice_focus",
-          "label": "Clear practice focus missing",
+          "key": "practice_areas",
+          "label": "Focused practice areas missing",
           "keywords": [
             "practice areas",
             "personal injury",
             "family law",
-            "estate planning",
-            "divorce",
-            "criminal defense",
-            "litigation",
-            "immigration",
-            "inmigración",
-            "áreas de práctica"
+            "litigation"
           ]
         }
       ],
       "in_luxury_interiors": [
         {
+          "use": "gallery",
           "key": "curated_portfolio",
           "label": "Curated interior project portfolio missing",
-          "keywords": [
-            "portfolio",
-            "projects",
-            "our work",
+          "extra_keywords": [
             "residences",
-            "villas",
-            "turnkey",
-            "case study",
-            "gallery"
+            "turnkey"
           ],
           "min_images": 3
         },
@@ -864,25 +674,18 @@
           "label": "City or space showcase missing",
           "keywords": [
             "living room",
-            "bedroom",
             "modular kitchen",
             "penthouse",
-            "villa",
-            "commercial",
-            "residential",
-            "bespoke"
+            "villa"
           ]
         },
         {
+          "use": "inquiry_path",
           "key": "consultation_whatsapp_path",
           "label": "Consultation or WhatsApp inquiry path missing",
-          "keywords": [
-            "consultation",
-            "enquire",
-            "whatsapp",
-            "schedule a call"
-          ],
-          "check_whatsapp_or_form": true
+          "extra_keywords": [
+            "consultation"
+          ]
         }
       ],
       "in_b2b_manufacturing": [
@@ -893,10 +696,7 @@
             "catalog",
             "catalogue",
             "brochure",
-            ".pdf",
-            "specifications",
-            "datasheet",
-            "product range"
+            ".pdf"
           ]
         },
         {
@@ -906,82 +706,59 @@
             "iso",
             "ce certified",
             "rohs",
-            "astm",
-            "bis",
-            "isi",
-            "quality assurance",
             "certified"
           ]
         },
         {
+          "use": "inquiry_path",
           "key": "rfq_inquiry_path",
           "label": "RFQ or bulk inquiry path missing",
-          "keywords": [
+          "extra_keywords": [
             "rfq",
             "request for quote",
             "bulk",
             "export",
-            "moq",
-            "enquire",
-            "get quote"
-          ],
-          "check_whatsapp_or_form": true
+            "moq"
+          ]
         }
       ],
       "in_aesthetic_clinics": [
         {
+          "use": "clinical_creds",
           "key": "doctor_qualifications",
           "label": "Doctor qualifications missing",
-          "keywords": [
-            "md",
+          "extra_keywords": [
             "dermatologist",
             "mbbs",
-            "trichologist",
-            "plastic surgeon",
-            "dr.",
-            "mci",
-            "fellowship",
-            "board certified"
+            "trichologist"
           ]
         },
         {
+          "use": "gallery",
           "key": "transformation_gallery",
           "label": "Patient transformation gallery missing",
-          "keywords": [
-            "before and after",
-            "before & after",
-            "results",
-            "transformations",
-            "gallery",
+          "extra_keywords": [
             "case studies"
-          ],
-          "min_images": 2
+          ]
         },
         {
+          "use": "inquiry_path",
           "key": "whatsapp_callback_path",
           "label": "Instant WhatsApp or callback path missing",
-          "keywords": [
-            "whatsapp",
-            "callback",
-            "call back",
-            "book consultation",
-            "enquire"
-          ],
-          "check_whatsapp_or_form": true
+          "extra_keywords": [
+            "callback"
+          ]
         }
       ],
       "in_boutique_resorts": [
         {
+          "use": "gallery",
           "key": "property_gallery",
           "label": "Room and venue photo gallery missing",
-          "keywords": [
-            "gallery",
+          "extra_keywords": [
             "rooms",
             "suites",
-            "villas",
-            "amenities",
-            "dining",
-            "virtual tour"
+            "villas"
           ],
           "min_images": 3
         },
@@ -992,29 +769,23 @@
             "book now",
             "book direct",
             "reserve",
-            "check availability",
-            "best rate"
+            "check availability"
           ],
           "check_direct_booking": true
         },
         {
+          "use": "inquiry_path",
           "key": "stay_event_inquiry",
           "label": "Wedding, event, or stay inquiry path missing",
-          "keywords": [
+          "extra_keywords": [
             "wedding",
             "events",
-            "retreat",
-            "tariff",
-            "package",
-            "enquire",
-            "whatsapp"
-          ],
-          "check_whatsapp_or_form": true
+            "tariff"
+          ]
         }
       ]
     },
     "visual_audit": {
-      "enabled": true,
       "run_pre_cutoff": true,
       "run_on_single_search": false,
       "run_on_reaudit": true,
@@ -1118,37 +889,20 @@
       "iphone",
       "safari",
       "google maps",
-      "android",
-      "macbook",
-      "chrome browser"
+      "android"
     ],
     "banned_ai_phrases": [
       "hope this email finds you well",
-      "i hope you're doing well",
-      "i hope you are doing well",
+      "hope you're doing well",
       "stumbled across",
       "in today's digital landscape",
       "game-changer",
       "elevate your online presence",
       "boost your revenue",
       "unlock your potential",
-      "cutting-edge solution",
       "synergy"
     ],
     "jargon_tokens": [
-      "dom",
-      "ttfb",
-      "lcp",
-      "cls",
-      "inp",
-      "viewport",
-      "html",
-      "css",
-      "javascript",
-      "px",
-      "ms",
-      "kb",
-      "mb",
       "seo score"
     ],
     "cta_offers": {
@@ -1159,61 +913,51 @@
       "paid_ad_conversion_leak": {
         "cta_style": "teardown",
         "day1_focus": "Paid ad traffic is landing on a page with verified conversion friction that drops ready buyers before they inquire.",
-        "followup1_focus": "Highlight a second verified friction point or missing proof element compounding ad drop-off.",
-        "followup2_focus": "Brief closing loop offering to send the short recording whenever timing makes sense."
+        "followup1_focus": "Highlight a second verified friction point or missing proof element compounding ad drop-off."
       },
       "ota_commission_leak": {
         "cta_style": "teardown",
         "day1_focus": "Booking CTA redirects direct visitors to a third-party OTA instead of capturing commission-free direct inquiries.",
-        "followup1_focus": "Direct group, repeat, or event inquiries leaking margin on every booking.",
-        "followup2_focus": "Short closing note leaving the offer open without pressure."
+        "followup1_focus": "Direct group, repeat, or event inquiries leaking margin on every booking."
       },
       "broken_booking_or_intake": {
         "cta_style": "teardown",
         "day1_focus": "Primary booking or inquiry path hits a verified blocker (dead link, login wall, oversized form, obscured button, or missing after-hours capture).",
-        "followup1_focus": "Mention a second verified gap (missing trust proof or contact mismatch) hurting mobile inquiries.",
-        "followup2_focus": "Short closing note offering the 60-second walkthrough if they want to see it."
+        "followup1_focus": "Mention a second verified gap (missing trust proof or contact mismatch) hurting mobile inquiries."
       },
       "luxury_perception_gap": {
         "cta_style": "concept",
         "day1_focus": "Strong real-world reputation sits behind a dated or generic website presentation that undercuts high-ticket positioning.",
-        "followup1_focus": "Point out a specific missing niche proof asset (gallery, portfolio, credentials, or client reviews).",
-        "followup2_focus": "Short closing loop offering to share a quick homepage concept anytime."
+        "followup1_focus": "Point out a specific missing niche proof asset (gallery, portfolio, credentials, or client reviews)."
       },
       "missing_closing_proof": {
         "cta_style": "concept",
         "day1_focus": "Website lacks specific niche closing proof buyers look for before reaching out.",
-        "followup1_focus": "Mention secondary mobile clarity or inquiry friction spotted on the page.",
-        "followup2_focus": "Short closing loop with zero pressure."
+        "followup1_focus": "Mention secondary mobile clarity or inquiry friction spotted on the page."
       },
       "ssl_trust_warning": {
         "cta_style": "teardown",
         "day1_focus": "Visitors opening the website hit a browser security warning before the page loads.",
-        "followup1_focus": "Note how quickly prospective clients bounce when a security warning blocks the site.",
-        "followup2_focus": "Short closing note offering a quick breakdown of the fix."
+        "followup1_focus": "Note how quickly prospective clients bounce when a security warning blocks the site."
       },
       "parked_or_dead_site": {
         "cta_style": "teardown",
         "day1_focus": "Listed website domain currently lands on a dead or parked page instead of a live business site.",
-        "followup1_focus": "Strong reputation has nowhere online to capture prospective inquiries directly.",
-        "followup2_focus": "Short closing note offering a quick concept or fix walkthrough."
+        "followup1_focus": "Strong reputation has nowhere online to capture prospective inquiries directly."
       },
       "directory_only_upgrade": {
         "cta_style": "concept",
         "day1_focus": "Listed website sends prospects to a third-party directory or social profile instead of a dedicated brand website.",
-        "followup1_focus": "A dedicated site captures direct inquiries without competitor listings alongside it.",
-        "followup2_focus": "Short closing note offering a quick concept preview."
+        "followup1_focus": "A dedicated site captures direct inquiries without competitor listings alongside it."
       },
       "no_website_greenfield": {
         "cta_style": "concept",
         "day1_focus": "Established local reputation has no dedicated website yet to convert prospective clients comparing options.",
-        "followup1_focus": "Highlight simple mobile and direct-inquiry capture for prospects searching after hours.",
-        "followup2_focus": "Short closing note leaving the concept offer open."
+        "followup1_focus": "Highlight simple mobile and direct-inquiry capture for prospects searching after hours."
       }
     }
   },
   "v4_contact_enrichment": {
-    "enabled": true,
     "upgrade_generic_email_on_subpages": true,
     "max_subpages": 2,
     "subpage_timeout_sec": 5.0,
@@ -1223,91 +967,33 @@
     "subpage_path_keywords": [
       "contact",
       "contact-us",
-      "contactus",
       "team",
       "our-team",
       "attorneys",
       "lawyers",
       "doctors",
-      "providers",
-      "leadership",
-      "founders",
       "about",
-      "about-us",
-      "staff",
-      "connect"
+      "about-us"
     ],
     "excluded_local_parts": [
-      "noreply",
-      "no-reply",
-      "donotreply",
-      "do-not-reply",
-      "mailer-daemon",
-      "postmaster",
       "webmaster",
       "hostmaster",
       "abuse",
       "privacy",
       "gdpr",
-      "compliance",
       "billing",
-      "accounts-payable",
-      "invoices",
       "careers",
-      "jobs",
-      "recruitment",
       "hr",
-      "unsubscribe",
-      "bounce",
-      "notifications",
-      "alerts",
-      "automated",
-      "system",
-      "daemon",
-      "dmca"
+      "unsubscribe"
     ],
     "excluded_domains": [
-      "sentry.io",
-      "wixpress.com",
-      "godaddy.com",
-      "squarespace.com",
       "wordpress.com",
       "wordpress.org",
-      "example.com",
       "example.org",
-      "domain.com",
-      "email.com",
       "test.com",
-      "mysite.com",
-      "yoursite.com",
-      "googleusercontent.com",
       "cloudflare.com",
       "schema.org",
-      "w3.org",
-      "facebook.com",
-      "instagram.com",
-      "linkedin.com",
-      "twitter.com",
-      "x.com",
-      "youtube.com",
-      "tiktok.com",
-      "google.com",
-      "apple.com"
-    ],
-    "agency_credit_keywords": [
-      "designed by",
-      "built by",
-      "website by",
-      "site by",
-      "powered by",
-      "developed by",
-      "crafted by",
-      "created by",
-      "web design",
-      "web agency",
-      "digital agency",
-      "seo by",
-      "marketing by"
+      "w3.org"
     ],
     "leadership_role_prefixes": [
       "founder",
@@ -1316,59 +1002,26 @@
       "director",
       "partner",
       "managing",
-      "principal",
-      "president",
       "appointments",
-      "appointment",
       "booking",
-      "bookings",
       "intake",
-      "consult",
-      "consultation",
-      "consultations",
-      "reservations",
-      "reservation",
-      "concierge",
-      "hello",
-      "hi",
       "care"
     ],
     "general_role_prefixes": [
-      "info",
-      "contact",
-      "office",
       "frontdesk",
       "reception",
-      "admin",
-      "sales",
-      "enquiry",
       "enquiries",
-      "inquiry",
       "inquiries",
-      "mail",
-      "support",
-      "help",
-      "service",
-      "services",
-      "customerservice",
-      "general",
-      "team",
-      "desk"
+      "general"
     ],
     "freemail_domains": [
       "gmail.com",
-      "googlemail.com",
       "outlook.com",
       "hotmail.com",
-      "live.com",
       "yahoo.com",
       "yahoo.co.in",
       "icloud.com",
-      "me.com",
-      "protonmail.com",
-      "proton.me",
-      "rediffmail.com",
-      "aol.com"
+      "protonmail.com"
     ]
   },
   "v4_operations": {
@@ -1396,7 +1049,6 @@
     ]
   },
   "v4_hardening": {
-    "enabled": true,
     "auto_backup_enabled": true,
     "backup_dir": "data/backups",
     "backup_keep_last": 7,
@@ -1432,19 +1084,7 @@
         "roofing",
         "roofer",
         "hvac",
-        "heating",
-        "cooling",
-        "air conditioning",
-        "plumbing",
-        "plumber",
-        "remodel",
-        "remodeling",
-        "renovation",
-        "solar",
-        "foundation",
-        "general contractor",
-        "home services",
-        "electrician"
+        "plumbing"
       ],
       "niche_angle": "Homeowners comparing high-ticket bids book the contractor whose site shows local project photos and makes requesting an estimate effortless."
     },
@@ -1475,16 +1115,8 @@
       "classifier_keywords": [
         "med spa",
         "medspa",
-        "medical spa",
-        "aesthetic",
-        "aesthetics",
         "botox",
-        "laser",
-        "rejuvenation",
-        "injectables",
-        "hydrafacial",
-        "skin clinic",
-        "body contouring"
+        "laser"
       ],
       "niche_angle": "High-margin cosmetic clients judge clinical trust in seconds and book elsewhere when a med spa site feels dated or hides consultation booking."
     },
@@ -1514,19 +1146,9 @@
       ],
       "classifier_keywords": [
         "cosmetic dentist",
-        "cosmetic dentistry",
         "dentist",
         "dental",
-        "dentistry",
-        "orthodontist",
-        "orthodontics",
-        "dental implants",
-        "implants",
-        "veneers",
-        "smile",
-        "endodontist",
-        "periodontist",
-        "prosthodontist"
+        "veneers"
       ],
       "niche_angle": "Patients shopping for veneers or implants expect calm before-and-after proof and one-tap appointment booking instead of cluttered clinic pages."
     },
@@ -1556,19 +1178,9 @@
       ],
       "classifier_keywords": [
         "law firm",
-        "law office",
         "attorney",
-        "attorneys",
         "lawyer",
-        "lawyers",
-        "legal",
-        "litigation",
-        "personal injury",
-        "family law",
-        "estate planning",
-        "divorce",
-        "criminal defense",
-        "counsel"
+        "personal injury"
       ],
       "niche_angle": "Prospective clients facing high-stakes legal issues pick the firm whose site communicates authority fast and offers a friction-free case consultation."
     },
@@ -1597,18 +1209,10 @@
         "turnkey interior design firm {city}"
       ],
       "classifier_keywords": [
-        "interior",
-        "interiors",
-        "interior design",
         "interior designer",
-        "architect",
-        "architects",
+        "luxury interiors",
         "architecture",
-        "turnkey",
-        "design studio",
-        "modular kitchen",
-        "home decor",
-        "bespoke decor"
+        "turnkey interiors"
       ],
       "niche_angle": "Affluent homeowners and developers shortlist design studios whose portfolio loads cleanly on mobile and highlights completed turnkey residences."
     },
@@ -1637,21 +1241,10 @@
         "cnc fabrication manufacturer {city}"
       ],
       "classifier_keywords": [
-        "manufacturing",
         "manufacturer",
-        "manufacturers",
-        "exporter",
-        "exporters",
-        "industrial",
-        "machinery",
-        "engineering",
-        "fabrication",
-        "cnc",
-        "precision",
-        "steel",
-        "packaging",
-        "auto parts",
-        "foundry"
+        "manufacturing",
+        "factory",
+        "industrial"
       ],
       "niche_angle": "Global buyers and procurement teams disqualify capable Indian factories when an outdated brochure site lacks clear product specs and RFQ contact."
     },
@@ -1680,19 +1273,10 @@
         "cosmetic dermatology {city}"
       ],
       "classifier_keywords": [
-        "aesthetic",
-        "aesthetics",
         "aesthetic clinic",
-        "dermatology",
         "dermatologist",
         "skin clinic",
-        "hair transplant",
-        "cosmetology",
-        "laser",
-        "trichology",
-        "cosmetic clinic",
-        "plastic surgery",
-        "med spa"
+        "cosmetology"
       ],
       "niche_angle": "Patients paying out of pocket for skin, hair, and aesthetic procedures book clinics whose site highlights doctor credentials and quick WhatsApp consultation."
     },
@@ -1721,18 +1305,10 @@
         "wellness retreat resort {city}"
       ],
       "classifier_keywords": [
-        "resort",
-        "resorts",
-        "boutique hotel",
+        "boutique resort",
         "heritage hotel",
-        "luxury villa",
-        "villas",
-        "retreat",
-        "eco lodge",
-        "homestay",
-        "hospitality",
-        "palace hotel",
-        "spa resort"
+        "luxury resort",
+        "villa stay"
       ],
       "niche_angle": "Direct-booking travelers pick resorts whose website showcases property atmosphere immediately instead of forcing them back onto third-party OTAs."
     }
@@ -1773,8 +1349,7 @@
       "default_extract_limit": 50,
       "top_n_cutoff": 10,
       "context_refresh_every": 25,
-      "vision_enabled": true,
-      "inter_industry_delay_sec": 15
+      "vision_enabled": true
     },
     "real_world_qa": {
       "workspace_id": "sandbox_temp",

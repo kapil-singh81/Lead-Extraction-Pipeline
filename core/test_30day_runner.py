@@ -163,7 +163,7 @@ def run_30day_batch(
 ) -> Dict[str, Any]:
     """Executes or resumes a daily 30-day batch across enabled US/IN industries via pipeline_core."""
     cfg, resolved_db = _resolve_config_and_db(config, db_path)
-    if not dry_run and bool(v4_preflight.get_v4_hardening_cfg(cfg).get("enabled", True)):
+    if not dry_run:
         try:
             b_res = v4_preflight.create_rolling_sqlite_backup(db_path=resolved_db, config=cfg)
             if b_res.get("created"):

@@ -12,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core import auditor, contact_enrichment, database, visual_auditor
+from core import auditor, auditor_gate0, contact_enrichment, database, visual_auditor
 
 
 def _load_config() -> dict:
@@ -224,7 +224,7 @@ async def test_fresh_audit_single_site_enrichment_us_india_quarantine_and_resili
     enr_us = json.loads(saved_us["contact_enrichment_json"])
     assert enr_us["best_email"] == "dr.jones@apexdental.com"
     assert enr_us["upgraded_from_homepage"] is True
-    assert auditor.is_contact_eligible(saved_us, cfg)["eligible"] is True
+    assert auditor_gate0.is_contact_eligible(saved_us, cfg)["eligible"] is True
     assert saved_us["lead_lane"] in ("lane_prime_rebuild", "lane_conversion_fix")
 
     # 2. India Landline-to-WhatsApp + Email Recovery
@@ -258,7 +258,7 @@ async def test_fresh_audit_single_site_enrichment_us_india_quarantine_and_resili
     assert saved_in["dm_email"] == "founder@luxstudio.co.in"
     assert saved_in["clean_phone"] == "+919876543210"
     assert saved_in["whatsapp_url"] == "https://wa.me/919876543210"
-    in_elig = auditor.is_contact_eligible(saved_in, cfg)
+    in_elig = auditor_gate0.is_contact_eligible(saved_in, cfg)
     assert in_elig["eligible"] is True
     assert in_elig["channel"] == "mobile_whatsapp"
 

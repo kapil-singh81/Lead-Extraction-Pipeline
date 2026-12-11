@@ -3,6 +3,7 @@ test_brutal_pipeline.py - Exhaustive stress, regression, and integration test su
 for the redesigned SQLite WAL + Local FastAPI/HTMX Micro-CRM Lead Pipeline (V2).
 """
 
+from core import auditor_gate0, auditor_probes
 import gc
 import json
 import logging
@@ -149,11 +150,11 @@ def test_scraper_and_auditor_brutal():
     assert res_fb["website_url"] is None and res_fb["clean_domain"] is None  # Excluded domain cleanly preserved as social only
 
     # 3. Auditor CMS detection
-    assert auditor.detect_cms('<div class="elementor-widget"></div>') == "WordPress (Elementor)"
-    assert auditor.detect_cms('<script src="https://static.wixstatic.com/test.js"></script>') == "Wix"
+    assert auditor_probes.detect_cms('<div class="elementor-widget"></div>') == "WordPress (Elementor)"
+    assert auditor_probes.detect_cms('<script src="https://static.wixstatic.com/test.js"></script>') == "Wix"
 
     # 4. Auditor Email Extraction & Noise Filtering
-    dm_emails, gen_emails = auditor.extract_emails(
+    dm_emails, gen_emails = auditor_gate0.extract_emails(
         "Contact info@roofing.com or owner mark@roofing.com or dummy@example.com or 463991d7bca24f02a0baf16f9e6eda73@sentry.wixpress",
         cfg["auditor"]["generic_email_prefixes"]
     )
@@ -173,7 +174,7 @@ def test_scraper_and_auditor_brutal():
         "https://twitter.com/intent/tweet?text=hello",
         "https://www.youtube.com/@acmeroofingchannel"
     ]
-    socials = auditor.extract_social_links(test_links)
+    socials = auditor_probes.extract_social_links(test_links)
     assert socials["facebook_url"] == "https://www.facebook.com/acmecommercialroofing"
     assert socials["instagram_url"] == "https://www.instagram.com/acme_roofs"
     assert socials["linkedin_url"] == "https://www.linkedin.com/company/acme-roofing-tx"
@@ -188,15 +189,15 @@ def test_scraper_and_auditor_brutal():
         {"href": "https://acmeroofing.com/reviews", "text": "Customer Reviews"},
         {"href": "https://google.com/maps", "text": "External Map"}
     ]
-    subpages = auditor.discover_key_subpages("https://acmeroofing.com", homepage_links)
+    subpages = auditor_probes.discover_key_subpages("https://acmeroofing.com", homepage_links)
     assert subpages.get("contact") == "https://acmeroofing.com/contact-us"
     assert subpages.get("gallery") == "https://acmeroofing.com/our-projects"
     assert subpages.get("about") == "https://acmeroofing.com/about-our-team"
     assert subpages.get("reviews") == "https://acmeroofing.com/reviews"
 
     # 7. Auditor Phone Line Classification
-    assert auditor.classify_phone_line("+18005550199") == "Toll-Free"
-    assert auditor.classify_phone_line("+12145550199") == "Local (US)"
+    assert auditor_gate0.classify_phone_line("+18005550199") == "Toll-Free"
+    assert auditor_gate0.classify_phone_line("+12145550199") == "Local (US)"
 
     logging.info("✓ Test 3: Brutal Scraper & Auditor Suite PASSED!")
 
@@ -205,20 +206,20 @@ def test_whatsapp_extraction_brutal():
     logging.info("--> Test 5: WhatsApp Intelligence Extraction...")
     # 1. Test extraction: direct link
     links_direct = ["https://wa.me/12145550188?text=Hello", "https://roofing.com/about"]
-    wa_url, is_active, src = auditor.extract_whatsapp_info(links_direct, "<html></html>", None, "Unknown")
+    wa_url, is_active, src = auditor_probes.extract_whatsapp_info(links_direct, "<html></html>", None, "Unknown")
     assert is_active and src == "website_link" and "12145550188" in wa_url
 
     # 2. Test extraction: widget DOM signature
     html_widget = "<div id='joinchat' class='joinchat-button'>Chat with us</div>"
-    wa_url, is_active, src = auditor.extract_whatsapp_info([], html_widget, "+1 (214) 555-0199", "Landline")
+    wa_url, is_active, src = auditor_probes.extract_whatsapp_info([], html_widget, "+1 (214) 555-0199", "Landline")
     assert is_active and src == "website_widget" and "12145550199" in wa_url
 
     # 3. Test extraction: mobile line fallback
-    wa_url, is_active, src = auditor.extract_whatsapp_info([], "<html><body>Normal Site</body></html>", "+1 (214) 555-0199", "Mobile")
+    wa_url, is_active, src = auditor_probes.extract_whatsapp_info([], "<html><body>Normal Site</body></html>", "+1 (214) 555-0199", "Mobile")
     assert not is_active and src == "mobile_registry" and "12145550199" in wa_url
 
     # 4. Test extraction: landline with no widget -> None
-    wa_url, is_active, src = auditor.extract_whatsapp_info([], "<html><body>Normal Site</body></html>", "+1 (214) 555-0199", "Local (US)")
+    wa_url, is_active, src = auditor_probes.extract_whatsapp_info([], "<html><body>Normal Site</body></html>", "+1 (214) 555-0199", "Local (US)")
     assert not is_active and src == "none" and wa_url is None
 
 

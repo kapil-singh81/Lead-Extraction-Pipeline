@@ -1,4 +1,4 @@
-from core import auditor
+from core import auditor_gate0, auditor_probes
 
 
 def test_p1_m13_parse_json_ld_mailto_normalization():
@@ -24,7 +24,7 @@ def test_p1_m13_parse_json_ld_mailto_normalization():
     <body><h1>Test</h1></body>
     </html>
     """
-    data = auditor.parse_json_ld(html)
+    data = auditor_probes.parse_json_ld(html)
     assert "owner bob@apexroofingtx.com" in data["emails"]
     assert "support@apexroofingtx.com" in data["emails"]
     # Check that mailto: and query strings were stripped
@@ -40,7 +40,7 @@ def test_p1_m13_json_ld_noise_filtering():
     noise_tokens = ["sentry", "wixpress", "example.com"]
     
     raw_jsonld = ["mailto:clean.owner@roofing.com", "bad@wixpress.com", "test@example.com"]
-    j_dm, j_gen = auditor.extract_emails(" ".join(raw_jsonld), generic_prefixes, noise_tokens=noise_tokens)
+    j_dm, j_gen = auditor_gate0.extract_emails(" ".join(raw_jsonld), generic_prefixes, noise_tokens=noise_tokens)
     
     dm_emails = ["scraped@roofing.com"]
     merged_dm = list(dict.fromkeys(j_dm + dm_emails))
@@ -77,7 +77,7 @@ def test_p1_m13_social_links_facebook_and_youtube():
         "https://www.instagram.com/p/C3m2Xyz123/"
     ]
     
-    socials = auditor.extract_social_links(links, business_name="Apex Roofing", clean_domain="apexroofingtx.com")
+    socials = auditor_probes.extract_social_links(links, business_name="Apex Roofing", clean_domain="apexroofingtx.com")
     
     # Facebook should accept /p/ business page, not /share/
     assert socials["facebook_url"] == "https://www.facebook.com/p/Apex-Roofing-Solutions-100063548291"

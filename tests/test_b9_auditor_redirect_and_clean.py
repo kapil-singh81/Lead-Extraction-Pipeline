@@ -3,7 +3,7 @@ import json
 import os
 from unittest.mock import patch, MagicMock
 import pytest
-from core import auditor
+from core import auditor, auditor_probes
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
@@ -80,7 +80,7 @@ def test_p1_m09_extract_social_links_niche_agnostic():
         "https://www.facebook.com/unrelateddirectory"
     ]
     # 'roofing' should be preserved as a target matching token
-    socials = auditor.extract_social_links(links, business_name="Apex Roofing Solutions LLC", clean_domain="apexroofing.com")
+    socials = auditor_probes.extract_social_links(links, business_name="Apex Roofing Solutions LLC", clean_domain="apexroofing.com")
     assert socials["facebook_url"] == "https://www.facebook.com/apexroofingsolutions"
 
     # Non-roofing businesses (e.g. dental / law) correctly retain their core tokens
@@ -88,7 +88,7 @@ def test_p1_m09_extract_social_links_niche_agnostic():
         "https://www.facebook.com/carterinjurylaw",
         "https://www.facebook.com/randomlawfirm"
     ]
-    dental_socials = auditor.extract_social_links(
+    dental_socials = auditor_probes.extract_social_links(
         dental_links,
         business_name="Carter Injury Law Group PLLC",
         clean_domain="carterinjury.com"
@@ -97,7 +97,7 @@ def test_p1_m09_extract_social_links_niche_agnostic():
 
     # Custom stop tokens override
     custom_stop = ["solutions", "llc"]
-    custom_socials = auditor.extract_social_links(
+    custom_socials = auditor_probes.extract_social_links(
         links,
         business_name="Apex Roofing Solutions LLC",
         clean_domain="apex.com",

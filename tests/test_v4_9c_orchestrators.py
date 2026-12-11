@@ -21,7 +21,7 @@ def _make_isolated_config(tmp_path: Path) -> dict:
     cfg["workspaces"]["named"]["normal"]["screenshot_dir"] = str(tmp_path / "screenshots")
     cfg["workspaces"]["named"]["test_30day"]["db_path"] = str(tmp_path / "test_30day.db")
     cfg["workspaces"]["named"]["test_30day"]["screenshot_dir"] = str(tmp_path / "screenshots_30day")
-    cfg["v4_hardening"]["enabled"] = False
+    cfg["v4_hardening"]["auto_backup_enabled"] = False
     return cfg
 
 

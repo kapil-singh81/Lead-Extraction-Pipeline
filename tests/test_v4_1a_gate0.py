@@ -10,7 +10,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, database
+from core import auditor, auditor_capture, auditor_gate0, database
 
 
 def _load_config():
@@ -99,7 +99,7 @@ def test_v4_db_migration_idempotent_and_audit_persistence(tmp_path):
 )
 def test_classify_url_pre_fetch(url, expected_conf, expected_branch, expected_domain):
     cfg = _load_config()
-    res = auditor.classify_url_pre_fetch(url, cfg)
+    res = auditor_gate0.classify_url_pre_fetch(url, cfg)
     assert res["audit_confidence"] == expected_conf
     assert res["is_branch_subpage"] is expected_branch
     assert res["matched_domain"] == expected_domain
@@ -108,15 +108,15 @@ def test_classify_url_pre_fetch(url, expected_conf, expected_branch, expected_do
 def test_classify_access_outcome_precedence_and_guards():
     cfg = _load_config()
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         None, "", "", "", "", "net::ERR_CERT_DATE_INVALID at https://badssl.com", cfg
     ) == "ssl_warning"
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         None, "", "", "", "", "net::ERR_NAME_NOT_RESOLVED at https://dead.com", cfg
     ) == "timeout_or_dead"
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         403,
         "Just a moment...",
         "Checking your browser before accessing example.com",
@@ -126,7 +126,7 @@ def test_classify_access_outcome_precedence_and_guards():
         cfg,
     ) == "bot_blocked"
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         403,
         "403 Forbidden",
         "Forbidden",
@@ -136,7 +136,7 @@ def test_classify_access_outcome_precedence_and_guards():
         cfg,
     ) == "geo_or_waf_blocked"
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         200,
         "Access Denied",
         "Your access to this site has been limited by the site owner.",
@@ -146,7 +146,7 @@ def test_classify_access_outcome_precedence_and_guards():
         cfg,
     ) == "geo_or_waf_blocked"
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         200,
         "Buy this domain",
         "This domain is for sale via GoDaddy. godaddy.com/domainsearch",
@@ -156,7 +156,7 @@ def test_classify_access_outcome_precedence_and_guards():
         cfg,
     ) == "parked_or_suspended"
 
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         200,
         "Account Suspended",
         "This account has been suspended. Contact hosting provider.",
@@ -171,7 +171,7 @@ def test_classify_access_outcome_precedence_and_guards():
         "When a claim is blocked or access denied in family court proceedings, " * 90
     )
     assert len(long_article) > 2500
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         200,
         "Family Law Litigation Guide | Smith Law",
         long_article,
@@ -182,7 +182,7 @@ def test_classify_access_outcome_precedence_and_guards():
     ) == "clean"
 
     # Mock safety: AsyncMock objects passed directly must not raise TypeError/AttributeError
-    assert auditor.classify_access_outcome(
+    assert auditor_gate0.classify_access_outcome(
         AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(), None, cfg
     ) == "clean"
 
@@ -274,13 +274,13 @@ def test_build_chromium_launch_kwargs_stealth_and_proxy():
     cfg["v4_auditor"]["stealth_launch"] = True
     cfg["v4_auditor"]["proxy_url"] = None
 
-    kwargs_no_proxy = auditor._build_chromium_launch_kwargs(cfg)
+    kwargs_no_proxy = auditor_capture._build_chromium_launch_kwargs(cfg)
     assert "--disable-blink-features=AutomationControlled" in kwargs_no_proxy["args"]
     assert kwargs_no_proxy["args"].count("--disable-blink-features=AutomationControlled") == 1
     assert "proxy" not in kwargs_no_proxy
 
     cfg["v4_auditor"]["proxy_url"] = "http://1.2.3.4:8080"
-    kwargs_with_proxy = auditor._build_chromium_launch_kwargs(cfg)
+    kwargs_with_proxy = auditor_capture._build_chromium_launch_kwargs(cfg)
     assert kwargs_with_proxy["proxy"] == {"server": "http://1.2.3.4:8080"}
 
 
@@ -288,7 +288,7 @@ def test_country_contact_eligibility():
     cfg = _load_config()
 
     # US lead: phone only -> False
-    res_us_phone = auditor.is_contact_eligible(
+    res_us_phone = auditor_gate0.is_contact_eligible(
         {"country_code": "US", "clean_phone": "+12145550199"},
         cfg,
     )
@@ -297,14 +297,14 @@ def test_country_contact_eligibility():
     assert res_us_phone["channel"] == "none"
 
     # US lead: noreply -> False
-    res_us_bot = auditor.is_contact_eligible(
+    res_us_bot = auditor_gate0.is_contact_eligible(
         {"country_code": "US", "email": "noreply@clinic.com"},
         cfg,
     )
     assert res_us_bot["eligible"] is False
 
     # US lead: valid non-bot email -> True
-    res_us_ok = auditor.is_contact_eligible(
+    res_us_ok = auditor_gate0.is_contact_eligible(
         {"country_code": "US", "email": "noreply@clinic.com, info@clinic.com"},
         cfg,
     )
@@ -313,7 +313,7 @@ def test_country_contact_eligibility():
     assert res_us_ok["channel"] == "email"
 
     # IN lead: valid +91 mobile without email -> True
-    res_in_mobile = auditor.is_contact_eligible(
+    res_in_mobile = auditor_gate0.is_contact_eligible(
         {"country_code": "IN", "city": "Delhi", "phone": "+91 98110 12345"},
         cfg,
     )
@@ -322,21 +322,21 @@ def test_country_contact_eligibility():
     assert res_in_mobile["channel"] == "mobile_whatsapp"
 
     # IN lead: 1800 toll-free -> False
-    res_in_tollfree = auditor.is_contact_eligible(
+    res_in_tollfree = auditor_gate0.is_contact_eligible(
         {"country_code": "IN", "phone": "1800-102-1234"},
         cfg,
     )
     assert res_in_tollfree["eligible"] is False
 
     # IN lead: 011 STD landline -> False
-    res_in_landline = auditor.is_contact_eligible(
+    res_in_landline = auditor_gate0.is_contact_eligible(
         {"country_code": "IN", "phone": "011-23456789"},
         cfg,
     )
     assert res_in_landline["eligible"] is False
 
     # IN lead: wa.me/919811012345 -> True
-    res_in_wa = auditor.is_contact_eligible(
+    res_in_wa = auditor_gate0.is_contact_eligible(
         {"country_code": "IN", "whatsapp_url": "https://wa.me/919811012345"},
         cfg,
     )

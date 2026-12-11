@@ -10,7 +10,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, database
+from core import auditor, auditor_probes, database
 
 
 def _load_config():
@@ -32,7 +32,7 @@ def _load_config():
 def test_detect_tech_stack_and_agency(html_snippet, expected_stack, expected_modern):
     cfg = _load_config()
 
-    res_agency = auditor.detect_tech_stack_and_agency(
+    res_agency = auditor_probes.detect_tech_stack_and_agency(
         html_snippet,
         "© 2026 Apex Clinic. Website by PixelCraft Studio.",
         cfg,
@@ -42,7 +42,7 @@ def test_detect_tech_stack_and_agency(html_snippet, expected_stack, expected_mod
     assert res_agency["has_agency_footer"] is True
     assert res_agency["agency_credit"] == "PixelCraft Studio"
 
-    res_wp_footer = auditor.detect_tech_stack_and_agency(
+    res_wp_footer = auditor_probes.detect_tech_stack_and_agency(
         html_snippet,
         "Powered by WordPress",
         cfg,
@@ -54,7 +54,7 @@ def test_detect_tech_stack_and_agency(html_snippet, expected_stack, expected_mod
 def test_evaluate_visual_hygiene_flags_and_since_guard():
     cfg = _load_config()
 
-    bad = auditor.evaluate_visual_hygiene(
+    bad = auditor_probes.evaluate_visual_hygiene(
         {
             "broken_images_count": 3,
             "broken_logo_or_hero": True,
@@ -79,7 +79,7 @@ def test_evaluate_visual_hygiene_flags_and_since_guard():
     assert "lorem ipsum" in [p.lower() for p in bad["placeholder_text_found"]]
 
     # Guard against false positive on historical "Since 2005 © 2026"
-    good = auditor.evaluate_visual_hygiene(
+    good = auditor_probes.evaluate_visual_hygiene(
         {
             "broken_images_count": 0,
             "broken_logo_or_hero": False,
@@ -103,7 +103,7 @@ async def test_probe_primary_conversion_flow_scenarios():
 
     # 1. OTA redirect
     ota_html = '<html><body><a href="https://www.makemytrip.com/hotels/resort-123">Book Stay</a></body></html>'
-    ota_res = await auditor.probe_primary_conversion_flow(
+    ota_res = await auditor_probes.probe_primary_conversion_flow(
         None, None, {"country_code": "IN"}, ota_html, cfg
     )
     assert ota_res["primary_cta_found"] is True
@@ -118,7 +118,7 @@ async def test_probe_primary_conversion_flow_scenarios():
     dead_ctx = MagicMock()
     dead_ctx.new_page = AsyncMock(return_value=dead_probe_page)
 
-    dead_res = await auditor.probe_primary_conversion_flow(
+    dead_res = await auditor_probes.probe_primary_conversion_flow(
         None, dead_ctx, {"country_code": "US"}, dead_html, cfg
     )
     assert dead_res["dead_cta"] is True
@@ -132,7 +132,7 @@ async def test_probe_primary_conversion_flow_scenarios():
         '<a href="#book">Schedule</a>'
         '</body></html>'
     )
-    iframe_res = await auditor.probe_primary_conversion_flow(
+    iframe_res = await auditor_probes.probe_primary_conversion_flow(
         None, None, {"country_code": "US"}, iframe_html, cfg
     )
     assert iframe_res["has_valid_booking_iframe"] is True
@@ -152,7 +152,7 @@ async def test_probe_primary_conversion_flow_scenarios():
     wall_ctx = MagicMock()
     wall_ctx.new_page = AsyncMock(return_value=wall_probe_page)
 
-    wall_res = await auditor.probe_primary_conversion_flow(
+    wall_res = await auditor_probes.probe_primary_conversion_flow(
         None, wall_ctx, {"country_code": "US"}, wall_home_html, cfg
     )
     assert wall_res["interrogation_form_wall"] is True
@@ -171,7 +171,7 @@ async def test_probe_primary_conversion_flow_scenarios():
     login_ctx = MagicMock()
     login_ctx.new_page = AsyncMock(return_value=login_probe_page)
 
-    login_res = await auditor.probe_primary_conversion_flow(
+    login_res = await auditor_probes.probe_primary_conversion_flow(
         None, login_ctx, {"country_code": "US"}, login_home_html, cfg
     )
     assert login_res["login_wall_detected"] is True
@@ -179,7 +179,7 @@ async def test_probe_primary_conversion_flow_scenarios():
 
     # 6. Indian CTA vocabulary ("Enquire Now", "WhatsApp Us")
     in_html = '<html><body><a href="https://wa.me/919811012345">WhatsApp Us</a><button>Enquire Now</button></body></html>'
-    in_res = await auditor.probe_primary_conversion_flow(
+    in_res = await auditor_probes.probe_primary_conversion_flow(
         None, None, {"country_code": "IN"}, in_html, cfg
     )
     assert in_res["primary_cta_found"] is True
@@ -197,7 +197,7 @@ def test_cross_check_maps_vs_site():
         "clean_phone": "+12145550199",
     }
 
-    res = auditor.cross_check_maps_vs_site(
+    res = auditor_probes.cross_check_maps_vs_site(
         lead=lead,
         title="Welcome to Home Page",
         h1_text="Modern Kitchen Design",
@@ -213,7 +213,7 @@ def test_cross_check_maps_vs_site():
     assert res["malformed_whatsapp_links"] == ["https://wa.me/12345"]
 
     # Call tracking JS suppresses phone_mismatch
-    res_tracked = auditor.cross_check_maps_vs_site(
+    res_tracked = auditor_probes.cross_check_maps_vs_site(
         lead=lead,
         title="Aurelia Design",
         h1_text="Aurelia Luxury Interiors",
@@ -233,7 +233,7 @@ def test_evaluate_industry_closing_proof_and_synthesis():
     cfg = _load_config()
 
     # 1. India Boutique Resorts with OTA leak
-    resort_proof = auditor.evaluate_industry_closing_proof(
+    resort_proof = auditor_probes.evaluate_industry_closing_proof(
         "in_boutique_resorts",
         "Rooms & suites gallery with wedding retreat packages",
         "<html></html>",
@@ -245,7 +245,7 @@ def test_evaluate_industry_closing_proof_and_synthesis():
     assert "direct_booking" in missing_resort_keys
 
     # 2. India B2B Manufacturing missing ISO & catalog
-    mfg_proof = auditor.evaluate_industry_closing_proof(
+    mfg_proof = auditor_probes.evaluate_industry_closing_proof(
         "in_b2b_manufacturing",
         "Precision CNC parts supplier",
         "<html></html>",
@@ -257,7 +257,7 @@ def test_evaluate_industry_closing_proof_and_synthesis():
     assert {"product_catalog_brochure", "quality_certifications"}.issubset(missing_mfg_keys)
 
     # 3. US Med Spas with before/after + provider bio + reviews present
-    spa_proof = auditor.evaluate_industry_closing_proof(
+    spa_proof = auditor_probes.evaluate_industry_closing_proof(
         "us_med_spas",
         "See our before and after gallery, meet our board certified MD medical director, and read client testimonials and reviews.",
         "<html></html>",
@@ -269,13 +269,13 @@ def test_evaluate_industry_closing_proof_and_synthesis():
     assert len(spa_proof["present_proofs"]) == 3
 
     # 4. Unknown industry fallback
-    unknown_proof = auditor.evaluate_industry_closing_proof(
+    unknown_proof = auditor_probes.evaluate_industry_closing_proof(
         "nonexistent_vertical", "text", "<html></html>", 0, {}, cfg
     )
     assert unknown_proof == {"industry_key": "nonexistent_vertical", "present_proofs": [], "missing_proofs": []}
 
     # Synthesis check
-    faults = auditor.synthesize_business_faults(
+    faults = auditor_probes.synthesize_business_faults(
         visual_hygiene={"stale_copyright_year": True, "copyright_year": 2020, "obscured_cta": True},
         conversion_probe={"ota_commission_leak": True, "ota_domain": "booking.com", "after_hours_capture_present": False},
         maps_cross_check={"reputation_silence": True},
@@ -423,7 +423,7 @@ def test_spanish_trust_and_reputation_cues_prevent_false_zero_trust():
     es_body = "Abogados de inmigración en Austin. Lea nuestros testimonios y reseñas de clientes."
     es_html = "<html lang='es'><body><section><h2>Testimonios y Reseñas</h2></section></body></html>"
 
-    cross = auditor.cross_check_maps_vs_site(
+    cross = auditor_probes.cross_check_maps_vs_site(
         {"business_name": "Lisinski Law Firm", "website_url": "https://lisinskifirm.com", "rating": 4.9, "review_count": 427},
         title="Lisinski Law",
         h1_text="Unimos Familias",
@@ -436,4 +436,4 @@ def test_spanish_trust_and_reputation_cues_prevent_false_zero_trust():
 
     # Confirm trust_keywords includes localized cues used by V4_SITE_METRICS_JS
     trust_kws = {str(k).lower() for k in cfg.get("auditor", {}).get("trust_keywords", [])}
-    assert any(tok in es_body.lower() for tok in trust_kws) or "reseñas" in auditor._REPUTATION_CUES
+    assert any(tok in es_body.lower() for tok in trust_kws) or "reseñas" in auditor_probes._REPUTATION_CUES

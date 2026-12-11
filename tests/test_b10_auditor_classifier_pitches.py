@@ -4,7 +4,7 @@ import os
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from core import auditor, database
+from core import auditor, auditor_gate0, auditor_probes, database
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
@@ -28,7 +28,7 @@ def test_p1_m08_consecutive_audits_no_self_poisoning():
     }
 
     # Second audit finds NO on-site widget
-    wa_url, is_active, source = auditor.extract_whatsapp_info(
+    wa_url, is_active, source = auditor_probes.extract_whatsapp_info(
         [], "<html><body>No Widget</body></html>", lead_after_first_audit["clean_phone"], "Mobile"
     )
     assert not is_active
@@ -92,7 +92,7 @@ def test_p1_m12_should_preserve_status():
     """Verify _should_preserve_status correctly preserves outreach/manual statuses and allows automated disqualifications to re-evaluate."""
     # Active pipeline statuses must always be preserved
     for st in ("contacted", "replied", "won", "lost", "deferred"):
-        assert auditor._should_preserve_status({"status": st}) is True
+        assert auditor_gate0._should_preserve_status({"status": st}) is True
 
     # Automated disqualifications should NOT be preserved (they should re-evaluate on --re-audit)
     auto_reasons = [
@@ -102,27 +102,27 @@ def test_p1_m12_should_preserve_status():
     ]
     for r in auto_reasons:
         lead = {"status": "disqualified", "status_reason": r}
-        assert auditor._should_preserve_status(lead) is False
+        assert auditor_gate0._should_preserve_status(lead) is False
 
     # Manually triaged disqualifications MUST be preserved
-    assert auditor._should_preserve_status({
+    assert auditor_gate0._should_preserve_status({
         "status": "disqualified",
         "status_reason": "Manually disqualified: Out of business"
     }) is True
 
-    assert auditor._should_preserve_status({
+    assert auditor_gate0._should_preserve_status({
         "status": "disqualified",
         "status_reason": "Healthy Website (No Conversion Opportunity)",
         "manual_notes": "[reviewed] operator verified competitor"
     }) is True
 
-    assert auditor._should_preserve_status({
+    assert auditor_gate0._should_preserve_status({
         "status": "disqualified",
         "status_reason": "Custom operator rejection reason"
     }) is True
 
     # Normal new lead
-    assert auditor._should_preserve_status({"status": "new"}) is False
+    assert auditor_gate0._should_preserve_status({"status": "new"}) is False
 
 
 @pytest.mark.asyncio

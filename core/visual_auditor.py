@@ -16,7 +16,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, database, v4_classifier, v4_outreach
+from core import auditor_gate0, database, v4_classifier, v4_outreach
 
 
 def _load_default_visual_audit() -> Dict[str, Any]:
@@ -104,7 +104,7 @@ def is_eligible_for_v4_visual_audit(
     if va_cfg.get("skip_chains", True) and bool(lead.get("is_chain")) is True:
         return _res(False, "corporate_chain")
 
-    contact_res = auditor.is_contact_eligible(lead, cfg)
+    contact_res = auditor_gate0.is_contact_eligible(lead, cfg)
     ch = str(contact_res.get("channel") or "none")
     if not contact_res.get("eligible") and not force:
         return _res(False, str(contact_res.get("reason") or "contact_ineligible"))

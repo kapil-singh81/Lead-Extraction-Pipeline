@@ -12,7 +12,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor, database
+from core import auditor, auditor_capture, database
 
 
 def _load_config():
@@ -85,24 +85,24 @@ def test_is_blank_image_bytes_fallback_and_pillow_branches(monkeypatch):
 
     # Fallback path (or non-PIL bytes): blank JPEG header < 4500B vs textured >= 4500B vs mock bytes
     monkeypatch.setitem(sys.modules, "PIL", None)
-    assert auditor._is_blank_image_bytes(b"", cfg)["is_blank"] is True
-    assert auditor._is_blank_image_bytes(_blank_jpeg_bytes(), cfg)["is_blank"] is True
-    assert auditor._is_blank_image_bytes(_textured_jpeg_bytes(), cfg)["is_blank"] is False
-    mock_res = auditor._is_blank_image_bytes(b"fake", cfg)
+    assert auditor_capture._is_blank_image_bytes(b"", cfg)["is_blank"] is True
+    assert auditor_capture._is_blank_image_bytes(_blank_jpeg_bytes(), cfg)["is_blank"] is True
+    assert auditor_capture._is_blank_image_bytes(_textured_jpeg_bytes(), cfg)["is_blank"] is False
+    mock_res = auditor_capture._is_blank_image_bytes(b"fake", cfg)
     assert mock_res["is_blank"] is False
     assert mock_res["reason"] == "ok_fallback"
 
     # Pillow statistical path: solid white 390x844 -> is_blank=True
     solid_pixels = [(255, 255, 255)] * (64 * 64)
     _install_fake_pil(monkeypatch, 390, 844, [0.0, 0.0, 0.0], solid_pixels)
-    solid_res = auditor._is_blank_image_bytes(b"fake-solid-jpeg", cfg)
+    solid_res = auditor_capture._is_blank_image_bytes(b"fake-solid-jpeg", cfg)
     assert solid_res["is_blank"] is True
     assert solid_res["reason"] == "low_stddev"
 
     # Pillow statistical path: multi-color textured 390x844 -> is_blank=False
     varied_pixels = [((i * 37) % 256, (i * 73) % 256, (i * 19) % 256) for i in range(64 * 64)]
     _install_fake_pil(monkeypatch, 390, 844, [42.0, 38.0, 44.0], varied_pixels)
-    rich_res = auditor._is_blank_image_bytes(b"fake-rich-jpeg", cfg)
+    rich_res = auditor_capture._is_blank_image_bytes(b"fake-rich-jpeg", cfg)
     assert rich_res["is_blank"] is False
     assert rich_res["reason"] == "ok"
 
@@ -111,18 +111,18 @@ def test_crop_image_bytes_to_max_height(monkeypatch):
     # Without Pillow -> returns unchanged
     monkeypatch.setitem(sys.modules, "PIL", None)
     raw = _textured_jpeg_bytes()
-    assert auditor._crop_image_bytes_to_max_height(raw, 3600, quality=80) == raw
+    assert auditor_capture._crop_image_bytes_to_max_height(raw, 3600, quality=80) == raw
 
     # With Pillow: tall 1280x6000 cropped to 1280x3600
     crop_calls, save_calls = _install_fake_pil(monkeypatch, 1280, 6000, [10.0, 10.0, 10.0], [])
-    cropped = auditor._crop_image_bytes_to_max_height(b"tall-img", 3600, quality=80)
+    cropped = auditor_capture._crop_image_bytes_to_max_height(b"tall-img", 3600, quality=80)
     assert crop_calls == [(0, 0, 1280, 3600)]
     assert save_calls == [("JPEG", 80, 1280, 3600)]
     assert cropped == b"CROPPED:1280x3600"
 
     # With Pillow: short 1280x1400 left unchanged
     crop_calls_short, _ = _install_fake_pil(monkeypatch, 1280, 1400, [10.0, 10.0, 10.0], [])
-    short_out = auditor._crop_image_bytes_to_max_height(b"short-img", 3600, quality=80)
+    short_out = auditor_capture._crop_image_bytes_to_max_height(b"short-img", 3600, quality=80)
     assert crop_calls_short == []
     assert short_out == b"short-img"
 
@@ -239,7 +239,7 @@ async def test_capture_desktop_capped_screenshot_scroll_clamp_and_cleanup(tmp_pa
     out_file = str(tmp_path / "shots" / "lead_7_desktop.jpg")
 
     # Guardrail: browser=None returns None cleanly
-    assert await auditor._capture_desktop_capped_screenshot(None, "https://x.com", out_file, cfg) is None
+    assert await auditor_capture._capture_desktop_capped_screenshot(None, "https://x.com", out_file, cfg) is None
 
     crop_calls, _ = _install_fake_pil(monkeypatch, 1280, 5200, [25.0, 25.0, 25.0], [(i % 256, 50, 100) for i in range(64 * 64)])
 
@@ -265,7 +265,7 @@ async def test_capture_desktop_capped_screenshot_scroll_clamp_and_cleanup(tmp_pa
     mock_browser = MagicMock()
     mock_browser.new_context = AsyncMock(return_value=mock_desktop_ctx)
 
-    saved = await auditor._capture_desktop_capped_screenshot(mock_browser, "https://clinic.example.com", out_file, cfg)
+    saved = await auditor_capture._capture_desktop_capped_screenshot(mock_browser, "https://clinic.example.com", out_file, cfg)
     assert saved == out_file
     assert Path(out_file).exists()
     assert crop_calls == [(0, 0, 1280, 3600)]
@@ -288,7 +288,7 @@ async def test_capture_desktop_capped_screenshot_scroll_clamp_and_cleanup(tmp_pa
     err_browser = MagicMock()
     err_browser.new_context = AsyncMock(return_value=err_ctx)
 
-    assert await auditor._capture_desktop_capped_screenshot(err_browser, "https://fail.example.com", out_file, cfg) is None
+    assert await auditor_capture._capture_desktop_capped_screenshot(err_browser, "https://fail.example.com", out_file, cfg) is None
     err_page.close.assert_awaited_once()
     err_ctx.close.assert_awaited_once()
 
@@ -330,7 +330,7 @@ async def test_dismiss_common_overlays_bounded_and_resilient():
     mock_page = MagicMock()
     mock_page.locator = fake_locator
 
-    dismissed = await auditor._dismiss_common_overlays(mock_page, cfg)
+    dismissed = await auditor_capture._dismiss_common_overlays(mock_page, cfg)
     assert dismissed == 2
     assert clicks_log == ["Accept All", "Close"]
 

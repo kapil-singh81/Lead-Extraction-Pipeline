@@ -19,16 +19,41 @@ import requests
 from core.auditor_gate0 import PROJECT_ROOT, _extract_host, _extract_indian_10_digit_mobile, decode_cloudflare_email
 
 
+def _union_list(base_vals: Any, *extra_lists: Any, strip_at: bool = False) -> List[str]:
+    seen, out = set(), []
+    for seq in (base_vals, *extra_lists):
+        for item in (seq or []):
+            s = str(item or "").strip().lower()
+            s = s.rstrip("@") if strip_at else s
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
+
+
+def _apply_shared_cfg_unions(merged: Dict[str, Any], root_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    app_cfg = root_cfg.get("app") or {}
+    email_cfg = root_cfg.get("v3_email_sender") or {}
+    aud_cfg = root_cfg.get("auditor") or {}
+    merged["excluded_local_parts"] = _union_list(merged.get("excluded_local_parts"), email_cfg.get("blocked_local_prefixes"), strip_at=True)
+    merged["excluded_domains"] = _union_list(merged.get("excluded_domains"), app_cfg.get("excluded_domains"), email_cfg.get("blocked_domains"))
+    merged["general_role_prefixes"] = _union_list(merged.get("general_role_prefixes"), aud_cfg.get("generic_email_prefixes"), strip_at=True)
+    if not merged.get("agency_credit_keywords"):
+        merged["agency_credit_keywords"] = _union_list(aud_cfg.get("agency_credit_patterns"))
+    return merged
+
+
 def _load_default_contact_enrichment() -> Dict[str, Any]:
     fallback: Dict[str, Any] = {
-        "enabled": True, "upgrade_generic_email_on_subpages": True, "max_subpages": 2,
+        "upgrade_generic_email_on_subpages": True, "max_subpages": 2,
         "subpage_timeout_sec": 5.0, "mx_check_enabled": True, "mx_timeout_sec": 3.0, "max_stored_candidates": 8,
     }
     try:
         with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
-            raw = (json.load(f) or {}).get("v4_contact_enrichment")
+            root = json.load(f) or {}
+            raw = root.get("v4_contact_enrichment")
             if isinstance(raw, dict):
-                return raw
+                return _apply_shared_cfg_unions(dict(raw), root)
     except Exception:
         pass
     return fallback
@@ -70,16 +95,17 @@ def clear_mx_cache() -> None:
 def get_v4_contact_enrichment_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Deep-merges config['v4_contact_enrichment'] onto DEFAULT_V4_CONTACT_ENRICHMENT safely."""
     merged = copy.deepcopy(DEFAULT_V4_CONTACT_ENRICHMENT)
-    if not isinstance(raw := (config or {}).get("v4_contact_enrichment"), dict):
+    if not isinstance(config, dict):
         return merged
-    for key, val in raw.items():
-        if isinstance(val, list):
-            merged[key] = list(val)
-        elif isinstance(val, dict) and isinstance(merged.get(key), dict):
-            merged[key].update(val)
-        elif val is not None:
-            merged[key] = val
-    return merged
+    if isinstance(raw := config.get("v4_contact_enrichment"), dict):
+        for key, val in raw.items():
+            if isinstance(val, list):
+                merged[key] = list(val)
+            elif isinstance(val, dict) and isinstance(merged.get(key), dict):
+                merged[key].update(val)
+            elif val is not None:
+                merged[key] = val
+    return _apply_shared_cfg_unions(merged, config) if any(k in config for k in ("app", "v3_email_sender", "auditor")) else merged
 
 
 def _cfg_set(cfg: Dict[str, Any], key: str) -> Set[str]:
@@ -121,17 +147,13 @@ def _strip_script_and_style_tags(html: str, *, preserve_offsets: bool = False) -
 
 def is_valid_email_syntax(email: str) -> bool:
     """Strict ASCII syntax validator rejecting whitespace, consecutive dots, missing TLD, or asset extensions."""
-    if not isinstance(email, str):
-        return False
-    cleaned = email.strip()
-    if not cleaned or len(cleaned) > 254 or any(ch.isspace() for ch in cleaned):
+    if not isinstance(email, str) or not (cleaned := email.strip()) or len(cleaned) > 254 or any(c.isspace() for c in cleaned):
         return False
     try:
         cleaned.encode("ascii")
     except UnicodeEncodeError:
         return False
-    low = cleaned.lower()
-    if any(low.endswith(ext) for ext in _ASSET_EXTENSIONS) or not _STRICT_EMAIL_RE.match(cleaned):
+    if any(cleaned.lower().endswith(ext) for ext in _ASSET_EXTENSIONS) or not _STRICT_EMAIL_RE.match(cleaned):
         return False
     local, domain = cleaned.split("@", 1)
     if not local or len(local) > 64 or any(p.startswith(".") or p.endswith(".") or ".." in p for p in (local, domain)):
@@ -142,10 +164,7 @@ def is_valid_email_syntax(email: str) -> bool:
 
 def decode_cloudflare_cfemail(hex_str: str) -> Optional[str]:
     """Decodes Cloudflare XOR email obfuscation hex string with strict syntax validation."""
-    if not isinstance(hex_str, str):
-        return None
-    decoded = decode_cloudflare_email(re.sub(r"\s+", "", hex_str.strip()))
-    if not decoded:
+    if not isinstance(hex_str, str) or not (decoded := decode_cloudflare_email(re.sub(r"\s+", "", hex_str.strip()))):
         return None
     if decoded.lower().startswith("mailto:"):
         decoded = decoded[7:]
@@ -155,9 +174,10 @@ def decode_cloudflare_cfemail(hex_str: str) -> Optional[str]:
 
 def _is_excluded_local_part(local: str, excluded_local_parts: Set[str]) -> bool:
     low = (local or "").strip().lower()
-    if not low or low in excluded_local_parts:
-        return True
-    return any(low.startswith((f"{lp}-", f"{lp}_", f"{lp}.", f"{lp}+")) or (len(lp) >= 6 and low.startswith(lp)) for lp in excluded_local_parts)
+    return not low or low in excluded_local_parts or any(
+        low.startswith((f"{lp}-", f"{lp}_", f"{lp}.", f"{lp}+")) or (len(lp) >= 6 and low.startswith(lp))
+        for lp in excluded_local_parts
+    )
 
 
 def _is_excluded_domain(domain: str, excluded_domains: Set[str]) -> bool:
@@ -168,16 +188,11 @@ def _is_excluded_domain(domain: str, excluded_domains: Set[str]) -> bool:
     return dom_low in excluded_domains or dom_root in excluded_domains or any(dom_low.endswith(f".{ed}") for ed in excluded_domains)
 
 
-def _strip_tags_compact(snippet: str) -> str:
-    return re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", snippet or ""))).strip().lower()
-
-
 def _collect_json_ld_emails(node: Any, out: List[str]) -> None:
     if isinstance(node, dict):
         for k, v in node.items():
             if str(k).strip().lower() == "email":
-                vals = [v] if isinstance(v, str) else (v if isinstance(v, list) else [])
-                out.extend(x.strip() for x in vals if isinstance(x, str) and x.strip())
+                out.extend(x.strip() for x in (v if isinstance(v, list) else [v]) if isinstance(x, str) and x.strip())
             elif isinstance(v, (dict, list)):
                 _collect_json_ld_emails(v, out)
     elif isinstance(node, list):
@@ -198,31 +213,23 @@ def extract_emails_from_html(
     agency_keywords = [str(x).strip().lower() for x in (cfg.get("agency_credit_keywords") or []) if str(x).strip()]
     agency_roots = {r for d in (agency_domains or set()) if (r := extract_registrable_domain(d) or _extract_host(d, allow_bare=True))}
     site_root = extract_registrable_domain(website_url)
-
     raw_hits: List[Tuple[str, str, int, int, str]] = []
 
     def _add_split(val: str, method: str, start: int, end: int, basis: str) -> None:
         clean = val.split("?")[0].strip()
-        if clean.lower().startswith("mailto:"):
-            clean = clean[7:].strip()
-        for piece in re.split(r"[,;]+", clean):
-            if piece.strip():
-                raw_hits.append((piece.strip(), method, start, end, basis))
+        clean = clean[7:].strip() if clean.lower().startswith("mailto:") else clean
+        raw_hits.extend((p.strip(), method, start, end, basis) for p in re.split(r"[,;]+", clean) if p.strip())
 
     for m in re.finditer(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html, flags=re.IGNORECASE | re.DOTALL):
-        if block := m.group(1).strip():
-            try:
-                parsed_json = json.loads(block)
-            except Exception:
-                continue
+        try:
             vals: List[str] = []
-            _collect_json_ld_emails(parsed_json, vals)
+            _collect_json_ld_emails(json.loads(m.group(1).strip()), vals)
             for v in vals:
                 _add_split(v, "json_ld", m.start(), m.end(), html)
-
+        except Exception:
+            continue
     for m in re.finditer(r'href\s*=\s*["\']\s*mailto:([^"\'>]+)', html, flags=re.IGNORECASE):
         _add_split(unquote(html_lib.unescape(m.group(1))), "mailto", m.start(), m.end(), html)
-
     for cf_pat in (r'data-cfemail\s*=\s*["\']([0-9a-fA-F]+)["\']', r'/cdn-cgi/l/email-protection#([0-9a-fA-F]+)'):
         for m in re.finditer(cf_pat, html, flags=re.IGNORECASE):
             if decoded := decode_cloudflare_cfemail(m.group(1)):
@@ -233,17 +240,14 @@ def extract_emails_from_html(
         for m in pat.finditer(unescaped):
             dom_norm = re.sub(r"\s+", "", _DOT_TOKEN_RE.sub(".", m.group(2).strip())).strip(".")
             raw_hits.append((f"{m.group(1).strip()}@{dom_norm}", "obfuscated_text", m.start(), m.end(), unescaped))
-    for m in _PLAIN_EMAIL_SCAN_RE.finditer(unescaped):
-        raw_hits.append((m.group(0), "html_text", m.start(), m.end(), unescaped))
+    raw_hits.extend((m.group(0), "html_text", m.start(), m.end(), unescaped) for m in _PLAIN_EMAIL_SCAN_RE.finditer(unescaped))
 
     accepted: Dict[str, Dict[str, Any]] = {}
-    tainted_agency: Set[str] = set()
-    rejected: List[Dict[str, str]] = []
-    seen_rejected: Set[Tuple[str, str]] = set()
+    tainted_agency, rejected, seen_rejected = set(), [], set()
 
     def _reject(addr: str, reason: str) -> None:
-        if (key := (addr, reason)) not in seen_rejected:
-            seen_rejected.add(key)
+        if (addr, reason) not in seen_rejected:
+            seen_rejected.add((addr, reason))
             rejected.append({"email": addr, "reason": reason})
 
     for raw_email, method, start_pos, end_pos, basis_text in raw_hits:
@@ -264,19 +268,17 @@ def extract_emails_from_html(
         if _is_excluded_local_part(local, excluded_locals):
             _reject(cleaned, "excluded_local_part")
             continue
-
         email_root = extract_registrable_domain(domain)
         if not (site_root and email_root == site_root):
             if email_root in agency_roots or domain in agency_roots:
                 tainted_agency.add(cleaned)
                 _reject(cleaned, "agency_domain")
                 continue
-            window_text = _strip_tags_compact(basis_text[max(0, start_pos - 90) : min(len(basis_text), end_pos + 90)])
+            window_text = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", basis_text[max(0, start_pos - 90) : min(len(basis_text), end_pos + 90)]))).strip().lower()
             if any(kw in window_text for kw in agency_keywords):
                 tainted_agency.add(cleaned)
                 _reject(cleaned, "agency_credit_context")
                 continue
-
         if cleaned in tainted_agency:
             continue
         if (existing := accepted.get(cleaned)) is None:
@@ -284,7 +286,7 @@ def extract_emails_from_html(
         elif _SOURCE_METHOD_PRIORITY.get(method, 99) < _SOURCE_METHOD_PRIORITY.get(existing["source_method"], 99):
             existing["source_method"] = method
 
-    return {"candidates": [item for addr, item in accepted.items() if addr not in tainted_agency], "rejected": rejected}
+    return {"candidates": [v for k, v in accepted.items() if k not in tainted_agency], "rejected": rejected}
 
 
 def _normalize_phone_digits_e164(raw_val: str, country_code: str = "") -> Optional[str]:
@@ -314,13 +316,11 @@ def extract_direct_phones_from_html(html: str, country_code: str = "", source_pa
     """Extracts direct WhatsApp links, tel: numbers, and Indian 10-digit mobile numbers from HTML."""
     if not html or not isinstance(html, str):
         return {"whatsapp_numbers": [], "tel_numbers": [], "in_mobile_numbers": [], "source_page": source_page}
-
     wa_numbers, tel_numbers, in_mobiles = [], [], []
 
     def _add_wa(raw_digits: str) -> None:
         digits = re.sub(r"\D", "", raw_digits)
-        norm = _normalize_phone_digits_e164(f"+{digits}", country_code=country_code) or (_normalize_phone_digits_e164(digits, country_code=country_code) if len(digits) >= 8 else None)
-        if norm:
+        if norm := (_normalize_phone_digits_e164(f"+{digits}", country_code=country_code) or (_normalize_phone_digits_e164(digits, country_code=country_code) if len(digits) >= 8 else None)):
             _dedup_extend(wa_numbers, [norm])
 
     for m in re.finditer(r'(?:https?:|href\s*=\s*["\'](?:https?:)?)//(?:www\.)?wa\.me/(\+?\d[\d\-]{7,16})(?:[/?#"\'\s<]|$)', html, flags=re.IGNORECASE):
@@ -330,45 +330,38 @@ def extract_direct_phones_from_html(html: str, country_code: str = "", source_pa
             if len(d := re.sub(r"\D", "", p_val)) >= 8:
                 _add_wa(d)
     for m in re.finditer(r'href\s*=\s*["\']\s*tel:([^"\'>]+)', html, flags=re.IGNORECASE):
-        raw_tel = unquote(html_lib.unescape(m.group(1))).split(";")[0].split("?")[0].strip()
-        if norm := _normalize_phone_digits_e164(raw_tel, country_code=country_code):
+        if norm := _normalize_phone_digits_e164(unquote(html_lib.unescape(m.group(1))).split(";")[0].split("?")[0].strip(), country_code=country_code):
             _dedup_extend(tel_numbers, [norm])
 
     visible_text = re.sub(r"<[^>]+>", " ", html_lib.unescape(_strip_script_and_style_tags(html)))
     has_in = str(country_code or "").strip().upper() == "IN" or "+91" in visible_text or any(n.startswith("+91") for n in wa_numbers + tel_numbers)
-    in_pats = [r"\+91[\s.-]?([6-9]\d{4}[\s.-]?\d{5})\b"] + ([r"(?<!\d)([6-9]\d{4}[\s.-]?\d{5})(?!\d)"] if has_in else [])
-    for pat in in_pats:
+    for pat in ([r"\+91[\s.-]?([6-9]\d{4}[\s.-]?\d{5})\b"] + ([r"(?<!\d)([6-9]\d{4}[\s.-]?\d{5})(?!\d)"] if has_in else [])):
         for m in re.finditer(pat, visible_text):
             if len(ten := re.sub(r"\D", "", m.group(1))) == 10:
                 _dedup_extend(in_mobiles, [f"+91{ten}"])
-
     return {"whatsapp_numbers": wa_numbers, "tel_numbers": tel_numbers, "in_mobile_numbers": in_mobiles, "source_page": source_page}
 
 
 def classify_email_tier(email: str, website_url: str = "", config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Classifies a single email into Tier 1 (named) through Tier 4 (freemail backup)."""
     cfg = get_v4_contact_enrichment_cfg(config)
-    email_clean = str(email or "").strip().lower()
-    site_root = extract_registrable_domain(website_url)
+    email_clean, site_root = str(email or "").strip().lower(), extract_registrable_domain(website_url)
     if "@" not in email_clean:
         return {"email": email_clean, "tier": 4, "tier_label": "freemail_backup", "is_business_domain": False, "is_freemail": False, "email_root": "", "site_root": site_root}
-
     local_part, domain = email_clean.split("@", 1)
     email_root = extract_registrable_domain(domain)
     is_biz = bool(site_root and email_root == site_root)
     freemail_set = _cfg_set(cfg, "freemail_domains")
     is_freemail = domain in freemail_set or email_root in freemail_set
-
     if is_freemail:
-        tier, tier_label = 4, "freemail_backup"
+        tier, label = 4, "freemail_backup"
     elif is_biz and local_part in _cfg_set(cfg, "leadership_role_prefixes"):
-        tier, tier_label = 2, "leadership_or_booking"
+        tier, label = 2, "leadership_or_booking"
     elif is_biz and local_part not in _cfg_set(cfg, "general_role_prefixes"):
-        tier, tier_label = 1, "named_business"
+        tier, label = 1, "named_business"
     else:
-        tier, tier_label = 3, "general_business_role"
-
-    return {"email": email_clean, "tier": tier, "tier_label": tier_label, "is_business_domain": is_biz, "is_freemail": is_freemail, "email_root": email_root, "site_root": site_root}
+        tier, label = 3, "general_business_role"
+    return {"email": email_clean, "tier": tier, "tier_label": label, "is_business_domain": is_biz, "is_freemail": is_freemail, "email_root": email_root, "site_root": site_root}
 
 
 def rank_email_candidates(candidates: List[Dict[str, Any]], website_url: str = "", config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -381,19 +374,14 @@ def rank_email_candidates(candidates: List[Dict[str, Any]], website_url: str = "
 
     for item in (candidates or []):
         raw_entry = {"email": item, "source_method": "html_text", "source_page": "homepage"} if isinstance(item, str) else (dict(item) if isinstance(item, dict) else None)
-        if raw_entry is None:
-            rejected_count += 1
-            continue
-        email_clean = str(raw_entry.get("email") or "").strip().lower()
-        if not email_clean or not is_valid_email_syntax(email_clean):
+        email_clean = str((raw_entry or {}).get("email") or "").strip().lower()
+        if raw_entry is None or not is_valid_email_syntax(email_clean):
             rejected_count += 1
             continue
         local, domain = email_clean.split("@", 1)
-        mx_status = str(raw_entry.get("mx_status") or "").strip().lower()
-        if _is_excluded_local_part(local, excluded_locals) or _is_excluded_domain(domain, excluded_domains) or mx_status == "no_mx_dead":
+        if _is_excluded_local_part(local, excluded_locals) or _is_excluded_domain(domain, excluded_domains) or str(raw_entry.get("mx_status") or "").strip().lower() == "no_mx_dead":
             rejected_count += 1
             continue
-
         method = str(raw_entry.get("source_method") or "html_text").strip().lower()
         if (existing := deduped.get(email_clean)) is None:
             deduped[email_clean] = {**raw_entry, "email": email_clean, "source_method": method}
@@ -405,15 +393,16 @@ def rank_email_candidates(candidates: List[Dict[str, Any]], website_url: str = "
             if not existing.get("mx_status") and raw_entry.get("mx_status"):
                 existing["mx_status"] = raw_entry["mx_status"]
 
-    annotated = [{**entry, **classify_email_tier(email_clean, website_url=website_url, config=cfg)} for email_clean, entry in deduped.items()]
-    annotated.sort(key=lambda c: (
-        int(c.get("tier", 4)), 0 if c.get("is_business_domain") else 1,
-        0 if str(c.get("mx_status") or "").strip().lower() == "valid_mx" else 1,
-        _SOURCE_METHOD_PRIORITY.get(str(c.get("source_method") or "").strip().lower(), 5), str(c.get("email") or ""),
-    ))
+    annotated = sorted(
+        ({**entry, **classify_email_tier(email_clean, website_url=website_url, config=cfg)} for email_clean, entry in deduped.items()),
+        key=lambda c: (
+            int(c.get("tier", 4)), 0 if c.get("is_business_domain") else 1,
+            0 if str(c.get("mx_status") or "").strip().lower() == "valid_mx" else 1,
+            _SOURCE_METHOD_PRIORITY.get(str(c.get("source_method") or "").strip().lower(), 5), str(c.get("email") or ""),
+        ),
+    )
     best = annotated[0] if annotated else None
-    best_email = best["email"] if best else None
-    best_tier = best["tier"] if best else None
+    best_email, best_tier = (best["email"], best["tier"]) if best else (None, None)
     return {
         "best_email": best_email, "best_tier": best_tier, "best_tier_label": best["tier_label"] if best else None,
         "needs_subpage_upgrade": (best_email is None) or (bool(cfg.get("upgrade_generic_email_on_subpages", True)) and best_tier >= 3),
@@ -431,10 +420,8 @@ class _AnchorLinkParser(HTMLParser):
         self._text_parts: List[str] = []
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        if tag.lower() == "a":
-            href = {k.lower(): (v or "") for k, v in attrs if k}.get("href", "").strip()
-            if href:
-                self._active_href, self._text_parts = href, []
+        if tag.lower() == "a" and (href := {k.lower(): (v or "") for k, v in attrs if k}.get("href", "").strip()):
+            self._active_href, self._text_parts = href, []
 
     def handle_data(self, data: str) -> None:
         if self._active_href is not None and data:
@@ -480,48 +467,34 @@ def select_enrichment_subpages(homepage_html: str, website_url: str, config: Opt
             continue
         if (path_clean == "/" and not parts.query) or path_clean.lower().endswith(_NON_HTML_SUBPAGE_EXTS):
             continue
-
         norm_url = urlunsplit((parts.scheme.lower(), parts.netloc.lower(), "" if path_clean == "/" else path_clean, parts.query, ""))
         segments = [seg.lower() for seg in path_clean.split("/") if seg]
-        seg_tokens = {
-            tok for seg in segments
-            for base in (re.sub(r"\.[a-z0-9]{1,5}$", "", seg),)
-            for tok in ([base] + re.split(r"[-_]+", base)) if tok
-        }
+        seg_tokens = {tok for seg in segments for base in (re.sub(r"\.[a-z0-9]{1,5}$", "", seg),) for tok in ([base] + re.split(r"[-_]+", base)) if tok}
 
         matched_kw = next((kw for kw in raw_keywords if kw in seg_tokens or any(kw in seg for seg in segments)), None)
         matched_via_path = matched_kw is not None
         if matched_kw is None and anchor_text and len(anchor_text) <= 40:
             text_low = anchor_text.lower()
             text_tokens = set(re.findall(r"[a-z0-9-]+", text_low))
-            matched_kw = min(
-                (kw for kw in raw_keywords if kw in text_tokens or (len(kw) >= 4 and re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text_low))),
-                key=lambda k: kw_order[k], default=None,
-            )
+            matched_kw = min((kw for kw in raw_keywords if kw in text_tokens or (len(kw) >= 4 and re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text_low))), key=lambda k: kw_order[k], default=None)
         if matched_kw is None:
             continue
-
-        intent_rank = 0 if matched_kw in primary_kws else (1 if matched_kw in secondary_kws else 2)
-        sort_key = (intent_rank, 0 if matched_via_path else 1, len(segments), len(norm_url), norm_url)
+        sort_key = (0 if matched_kw in primary_kws else (1 if matched_kw in secondary_kws else 2), 0 if matched_via_path else 1, len(segments), len(norm_url), norm_url)
         if norm_url not in candidates_by_url or sort_key < candidates_by_url[norm_url]:
             candidates_by_url[norm_url] = sort_key
-
     return [url for url, _ in sorted(candidates_by_url.items(), key=lambda kv: kv[1])[:max_subpages]]
 
 
 def _call_http_get(http_get: Optional[Callable[..., Any]], url: str, timeout_sec: float) -> Any:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    kwargs = {
+        "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"},
+        "timeout": timeout_sec, "allow_redirects": True,
     }
-    kwargs = {"headers": headers, "timeout": timeout_sec, "allow_redirects": True}
     if http_get is None:
         return requests.get(url, **kwargs)
     try:
         params = inspect.signature(http_get).parameters
-        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-            return http_get(url, **kwargs)
-        return http_get(url, **{k: v for k, v in kwargs.items() if k in params})
+        return http_get(url, **(kwargs if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()) else {k: v for k, v in kwargs.items() if k in params}))
     except (TypeError, ValueError):
         return http_get(url, timeout=timeout_sec)
 
@@ -545,10 +518,8 @@ def fetch_subpage_html(url: str, website_url: str = "", timeout_sec: float = 5.0
         text = getattr(resp, "text", None)
         if text is None:
             content = getattr(resp, "content", None)
-            if not isinstance(content, (bytes, bytearray)):
-                return None
-            text = content.decode("utf-8", errors="replace")
-        return (text if isinstance(text, str) else str(text))[:1_000_000]
+            text = content.decode("utf-8", errors="replace") if isinstance(content, (bytes, bytearray)) else None
+        return (text if isinstance(text, str) else str(text))[:1_000_000] if text is not None else None
     except Exception:
         return None
 
@@ -565,8 +536,7 @@ def check_domain_mx(
     if not cfg.get("mx_check_enabled", True):
         return "check_skipped"
 
-    use_global = cache is None
-    target_cache = _MX_CACHE if use_global else cache
+    use_global, target_cache = cache is None, _MX_CACHE if cache is None else cache
     if use_global:
         with _MX_CACHE_LOCK:
             if dom in target_cache:
@@ -586,12 +556,9 @@ def check_domain_mx(
     try:
         import dns.exception  # type: ignore
         import dns.resolver  # type: ignore
-        dns_ok = True
-        dead_excs: Tuple[type, ...] = (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, LookupError)
-        transient_excs: Tuple[type, ...] = (dns.resolver.LifetimeTimeout, dns.exception.Timeout, dns.resolver.NoNameservers, TimeoutError)
+        dns_ok, dead_excs, transient_excs = True, (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, LookupError), (dns.resolver.LifetimeTimeout, dns.exception.Timeout, dns.resolver.NoNameservers, TimeoutError)
     except ImportError:
-        dns_ok, dns = False, None  # type: ignore
-        dead_excs, transient_excs = (LookupError,), (TimeoutError,)
+        dns_ok, dns, dead_excs, transient_excs = False, None, (LookupError,), (TimeoutError,)  # type: ignore
 
     try:
         if resolver_fn is not None:
@@ -606,11 +573,10 @@ def check_domain_mx(
         return "check_skipped"
     except dead_excs:
         return _store("no_mx_dead")
-    except ValueError as val_err:
-        return _store("no_mx_dead") if "no_mx" in str(val_err).lower() else "check_skipped"
+    except ValueError as err:
+        return _store("no_mx_dead") if "no_mx" in str(err).lower() else "check_skipped"
     except Exception:
         return "check_skipped"
-
     return _store("valid_mx" if any(str(ex or "").strip() not in {"", "."} for ex in (exchanges or [])) else "no_mx_dead")
 
 
@@ -623,17 +589,17 @@ def enrich_lead_contacts(
     """Runs deep homepage extraction, bounded subpage upgrade/phone recovery, and cached DNS MX verification."""
     cfg = get_v4_contact_enrichment_cfg(config)
     ld = lead if isinstance(lead, dict) else {}
-    target_url = str(website_url or ld.get("website_url") or "").strip()
-    cc = _norm_country(ld)
+    target_url, cc = str(website_url or ld.get("website_url") or "").strip(), _norm_country(ld)
 
     hp_extract = extract_emails_from_html(homepage_html or "", source_page="homepage", website_url=target_url, agency_domains=agency_domains, config=cfg)
-    all_candidates: List[Dict[str, Any]] = list(hp_extract["candidates"])
+    all_candidates = list(hp_extract["candidates"]) + [
+        {"email": v, "source_page": "existing_lead", "source_method": "existing_lead"}
+        for field in ("dm_email", "generic_email", "email")
+        if (v := str(ld.get(field) or "").strip().lower()) and is_valid_email_syntax(v)
+    ]
     html_rejected = len(hp_extract["rejected"])
-    for field in ("dm_email", "generic_email", "email"):
-        if (val := str(ld.get(field) or "").strip().lower()) and is_valid_email_syntax(val):
-            all_candidates.append({"email": val, "source_page": "existing_lead", "source_method": "existing_lead"})
-
     wa_nums, in_mobiles, tel_nums = [], [], []
+
     def _merge_phones(res: Dict[str, Any]) -> None:
         _dedup_extend(wa_nums, res.get("whatsapp_numbers") or [])
         _dedup_extend(in_mobiles, res.get("in_mobile_numbers") or [])
@@ -641,13 +607,11 @@ def enrich_lead_contacts(
 
     _merge_phones(extract_direct_phones_from_html(homepage_html or "", country_code=cc, source_page="homepage"))
     hp_rank = rank_email_candidates(all_candidates, website_url=target_url, config=cfg)
-    init_email, init_tier = hp_rank["best_email"], hp_rank["best_tier"]
-
-    subpages_fetched: List[str] = []
+    init_email, init_tier, subpages_fetched = hp_rank["best_email"], hp_rank["best_tier"], []
     has_existing_in = bool(ld.get("whatsapp_url")) or (cc == "IN" and _extract_indian_10_digit_mobile(ld.get("clean_phone")) is not None)
     needs_phone_crawl = (cc == "IN" and not (wa_nums or in_mobiles or has_existing_in)) or (not wa_nums and not tel_nums and not str(ld.get("clean_phone") or "").strip())
 
-    if bool(cfg.get("enabled", True)) and target_url and (hp_rank["needs_subpage_upgrade"] or needs_phone_crawl):
+    if target_url and (hp_rank["needs_subpage_upgrade"] or needs_phone_crawl):
         sub_timeout = float(cfg.get("subpage_timeout_sec", 5.0) or 5.0)
         for sub_url in select_enrichment_subpages(homepage_html or "", target_url, config=cfg, prefer_team_first=(init_email is not None)):
             if not (sub_html := fetch_subpage_html(sub_url, website_url=target_url, timeout_sec=sub_timeout, http_get=http_get)):
@@ -657,18 +621,15 @@ def enrich_lead_contacts(
             all_candidates.extend(sub_ext["candidates"])
             html_rejected += len(sub_ext["rejected"])
             _merge_phones(extract_direct_phones_from_html(sub_html, country_code=cc, source_page=sub_url))
-            cur_rank = rank_email_candidates(all_candidates, website_url=target_url, config=cfg)
-            if cur_rank["best_tier"] in (1, 2) and (not needs_phone_crawl or bool(wa_nums or in_mobiles or has_existing_in)):
+            if rank_email_candidates(all_candidates, website_url=target_url, config=cfg)["best_tier"] in (1, 2) and (not needs_phone_crawl or bool(wa_nums or in_mobiles or has_existing_in)):
                 break
 
     pre_mx_rank = rank_email_candidates(all_candidates, website_url=target_url, config=cfg)
-    mx_candidates = [dict(c) for c in pre_mx_rank["candidates"]]
-    dead_mx_emails: List[str] = []
+    mx_candidates, dead_mx_emails = [dict(c) for c in pre_mx_rank["candidates"]], []
     for cand in mx_candidates[:4]:
-        email_addr = cand["email"]
-        cand["mx_status"] = mx_status = check_domain_mx(email_addr.split("@", 1)[1], config=cfg, resolver_fn=mx_resolver, cache=mx_cache)
+        cand["mx_status"] = mx_status = check_domain_mx(cand["email"].split("@", 1)[1], config=cfg, resolver_fn=mx_resolver, cache=mx_cache)
         if mx_status == "no_mx_dead":
-            _dedup_extend(dead_mx_emails, [email_addr])
+            _dedup_extend(dead_mx_emails, [cand["email"]])
             continue
         break
 
@@ -687,17 +648,14 @@ def enrich_lead_contacts(
 
 def apply_enrichment_to_audit(lead: Dict[str, Any], audit_data: Dict[str, Any], enrichment_result: Dict[str, Any]) -> Dict[str, Any]:
     """Applies enrich_lead_contacts() output onto audit_data and returns merged effective_lead."""
-    ld = dict(lead) if isinstance(lead, dict) else {}
-    enrichment = enrichment_result if isinstance(enrichment_result, dict) else {}
+    ld, enrichment = (dict(lead) if isinstance(lead, dict) else {}), (enrichment_result if isinstance(enrichment_result, dict) else {})
     audit_data["contact_enrichment_json"] = json.dumps(enrichment, separators=(",", ":"))
-
     dead_mx = {str(e).strip().lower() for e in (enrichment.get("dead_mx_emails") or []) if str(e or "").strip()}
     for k in ("dm_email", "generic_email", "email"):
         if str(audit_data.get(k) or "").strip().lower() in dead_mx or str(ld.get(k) or "").strip().lower() in dead_mx:
             audit_data[k] = ""
 
-    best_email = str(enrichment.get("best_email") or "").strip().lower() or None
-    if best_email:
+    if best_email := (str(enrichment.get("best_email") or "").strip().lower() or None):
         if enrichment.get("best_tier") in (1, 2):
             audit_data["dm_email"] = audit_data["email"] = best_email
         else:
@@ -706,10 +664,8 @@ def apply_enrichment_to_audit(lead: Dict[str, Any], audit_data: Dict[str, Any], 
             if not str(audit_data.get("dm_email") or "").strip() and not (lead_dm and lead_dm.lower() not in dead_mx):
                 audit_data["email"] = best_email
 
-    rec_wa = str(enrichment.get("recovered_whatsapp") or "").strip()
-    rec_in_mobile = str(enrichment.get("recovered_in_mobile") or "").strip()
+    rec_wa, rec_in_mobile = str(enrichment.get("recovered_whatsapp") or "").strip(), str(enrichment.get("recovered_in_mobile") or "").strip()
     tel_numbers = (enrichment.get("direct_phones") or {}).get("tel_numbers") or []
-
     if rec_wa and (wa_digits := re.sub(r"\D", "", rec_wa)):
         existing_wa = str(audit_data.get("whatsapp_url") or ld.get("whatsapp_url") or "").strip()
         existing_src = str(audit_data.get("whatsapp_source") or ld.get("whatsapp_source") or "").strip().lower()

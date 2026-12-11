@@ -21,17 +21,14 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor
+from core import auditor_gate0
 from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 
 _SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,80}$")
-_KEY_ERROR_REASONS = frozenset({
-    "API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED",
-    "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED",
-})
+_KEY_ERROR_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED"})
 _DEFAULT_MODELS: Tuple[str, ...] = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 _DEFAULT_LIMITS: Dict[str, int] = {"max_subject_chars": 55, "max_initial_email_words": 115, "max_dm_words": 60, "max_followup_words": 65}
-_DEFAULT_PLAYBOOK_FALLBACK: Dict[str, str] = {
+_DEFAULT_PLAYBOOK: Dict[str, str] = {
     "cta_style": "concept",
     "day1_focus": "Website presentation or inquiry path can convert local visitors more clearly.",
     "followup1_focus": "Highlight another verified visitor friction or trust gap spotted on the site.",
@@ -39,12 +36,20 @@ _DEFAULT_PLAYBOOK_FALLBACK: Dict[str, str] = {
 }
 
 
+def _merge_jargon(root: Dict[str, Any], outreach_dict: Dict[str, Any]) -> List[str]:
+    vis_tokens = ((root.get("v4_auditor") or {}).get("visual_audit") or {}).get("jargon_tokens") or []
+    own_tokens = outreach_dict.get("jargon_tokens") or []
+    return list(dict.fromkeys(str(t).strip() for t in list(vis_tokens) + list(own_tokens) if str(t).strip()))
+
+
 def _load_root_v4_outreach_cfg() -> Dict[str, Any]:
     try:
         with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict) and isinstance(data.get("v4_outreach"), dict):
-            return copy.deepcopy(data["v4_outreach"])
+            root = json.load(f) or {}
+        if isinstance(raw := root.get("v4_outreach"), dict):
+            out = copy.deepcopy(raw)
+            out["jargon_tokens"] = _merge_jargon(root, out)
+            return out
     except Exception:
         pass
     return {}
@@ -58,9 +63,7 @@ class GeminiAPIError(Exception):
 
     def __init__(self, message: str, status_code: Optional[int] = None, error_reason: Optional[str] = None, is_key_error: bool = False) -> None:
         super().__init__(message)
-        self.status_code = status_code
-        self.error_reason = error_reason
-        self.is_key_error = is_key_error
+        self.status_code, self.error_reason, self.is_key_error = status_code, error_reason, is_key_error
 
 
 def _sanitize_secret_text(text: str, secrets: Optional[List[str]] = None) -> str:
@@ -73,20 +76,17 @@ def _sanitize_secret_text(text: str, secrets: Optional[List[str]] = None) -> str
 
 def load_gemini_api_keys(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     """Loads deduplicated Gemini API keys from GEMINI_API_KEYS, GEMINI_API_KEY, and *_1..N env vars."""
-    outreach_cfg = (cfg or {}).get("v4_outreach") or {}
-    keys_env = str(outreach_cfg.get("api_keys_env") or "GEMINI_API_KEYS").strip()
-    single_env = str(outreach_cfg.get("api_key_env") or "GEMINI_API_KEY").strip()
-
-    candidates = [tok.strip() for tok in os.environ.get(keys_env, "").split(",") if tok.strip()]
+    oc = (cfg or {}).get("v4_outreach") or {}
+    keys_env, single_env = str(oc.get("api_keys_env") or "GEMINI_API_KEYS").strip(), str(oc.get("api_key_env") or "GEMINI_API_KEY").strip()
+    candidates = [t.strip() for t in os.environ.get(keys_env, "").split(",") if t.strip()]
     if single_val := os.environ.get(single_env, "").strip():
         candidates.append(single_val)
-
     pat = re.compile(rf"^{re.escape(single_env)}_(\d+)$")
-    numbered = sorted(
-        ((int(m.group(1)), val.strip()) for k, val in os.environ.items() if (m := pat.match(k)) and val and val.strip()),
-        key=lambda item: item[0],
-    )
-    candidates.extend(val for _, val in numbered)
+    numbered = []
+    for k, val in os.environ.items():
+        if (m := pat.match(k)) and val and val.strip():
+            numbered.append((int(m.group(1)), val.strip()))
+    candidates.extend(v for _, v in sorted(numbered, key=lambda x: x[0]))
     return list(dict.fromkeys(candidates))
 
 
@@ -103,38 +103,30 @@ def normalize_key_slot_choice(key_slot_choice: Optional[str], key_count: int) ->
     raw = str(key_slot_choice or "").strip().lower()
     if not raw or raw == "auto":
         return None
-    m = re.match(r"^(?:key_)?(\d+)$", raw)
-    if not m:
+    if not (m := re.match(r"^(?:key_)?(\d+)$", raw)):
         raise GeminiAPIError(f"Invalid Gemini API key selection: '{raw}'.")
-    idx = int(m.group(1)) - 1
-    if idx < 0 or idx >= key_count:
+    if (idx := int(m.group(1)) - 1) < 0 or idx >= key_count:
         raise GeminiAPIError(f"Selected Gemini API key slot 'key_{idx + 1}' is not configured.")
     return idx
 
 
 def _parse_gemini_http_error(http_err: urllib.error.HTTPError, model: str, api_key: str) -> GeminiAPIError:
-    code = getattr(http_err, "code", None)
-    raw_body = ""
+    code, raw_body = getattr(http_err, "code", None), ""
     try:
-        if hasattr(http_err, "read"):
-            raw_body = http_err.read().decode("utf-8", errors="replace")
+        raw_body = http_err.read().decode("utf-8", errors="replace") if hasattr(http_err, "read") else ""
     except Exception:
         pass
-
     api_msg, api_status, reason = "", "", ""
     if raw_body:
         try:
             err_obj = (json.loads(raw_body) or {}).get("error")
             if isinstance(err_obj, dict):
-                api_msg = str(err_obj.get("message") or "").strip()
-                api_status = str(err_obj.get("status") or "").strip()
+                api_msg, api_status = str(err_obj.get("message") or "").strip(), str(err_obj.get("status") or "").strip()
                 reason = next((str(d["reason"]).strip() for d in (err_obj.get("details") or []) if isinstance(d, dict) and d.get("reason")), "")
         except Exception:
             api_msg = raw_body.strip()
-
     safe_msg = _sanitize_secret_text(api_msg, [api_key])
-    low_msg = safe_msg.lower()
-    is_key_err = code in (401, 403) or reason in _KEY_ERROR_REASONS or any(t in low_msg for t in ("api key not valid", "invalid api key", "api_key_invalid"))
+    is_key_err = code in (401, 403) or reason in _KEY_ERROR_REASONS or any(t in safe_msg.lower() for t in ("api key not valid", "invalid api key", "api_key_invalid"))
     concise = " ".join(safe_msg.split())
     concise = concise[:117] + "..." if len(concise) > 120 else concise
     tag = reason or api_status
@@ -152,8 +144,7 @@ def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     merged.setdefault("cta_offers", {})
     merged.setdefault("diagnoses", {})
 
-    raw = (config or {}).get("v4_outreach")
-    if not isinstance(raw, dict):
+    if not isinstance(raw := (config or {}).get("v4_outreach"), dict):
         return merged
     for k, v in raw.items():
         if k in ("limits", "cta_offers") and isinstance(v, dict):
@@ -164,51 +155,43 @@ def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                     merged["diagnoses"][dkey] = {**(merged["diagnoses"].get(dkey) or {}), **dval}
         elif v is not None:
             merged[k] = copy.deepcopy(v) if isinstance(v, (dict, list)) else v
+    if isinstance(config, dict) and "v4_auditor" in config:
+        merged["jargon_tokens"] = _merge_jargon(config, merged)
     return merged
 
 
 def _resolve_cta_style(ev: Dict[str, Any], cfg: Dict[str, Any], diagnosis: str) -> str:
     playbook = ev.get("playbook") if isinstance(ev.get("playbook"), dict) else {}
-    style = str(playbook.get("cta_style") or ((cfg.get("diagnoses") or {}).get(diagnosis) or _DEFAULT_PLAYBOOK_FALLBACK).get("cta_style") or "concept").strip().lower()
+    style = str(playbook.get("cta_style") or ((cfg.get("diagnoses") or {}).get(diagnosis) or _DEFAULT_PLAYBOOK).get("cta_style") or "concept").strip().lower()
     return style if style in {"teardown", "concept"} else "concept"
 
 
-def check_v4_outreach_eligibility(
-    lead: Dict[str, Any],
-    config: Optional[Dict[str, Any]] = None,
-    allow_modern_override: bool = False,
-    require_contact: bool = True,
-) -> Dict[str, Any]:
+def check_v4_outreach_eligibility(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None, allow_modern_override: bool = False, require_contact: bool = True) -> Dict[str, Any]:
     """Evaluates whether a lead is eligible for v4 outreach under quarantine, lane, and contact rules."""
     ld = lead if isinstance(lead, dict) else {}
-    lane = str(ld.get("lead_lane") or "").strip()
-    diagnosis = str(ld.get("opportunity_diagnosis") or "").strip()
-    audit_conf = str(ld.get("audit_confidence") or "").strip().lower()
-
-    def _gate(allowed: bool, reason: str, channel_mode: str = "email_first", contact_channel: str = "none", can_override: bool = False) -> Dict[str, Any]:
-        return {"allowed": allowed, "can_override": can_override, "reason": reason, "lead_lane": lane, "opportunity_diagnosis": diagnosis, "channel_mode": channel_mode, "contact_channel": contact_channel}
-
+    lane, diagnosis, audit_conf = str(ld.get("lead_lane") or "").strip(), str(ld.get("opportunity_diagnosis") or "").strip(), str(ld.get("audit_confidence") or "").strip().lower()
+    gate = lambda allowed, reason, ch_mode="email_first", cc_ch="none", can_ovr=False: {
+        "allowed": allowed, "can_override": can_ovr, "reason": reason, "lead_lane": lane,
+        "opportunity_diagnosis": diagnosis, "channel_mode": ch_mode, "contact_channel": cc_ch,
+    }
     if lane == "lane_quarantine_blocked" or audit_conf in QUARANTINE_CONFIDENCES:
-        return _gate(False, "quarantined_audit_blocked")
-
+        return gate(False, "quarantined_audit_blocked")
     override_used = False
     if lane == "lane_skip_modern_or_locked":
         if not allow_modern_override:
-            return _gate(False, "modern_or_locked_skipped", can_override=True)
+            return gate(False, "modern_or_locked_skipped", can_ovr=True)
         override_used = True
-
-    contact_res = auditor.is_contact_eligible(ld, config or {})
-    contact_channel = str(contact_res.get("channel") or "none")
-    channel_mode = "whatsapp_first" if (contact_res.get("country") == "IN" and contact_channel == "mobile_whatsapp") else "email_first"
+    contact_res = auditor_gate0.is_contact_eligible(ld, config or {})
+    ch = str(contact_res.get("channel") or "none")
+    ch_mode = "whatsapp_first" if (contact_res.get("country") == "IN" and ch == "mobile_whatsapp") else "email_first"
     if require_contact and not bool(contact_res.get("eligible")):
-        return _gate(False, str(contact_res.get("reason") or "contact_ineligible"), channel_mode, contact_channel)
-    return _gate(True, "manual_modern_override" if override_used else "ok", channel_mode, contact_channel)
+        return gate(False, str(contact_res.get("reason") or "contact_ineligible"), ch_mode, ch)
+    return gate(True, "manual_modern_override" if override_used else "ok", ch_mode, ch)
 
 
 def clean_business_name_for_outreach(raw_name: Any) -> str:
     """Strips SEO pipe/dash taglines and parenthetical annotations cleanly from business names."""
-    trimmed = re.sub(r"\s+", " ", str(raw_name or "")).strip()
-    if not trimmed:
+    if not (trimmed := re.sub(r"\s+", " ", str(raw_name or "")).strip()):
         return ""
     cleaned = re.split(r"\s+(?:\||—|–|-)\s+", trimmed, maxsplit=1)[0].strip()
     while (updated := re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()) != cleaned:
@@ -223,26 +206,18 @@ def _extract_domain(website_url: Any, clean_domain: Any = None) -> str:
     if "://" not in cand and "/" not in cand and " " not in cand:
         return re.sub(r"^www\.", "", cand.lower())
     try:
-        host = (urlparse(cand if "://" in cand else f"https://{cand}").netloc or "").split(":")[0].strip().lower()
-        return re.sub(r"^www\.", "", host)
+        return re.sub(r"^www\.", "", (urlparse(cand if "://" in cand else f"https://{cand}").netloc or "").split(":")[0].strip().lower())
     except Exception:
         return ""
 
 
-def _to_int_nonneg(val: Any) -> int:
-    try:
-        return max(0, int(round(float(val))))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _to_optional_float(val: Any) -> Optional[float]:
+def _num_cast(val: Any, to_int: bool = False) -> Any:
     if val is None or isinstance(val, bool):
-        return None
+        return 0 if to_int else None
     try:
-        return round(float(val), 2)
+        return max(0, int(round(float(val)))) if to_int else round(float(val), 2)
     except (TypeError, ValueError):
-        return None
+        return 0 if to_int else None
 
 
 def _lc(text: str) -> str:
@@ -251,89 +226,64 @@ def _lc(text: str) -> str:
 
 def extract_v4_evidence_packet(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Extracts a grounded, mock-safe v4 evidence packet for outreach prompt assembly and validation."""
-    cfg = get_v4_outreach_cfg(config)
-    ld = lead if isinstance(lead, dict) else {}
-
+    cfg, ld = get_v4_outreach_cfg(config), (lead if isinstance(lead, dict) else {})
     conv_probe = safe_parse_json_dict(ld.get("conversion_probe_json"))
     biz_blob = safe_parse_json_dict(ld.get("business_faults_json"))
     audit_obj = safe_parse_json_dict(ld.get("audit_json"))
     visual = safe_parse_json_dict(ld.get("visual_breakdown_json"))
     ad_signals = safe_parse_json_dict(ld.get("ad_signals_json"))
 
-    as_dict = lambda v: v if isinstance(v, dict) else {}
-    visual_hygiene, maps_cross_check, industry_proof = as_dict(biz_blob.get("visual_hygiene")), as_dict(biz_blob.get("maps_cross_check")), as_dict(biz_blob.get("industry_proof"))
+    as_d = lambda v: v if isinstance(v, dict) else {}
+    hygiene, maps_cc, proof = as_d(biz_blob.get("visual_hygiene")), as_d(biz_blob.get("maps_cross_check")), as_d(biz_blob.get("industry_proof"))
     raw_faults = biz_blob.get("faults") if isinstance(biz_blob.get("faults"), list) else []
 
-    contact_res = auditor.is_contact_eligible(ld, config or {})
+    contact_res = auditor_gate0.is_contact_eligible(ld, config or {})
     raw_cc = str(ld.get("country_code") or "").strip().upper()
     country_code = raw_cc if raw_cc in {"US", "IN"} else str(contact_res.get("country") or "US")
-
-    reviews_count = _to_int_nonneg(ld.get("review_count") if ld.get("review_count") is not None else ld.get("reviews_count"))
+    reviews_count = _num_cast(ld.get("review_count") if ld.get("review_count") is not None else ld.get("reviews_count"), to_int=True)
     show_reviews_proof = reviews_count >= int(cfg.get("min_reviews_for_claim", 30))
 
     diagnosis = str(ld.get("opportunity_diagnosis") or "").strip()
     diag_cfg = (cfg.get("diagnoses") or {}).get(diagnosis)
-    playbook_base = dict(diag_cfg if isinstance(diag_cfg, dict) else _DEFAULT_PLAYBOOK_FALLBACK)
+    playbook_base = {**_DEFAULT_PLAYBOOK, **(diag_cfg if isinstance(diag_cfg, dict) else {})}
     cta_offers = cfg.get("cta_offers") or {}
     cta_style = str(playbook_base.get("cta_style") or "concept").strip().lower()
     cta_style = cta_style if cta_style in cta_offers else "concept"
     playbook = {**playbook_base, "cta_style": cta_style, "cta_offer": str(cta_offers.get(cta_style) or "")}
 
-    ad_platforms = ad_signals.get("platforms") if isinstance(ad_signals.get("platforms"), list) else []
     booking_dest = conv_probe.get("booking_destination")
-    has_valid_booking_iframe = bool(
-        conv_probe.get("has_valid_booking_iframe") or conv_probe.get("booking_iframe_detected") or str(booking_dest or "").strip() == "valid_third_party_booking"
-    )
-    after_hours_present = conv_probe.get("after_hours_capture_present")
-
-    verified_facts: Dict[str, Any] = {
+    has_valid_iframe = bool(conv_probe.get("has_valid_booking_iframe") or conv_probe.get("booking_iframe_detected") or str(booking_dest or "").strip() == "valid_third_party_booking")
+    after_hours = conv_probe.get("after_hours_capture_present")
+    verified_facts = {
         "ota_commission_leak": bool(conv_probe.get("ota_commission_leak")), "ota_domain": conv_probe.get("ota_domain"),
         "dead_cta": bool(conv_probe.get("dead_cta")), "cta_http_status": conv_probe.get("cta_http_status"),
         "login_wall_detected": bool(conv_probe.get("login_wall_detected")),
         "interrogation_form_wall": bool(conv_probe.get("interrogation_form_wall")), "form_field_count": conv_probe.get("form_field_count"),
-        "after_hours_capture_present": after_hours_present, "has_valid_booking_iframe": has_valid_booking_iframe,
+        "after_hours_capture_present": after_hours, "has_valid_booking_iframe": has_valid_iframe,
         "booking_destination": booking_dest, "booking_provider": conv_probe.get("booking_provider"),
-        "obscured_cta": bool(visual_hygiene.get("obscured_cta")), "phone_mismatch": bool(maps_cross_check.get("phone_mismatch")),
-        "reputation_silence": bool(maps_cross_check.get("reputation_silence")), "broken_logo_or_hero": bool(visual_hygiene.get("broken_logo_or_hero")),
-        "has_active_paid_ads": bool(ad_platforms or int(ld.get("maps_sponsored") or 0) == 1 or audit_obj.get("ad_signals_detected")),
-        "missing_proof_labels": [str(i.get("label") or "").strip() for i in (industry_proof.get("missing_proofs") or []) if isinstance(i, dict) and str(i.get("label") or "").strip()],
+        "obscured_cta": bool(hygiene.get("obscured_cta")), "phone_mismatch": bool(maps_cc.get("phone_mismatch")),
+        "reputation_silence": bool(maps_cc.get("reputation_silence")), "broken_logo_or_hero": bool(hygiene.get("broken_logo_or_hero")),
+        "has_active_paid_ads": bool((ad_signals.get("platforms") if isinstance(ad_signals.get("platforms"), list) else []) or int(ld.get("maps_sponsored") or 0) == 1 or audit_obj.get("ad_signals_detected")),
+        "missing_proof_labels": [str(i.get("label") or "").strip() for i in (proof.get("missing_proofs") or []) if isinstance(i, dict) and str(i.get("label") or "").strip()],
     }
 
     overlay_obscured = bool(visual.get("overlay_obscured_capture") is True)
-    candidates: List[Any] = list(visual["concrete_visual_flaws"]) if (not overlay_obscured and isinstance(visual.get("concrete_visual_flaws"), list)) else []
+    candidates = list(visual["concrete_visual_flaws"]) if (not overlay_obscured and isinstance(visual.get("concrete_visual_flaws"), list)) else []
     candidates.extend(f.get("plain_english") for f in raw_faults if isinstance(f, dict) and str(f.get("severity") or "").strip().lower() == "high")
-    top_faults: List[str] = []
-    seen_faults: Set[str] = set()
-    for val in candidates:
-        txt = str(val or "").strip()
-        if txt and txt.lower() not in seen_faults:
-            seen_faults.add(txt.lower())
-            top_faults.append(txt)
-            if len(top_faults) >= 3:
-                break
-
-    contradictions = [
-        tag for cond, tag in (
-            (has_valid_booking_iframe, "no_online_booking"),
-            (after_hours_present is True, "no_after_hours_capture"),
-            (not show_reviews_proof, "reviews_claim"),
-        ) if cond
-    ]
+    top_faults = list(dict.fromkeys(txt for val in candidates if (txt := str(val or "").strip())))[:3]
     website_url = str(ld.get("website_url") or "").strip()
     return {
         "business_name": clean_business_name_for_outreach(ld.get("business_name")),
-        "city": str(ld.get("city") or "").strip(), "country_code": country_code,
-        "industry_key": str(ld.get("industry_key") or "").strip(),
+        "city": str(ld.get("city") or "").strip(), "country_code": country_code, "industry_key": str(ld.get("industry_key") or "").strip(),
         "website_url": website_url, "website_domain": _extract_domain(website_url, ld.get("clean_domain")),
-        "rating": _to_optional_float(ld.get("rating")), "reviews_count": reviews_count, "show_reviews_proof": show_reviews_proof,
+        "rating": _num_cast(ld.get("rating")), "reviews_count": reviews_count, "show_reviews_proof": show_reviews_proof,
         "sender_name": str(cfg.get("sender_name") or "Kapil").strip() or "Kapil",
         "lead_lane": str(ld.get("lead_lane") or "").strip(), "opportunity_diagnosis": diagnosis,
         "fault_confidence": str(ld.get("fault_confidence") or "").strip(),
-        "deal_opportunity_score": _to_optional_float(ld.get("deal_opportunity_score")),
-        "tech_stack": str(ld.get("tech_stack") or "").strip(),
+        "deal_opportunity_score": _num_cast(ld.get("deal_opportunity_score")), "tech_stack": str(ld.get("tech_stack") or "").strip(),
         "playbook": playbook, "verified_facts": verified_facts, "top_faults": top_faults,
         "vision_clarity": "" if overlay_obscured else str(visual.get("above_the_fold_clarity") or "").strip(),
-        "forbidden_contradictions": contradictions,
+        "forbidden_contradictions": [t for c, t in ((has_valid_iframe, "no_online_booking"), (after_hours is True, "no_after_hours_capture"), (not show_reviews_proof, "reviews_claim")) if c],
     }
 
 
@@ -349,37 +299,24 @@ def _word_count(text: str) -> int:
 
 
 def _compile_token_pattern(token: str) -> Optional[re.Pattern]:
-    tok = str(token or "").strip()
-    if not tok:
+    if not (tok := str(token or "").strip()):
         return None
-    prefix = r"(?<!\w)" if re.match(r"^\w", tok) else ""
-    suffix = r"(?!\w)" if re.search(r"\w$", tok) else ""
-    return re.compile(f"{prefix}{re.escape(tok)}{suffix}", flags=re.IGNORECASE)
+    return re.compile(f"{r'(?<!\w)' if re.match(r'^\w', tok) else ''}{re.escape(tok)}{r'(?!\w)' if re.search(r'\w$', tok) else ''}", flags=re.IGNORECASE)
 
 
 def _extract_pitch_slots(raw_pitch: Dict[str, Any]) -> Tuple[str, str, List[str], str, str, str]:
-    """Extracts and cleans email/DM/followup fields across nested or flat pitch schemas."""
+    """Extracts and cleans email/DM/followup fields cleanly across canonical nested or flat JSON keys."""
     raw_email = raw_pitch.get("initial_email")
-    first = lambda *ks, src=raw_pitch: next((src.get(k) for k in ks if src.get(k) is not None), None)
-
-    if isinstance(raw_email, dict):
-        raw_subj = first("subject", src=raw_email)
-        raw_subj = raw_subj if raw_subj is not None else first("subject", "email_subject")
-        raw_body = first("body", src=raw_email)
-        raw_body = raw_body if raw_body is not None else first("initial_email_body", "email_body")
-        raw_opts = raw_email.get("subject_options") if raw_email.get("subject_options") is not None else raw_pitch.get("subject_options")
-    else:
-        raw_subj = first("subject", "email_subject")
-        raw_body = first("initial_email_body", "email_body")
-        raw_body = raw_email if (raw_body is None and isinstance(raw_email, str)) else raw_body
-        raw_opts = raw_pitch.get("subject_options")
-
+    email_dict = raw_email if isinstance(raw_email, dict) else {}
+    raw_subj = email_dict.get("subject") if email_dict.get("subject") is not None else raw_pitch.get("subject")
+    raw_body = email_dict.get("body") if email_dict.get("body") is not None else (raw_pitch.get("initial_email_body") or (raw_email if isinstance(raw_email, str) else None))
+    raw_opts = email_dict.get("subject_options") if email_dict.get("subject_options") is not None else raw_pitch.get("subject_options")
     cleaned_opts = list(dict.fromkeys(c for o in (raw_opts if isinstance(raw_opts, list) else []) if (c := _clean_outreach_text(o))))
     return (
         _clean_outreach_text(raw_subj), _clean_outreach_text(raw_body), cleaned_opts[:3],
-        _clean_outreach_text(first("initial_dm_sms", "dm", "initial_dm")),
-        _clean_outreach_text(first("followup_1", "follow_up_1", "followup1")),
-        _clean_outreach_text(first("followup_2", "follow_up_2", "followup2")),
+        _clean_outreach_text(raw_pitch.get("initial_dm_sms")),
+        _clean_outreach_text(raw_pitch.get("followup_1")),
+        _clean_outreach_text(raw_pitch.get("followup_2")),
     )
 
 
@@ -393,29 +330,23 @@ _PLACEHOLDER_RE = re.compile(r"\{\{[^}]+\}\}|\[[A-Za-z][A-Za-z0-9 _/-]{1,40}\]")
 
 def validate_and_clean_v4_pitch(pitch_dict: Dict[str, Any], evidence_packet: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Cleans benign formatting and deterministically validates outreach slots against v4 rules."""
-    cfg = get_v4_outreach_cfg(config)
+    cfg, ev, raw_pitch = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {}), (pitch_dict if isinstance(pitch_dict, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
-    ev = evidence_packet if isinstance(evidence_packet, dict) else {}
-    raw_pitch = pitch_dict if isinstance(pitch_dict, dict) else {}
-
     subject, email_body, subj_opts, dm_text, followup_1, followup_2 = _extract_pitch_slots(raw_pitch)
-    cleaned_email: Dict[str, Any] = {"subject": subject, "body": email_body, **({"subject_options": subj_opts} if subj_opts else {})}
     cleaned_pitch: Dict[str, Any] = {
-        "initial_email": cleaned_email, "initial_dm_sms": dm_text, "followup_1": followup_1, "followup_2": followup_2,
+        "initial_email": {"subject": subject, "body": email_body, **({"subject_options": subj_opts} if subj_opts else {})},
+        "initial_dm_sms": dm_text, "followup_1": followup_1, "followup_2": followup_2,
         **({"approach_used": _clean_outreach_text(raw_pitch["approach_used"])} if isinstance(raw_pitch.get("approach_used"), str) and raw_pitch["approach_used"].strip() else {}),
     }
 
     reasons: List[str] = []
     slots = (("initial_email.subject", subject), ("initial_email.body", email_body), ("initial_dm_sms", dm_text), ("followup_1", followup_1), ("followup_2", followup_2))
-    reasons.extend(f"missing_required_slot:{name}" for name, val in slots if not val)
-
+    reasons.extend(f"missing_required_slot:{n}" for n, v in slots if not v)
     max_subj_chars = int(limits.get("max_subject_chars", 55))
     if subject:
-        subj_low = subject.lower()
-        reasons.extend(f"banned_subject_prefix:{p}" for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower()) and subj_low.startswith(p))
+        reasons.extend(f"banned_subject_prefix:{p}" for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower()) and subject.lower().startswith(p))
         if len(subject) > max_subj_chars:
             reasons.append(f"subject_too_long:{len(subject)}>{max_subj_chars}")
-
     for name, val, cap_k, def_cap in (("initial_email.body", email_body, "max_initial_email_words", 115), ("initial_dm_sms", dm_text, "max_dm_words", 60), ("followup_1", followup_1, "max_followup_words", 65), ("followup_2", followup_2, "max_followup_words", 65)):
         if (wc := _word_count(val)) > (cap := int(limits.get(cap_k, def_cap))):
             reasons.append(f"word_limit_exceeded:{name}:{wc}>{cap}")
@@ -424,7 +355,6 @@ def validate_and_clean_v4_pitch(pitch_dict: Dict[str, Any], evidence_packet: Dic
     device_pats = [(n, p) for n in (cfg.get("banned_device_platform_nouns") or []) if (p := _compile_token_pattern(n))]
     ai_phrases = [str(p).strip() for p in (cfg.get("banned_ai_phrases") or []) if str(p).strip()]
     contradictions = {str(c).strip() for c in (ev.get("forbidden_contradictions") or []) if str(c).strip()}
-
     for name, val in slots:
         if not val:
             continue
@@ -438,34 +368,23 @@ def validate_and_clean_v4_pitch(pitch_dict: Dict[str, Any], evidence_packet: Dic
             reasons.append(f"raw_url_forbidden:{name}")
         if _PLACEHOLDER_RE.search(val):
             reasons.append(f"unresolved_placeholder:{name}")
-        for code, pat, tag in (("no_online_booking", _NO_BOOKING_CLAIM_RE, "contradiction_no_online_booking"), ("no_after_hours_capture", _NO_AFTER_HOURS_CLAIM_RE, "contradiction_no_after_hours_capture"), ("reviews_claim", _REVIEWS_COUNT_CLAIM_RE, "contradiction_reviews_claim")):
-            if code in contradictions and pat.search(val):
-                reasons.append(f"{tag}:{name}")
-
+        reasons.extend(
+            f"{tag}:{name}" for code, pat, tag in (
+                ("no_online_booking", _NO_BOOKING_CLAIM_RE, "contradiction_no_online_booking"),
+                ("no_after_hours_capture", _NO_AFTER_HOURS_CLAIM_RE, "contradiction_no_after_hours_capture"),
+                ("reviews_claim", _REVIEWS_COUNT_CLAIM_RE, "contradiction_reviews_claim"),
+            ) if code in contradictions and pat.search(val)
+        )
     return {"valid": not reasons, "reasons": reasons, "cleaned_pitch": cleaned_pitch}
 
 
-def _format_business_location(business_name: str, city: str) -> str:
-    biz = re.sub(r"\s+", " ", str(business_name or "")).strip() or "your team"
-    loc = re.sub(r"\s+", " ", str(city or "")).strip()
-    if loc and not any(tok and re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", biz, flags=re.IGNORECASE) for tok in (loc, loc.split(",")[0].strip())):
-        return f"{biz} in {loc}"
-    return biz
-
-
-def _clean_plain_domain(ev: Dict[str, Any]) -> str:
-    raw = str(ev.get("website_domain") or ev.get("website_url") or "").strip()
-    return _extract_domain(raw) if raw else ""
-
-
-def _strip_banned_terms_from_snippet(raw_val: Any, cfg: Dict[str, Any], max_words: int = 16) -> str:
+def _strip_banned_terms(raw_val: Any, cfg: Dict[str, Any], max_words: int = 16) -> str:
     text = _clean_outreach_text(raw_val)
     if not text or _URL_SCHEME_RE.search(text) or _PLACEHOLDER_RE.search(text) or _UNIT_METRIC_RE.search(text) or _REVIEWS_COUNT_CLAIM_RE.search(text):
         return ""
     if any((p := _compile_token_pattern(tok)) is not None and p.search(text) for tok in list(cfg.get("jargon_tokens") or []) + list(cfg.get("banned_device_platform_nouns") or [])):
         return ""
-    low = text.lower()
-    if any(str(ph or "").strip().lower() in low for ph in (cfg.get("banned_ai_phrases") or []) if str(ph or "").strip()):
+    if any(str(ph or "").strip().lower() in text.lower() for ph in (cfg.get("banned_ai_phrases") or []) if str(ph or "").strip()):
         return ""
     words = re.findall(r"\S+", text)
     if len(words) > max_words:
@@ -479,38 +398,32 @@ def _truncate_words(text: str, max_words: int) -> str:
         return (text or "").strip()
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     if len(lines) >= 2 and lines[-1] == "Kapil":
-        body_words = re.findall(r"\S+", "\n\n".join(lines[:-1]))
-        trimmed = " ".join(body_words[: max(1, max_words - 2)]).rstrip(" ,;:-")
+        trimmed = " ".join(re.findall(r"\S+", "\n\n".join(lines[:-1]))[: max(1, max_words - 2)]).rstrip(" ,;:-")
         return f"{trimmed}{'.' if trimmed and trimmed[-1] not in '.!?' else ''}\n\nBest,\nKapil"
     trimmed = " ".join(words[:max_words]).rstrip(" ,;:-")
     return trimmed + ("." if trimmed and trimmed[-1] not in ".!?" else "")
 
 
-def _fit_subject(candidate: str, short_fallback: str, cfg: Dict[str, Any]) -> str:
-    max_chars = int((cfg.get("limits") or {}).get("max_subject_chars", 55))
-    cleaned = _clean_outreach_text(candidate).replace("\n", " ").strip()
-    if cleaned and len(cleaned) <= max_chars:
-        low = cleaned.lower()
-        if not any(low.startswith(p) for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower())):
-            return cleaned
-    fb = _clean_outreach_text(short_fallback).replace("\n", " ").strip()
-    return fb if len(fb) <= max_chars else fb[:max_chars].rstrip(" ,;:-")
-
-
 def _fit_subject_options(options: List[str], short_fallbacks: List[str], cfg: Dict[str, Any]) -> List[str]:
-    out: List[str] = []
-    seen: Set[str] = set()
+    max_chars = int((cfg.get("limits") or {}).get("max_subject_chars", 55))
+    banned = [p for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower())]
+    out, seen = [], set()
     for cand, fb in list(zip(options, short_fallbacks)) + [(fb, "Quick website note") for fb in short_fallbacks]:
         if len(out) >= 3:
             break
-        fitted = _fit_subject(cand, fb, cfg)
+        cleaned = _clean_outreach_text(cand).replace("\n", " ").strip()
+        if cleaned and len(cleaned) <= max_chars and not any(cleaned.lower().startswith(p) for p in banned):
+            fitted = cleaned
+        else:
+            raw_fb = _clean_outreach_text(fb).replace("\n", " ").strip()
+            fitted = raw_fb if len(raw_fb) <= max_chars else raw_fb[:max_chars].rstrip(" ,;:-")
         if fitted and fitted.lower() not in seen:
             seen.add(fitted.lower())
             out.append(fitted)
     return out[:3]
 
 
-_SECONDARY_DEFAULTS: Dict[str, str] = {
+_SECONDARY_DEFAULTS = {
     "paid_ad_conversion_leak": "putting clear social proof and a clean inquiry path above the fold so paid clicks convert",
     "ota_commission_leak": "making repeat, group, and direct inquiries effortless on your own site without marketplace fees",
     "broken_booking_or_intake": "showing clear trust proof right beside the primary action so ready buyers finish booking",
@@ -524,15 +437,12 @@ _SECONDARY_DEFAULTS: Dict[str, str] = {
 
 
 def _pick_secondary_detail(ev: Dict[str, Any], cfg: Dict[str, Any], diagnosis: str, primary_used: str = "") -> str:
-    facts = ev.get("verified_facts") or {}
-    contradictions = set(ev.get("forbidden_contradictions") or [])
-    primary_low = (primary_used or "").strip().lower()
-
+    facts, contradictions, primary_low = (ev.get("verified_facts") or {}), set(ev.get("forbidden_contradictions") or []), (primary_used or "").strip().lower()
     for lbl in facts.get("missing_proof_labels") or []:
-        if (clean := _strip_banned_terms_from_snippet(lbl, cfg, max_words=10)) and clean.lower() not in primary_low:
+        if (clean := _strip_banned_terms(lbl, cfg, max_words=10)) and clean.lower() not in primary_low:
             return f"adding clear {clean.lower()} right where prospects compare options"
     for fault in ev.get("top_faults") or []:
-        if (clean := _strip_banned_terms_from_snippet(fault, cfg, max_words=14)) and clean.lower() not in primary_low:
+        if (clean := _strip_banned_terms(fault, cfg, max_words=14)) and clean.lower() not in primary_low:
             return _lc(clean)
     if facts.get("phone_mismatch") and "phone" not in primary_low:
         return "aligning the phone number shown on your website with your main business contact"
@@ -543,144 +453,51 @@ def _pick_secondary_detail(ev: Dict[str, Any], cfg: Dict[str, Any], diagnosis: s
     return _SECONDARY_DEFAULTS.get(diagnosis, "making your main call to action clear and effortless for visitors ready to reach out")
 
 
-# Tuple schema: (primary_ctx_key, subj_cands, subj_fallbacks, email_opening, email_cta, dm_wa, dm_sms)
 _FALLBACK_SPECS: Dict[str, Tuple[str, Tuple[str, str, str], Tuple[str, str, str], str, str, str, str]] = {
-    "paid_ad_conversion_leak": (
-        "fault_detail",
-        ("{biz} landing page conversion note", "Quick note on {site_ref} ad traffic", "{biz}: quick 60-second teardown"),
-        ("Landing page conversion note", "Quick note on your ad traffic", "60-second site teardown"),
-        "Noticed {biz_loc} is running active ads to {site_ref}, where {fault_detail}. {reputation_clause}losing ready buyers before they inquire cuts right into ad return.",
-        "I recorded a 60-second screen recording showing the exact drop-off point. Want me to send it over?",
-        "Hi {biz} team, noticed your ads point to {site_ref} where {fault_detail}. I recorded a 60-second screen recording showing the exact friction spot. Want me to send it here?",
-        "Quick note for {biz}: your ads send clicks to {site_ref} where {fault_detail}. Want the 60-second screen recording showing the drop-off?",
-    ),
-    "ota_commission_leak": (
-        "ota_label",
-        ("{biz} direct booking note", "Quick note on {site_ref} bookings", "Direct bookings on {site_ref}"),
-        ("Direct booking conversion note", "Quick note on your bookings", "60-second booking teardown"),
-        "Looking at {site_ref} for {biz_loc}, the main booking button sends visitors to {ota_label} instead of taking inquiries directly on your own site. {reputation_clause}paying portal fees on repeat or direct traffic adds up fast.",
-        "I put together a 60-second screen recording showing how direct booking capture fits right onto your page. Want a look?",
-        "Hi {biz} team, saw that clicking book on {site_ref} sends guests over to {ota_label}. I made a 60-second screen recording showing how you can capture those bookings directly without portal fees. Want me to share it?",
-        "Quick note on {site_ref}: your booking button routes guests to {ota_label}. Want a 60-second screen recording on capturing more bookings directly?",
-    ),
-    "broken_booking_or_intake": (
-        "blocker_desc",
-        ("{biz} booking flow note", "Quick note on {site_ref} inquiries", "Scheduling friction on {site_ref}"),
-        ("Quick booking flow note", "Quick note on site inquiries", "60-second booking teardown"),
-        "Checked {site_ref} for {biz_loc} and noticed {blocker_desc}. {reputation_clause}prospects who try to book right away often back out at that exact step.",
-        "I recorded a 60-second screen recording showing what happens and the simple fix. Want me to send it over?",
-        "Hi {biz} team, checked {site_ref} and noticed {blocker_desc}. I recorded a 60-second screen recording showing the exact friction spot and clean fix. Want me to send it over?",
-        "Quick note on {site_ref}: {blocker_desc}. I recorded a 60-second screen recording of the exact spot. Want to send it?",
-    ),
-    "luxury_perception_gap": (
-        "visual_obs_or_issue",
-        ("Homepage concept for {biz}", "First impression idea for {biz}", "{biz}: quick homepage mockup"),
-        ("Homepage concept for your team", "Quick homepage design idea", "Quick website concept note"),
-        "{rep_start}{opening_issue}. First-time buyers often judge quality from that initial screen before picking up the phone.",
-        "I mocked up a quick homepage concept showing a cleaner, higher-converting direction for your brand. Worth sending over?",
-        "Hi {biz} team, {rep_dm}{opening_issue}. I put together a quick homepage concept showing a sharper look that fits your brand. Want me to send it here?",
-        "Noticed {site_ref} feels dated compared to the caliber of {biz}. I put together a quick homepage concept for your team. Want to see it?",
-    ),
-    "missing_closing_proof": (
-        "missing_or_proof",
-        ("Quick trust-proof idea for {biz}", "Homepage concept for {site_ref}", "{biz}: missing buyer proof note"),
-        ("Quick trust-proof idea", "Quick homepage concept", "Conversion idea for your site"),
-        "Looking through {site_ref} for {biz_loc}, high-intent buyers comparing options don't immediately see {proof_focus} near your main call to action. {reputation_clause}surfacing that proof early helps turn hesitant visitors into inquiries.",
-        "I sketched a quick homepage concept showing how that proof and clearer flow fit together. Want me to send it over?",
-        "Hi {biz} team, looked at {site_ref} and noticed buyers don't easily see {proof_focus} near your main action. I mocked up a quick homepage concept showing how it could look. Want me to share it?",
-        "Looked at {site_ref}: buyers don't see {proof_focus} before clicking away. Want a quick homepage concept showing how that could look?",
-    ),
-    "ssl_trust_warning": (
-        "const_ssl",
-        ("Security warning on {site_ref}", "Heads up on {site_ref}", "{biz} website warning note"),
-        ("Security warning on your site", "Heads up on your website", "Quick website fix note"),
-        "When prospective clients try to open {site_ref} for {biz_loc}, a browser security warning interrupts them before the page loads. {reputation_clause}most first-time visitors leave immediately when that alert appears.",
-        "I recorded a 60-second screen recording showing what visitors see and how to clear it cleanly. Want me to send it over?",
-        "Hi {biz} team, quick heads up — opening {site_ref} currently triggers a security warning before your page loads. I recorded a 60-second screen recording showing what appears and how to resolve it. Want me to send it?",
-        "Heads up for {biz}: opening {site_ref} shows a security warning before the site loads. Want the 60-second screen recording showing how to fix it?",
-    ),
-    "parked_or_dead_site": (
-        "const_parked",
-        ("Heads up on {site_ref}", "{biz} website link issue", "Quick note on {site_ref}"),
-        ("Heads up on your domain", "Quick website link issue", "Quick note on your website"),
-        "Tried visiting {site_ref} for {biz_loc} and noticed the domain currently lands on an inactive page instead of a live business site. {reputation_clause}prospects checking your services end up hitting a dead end.",
-        "I recorded a 60-second screen recording showing what loads right now along with a quick replacement idea. Want me to share it?",
-        "Hi {biz} team, quick heads up — {site_ref} currently opens to a parked page instead of a working site. I recorded a 60-second clip showing what appears and how to get a clean site live. Want me to send it?",
-        "Heads up for {biz}: {site_ref} is landing on an inactive page instead of a working site. Want a 60-second screen recording on fixing it?",
-    ),
-    "directory_only_upgrade": (
-        "const_dir",
-        ("Website concept for {biz}", "{biz}: dedicated site idea", "Own site concept for {biz}"),
-        ("Website concept for your team", "Dedicated website idea", "Quick homepage concept"),
-        "Clicking the listed link for {biz_loc} currently sends prospects to a third-party profile instead of a dedicated website for your business. {reputation_clause}having your own clean site keeps attention on your work rather than neighboring listings.",
-        "I put together a quick homepage concept showing what a dedicated site for your brand could look like. Want me to share it?",
-        "Hi {biz} team, noticed your main link goes to a third-party profile rather than your own website. I mocked up a quick homepage concept built specifically for {biz}. Want me to send a preview here?",
-        "Noticed {biz} routes visitors to a third-party profile instead of a dedicated site. Want to see a quick homepage concept I made for your brand?",
-    ),
-    "no_website_greenfield": (
-        "const_nosite",
-        ("Homepage concept for {biz}", "Website idea for {biz}", "First website preview for {biz}"),
-        ("Homepage concept for your team", "Quick website concept", "First website preview"),
-        "{biz_loc} already stands out locally, yet prospects comparing options can't open a dedicated website for your business yet. {reputation_clause}having one clear homepage helps ready buyers trust your team and reach out right away.",
-        "I mocked up a quick homepage concept tailored to your services with zero commitment. Want me to send it over?",
-        "Hi {biz} team, {biz_loc} has a strong local reputation without a dedicated website yet. I put together a quick homepage concept tailored to your services. Want me to share it here?",
-        "{biz_loc} stands out locally without a dedicated website yet. I built a quick homepage concept for your team. Want to see it?",
-    ),
-    "_default": (
-        "obs_or_flow",
-        ("{default_subj_lead}", "Conversion note for {site_ref}", "Quick idea for {biz}"),
-        ("Quick website idea", "Conversion note for your site", "Quick homepage concept"),
-        "Taking a look at {biz_loc}, {obs_clause}. {reputation_clause}cleaning up that first step makes it much easier for high-intent visitors to reach out.",
-        "{default_email_cta}",
-        "Hi {biz} team, noticed {obs_clause}. I put together a {cta_noun} for {biz}. Want me to send it here?",
-        "Quick note on {site_ref}: {obs_clause}. Want the {cta_noun}?",
-    ),
+    "paid_ad_conversion_leak": ("fault_detail", ("{biz} landing page conversion note", "Quick note on {site_ref} ad traffic", "{biz}: quick 60-second teardown"), ("Landing page conversion note", "Quick note on your ad traffic", "60-second site teardown"), "Noticed {biz_loc} is running active ads to {site_ref}, where {fault_detail}. {reputation_clause}losing ready buyers before they inquire cuts right into ad return.", "I recorded a 60-second screen recording showing the exact drop-off point. Want me to send it over?", "Hi {biz} team, noticed your ads point to {site_ref} where {fault_detail}. I recorded a 60-second screen recording showing the exact friction spot. Want me to send it here?", "Quick note for {biz}: your ads send clicks to {site_ref} where {fault_detail}. Want the 60-second screen recording showing the drop-off?"),
+    "ota_commission_leak": ("ota_label", ("{biz} direct booking note", "Quick note on {site_ref} bookings", "Direct bookings on {site_ref}"), ("Direct booking conversion note", "Quick note on your bookings", "60-second booking teardown"), "Looking at {site_ref} for {biz_loc}, the main booking button sends visitors to {ota_label} instead of taking inquiries directly on your own site. {reputation_clause}paying portal fees on repeat or direct traffic adds up fast.", "I put together a 60-second screen recording showing how direct booking capture fits right onto your page. Want a look?", "Hi {biz} team, saw that clicking book on {site_ref} sends guests over to {ota_label}. I made a 60-second screen recording showing how you can capture those bookings directly without portal fees. Want me to share it?", "Quick note on {site_ref}: your booking button routes guests to {ota_label}. Want a 60-second screen recording on capturing more bookings directly?"),
+    "broken_booking_or_intake": ("blocker_desc", ("{biz} booking flow note", "Quick note on {site_ref} inquiries", "Scheduling friction on {site_ref}"), ("Quick booking flow note", "Quick note on site inquiries", "60-second booking teardown"), "Checked {site_ref} for {biz_loc} and noticed {blocker_desc}. {reputation_clause}prospects who try to book right away often back out at that exact step.", "I recorded a 60-second screen recording showing what happens and the simple fix. Want me to send it over?", "Hi {biz} team, checked {site_ref} and noticed {blocker_desc}. I recorded a 60-second screen recording showing the exact friction spot and clean fix. Want me to send it over?", "Quick note on {site_ref}: {blocker_desc}. I recorded a 60-second screen recording of the exact spot. Want to send it?"),
+    "luxury_perception_gap": ("visual_obs_or_issue", ("Homepage concept for {biz}", "First impression idea for {biz}", "{biz}: quick homepage mockup"), ("Homepage concept for your team", "Quick homepage design idea", "Quick website concept note"), "{rep_start}{opening_issue}. First-time buyers often judge quality from that initial screen before picking up the phone.", "I mocked up a quick homepage concept showing a cleaner, higher-converting direction for your brand. Worth sending over?", "Hi {biz} team, {rep_dm}{opening_issue}. I put together a quick homepage concept showing a sharper look that fits your brand. Want me to send it here?", "Noticed {site_ref} feels dated compared to the caliber of {biz}. I put together a quick homepage concept for your team. Want to see it?"),
+    "missing_closing_proof": ("missing_or_proof", ("Quick trust-proof idea for {biz}", "Homepage concept for {site_ref}", "{biz}: missing buyer proof note"), ("Quick trust-proof idea", "Quick homepage concept", "Conversion idea for your site"), "Looking through {site_ref} for {biz_loc}, high-intent buyers comparing options don't immediately see {proof_focus} near your main call to action. {reputation_clause}surfacing that proof early helps turn hesitant visitors into inquiries.", "I sketched a quick homepage concept showing how that proof and clearer flow fit together. Want me to send it over?", "Hi {biz} team, looked at {site_ref} and noticed buyers don't easily see {proof_focus} near your main action. I mocked up a quick homepage concept showing how it could look. Want me to share it?", "Looked at {site_ref}: buyers don't see {proof_focus} before clicking away. Want a quick homepage concept showing how that could look?"),
+    "ssl_trust_warning": ("const_ssl", ("Security warning on {site_ref}", "Heads up on {site_ref}", "{biz} website warning note"), ("Security warning on your site", "Heads up on your website", "Quick website fix note"), "When prospective clients try to open {site_ref} for {biz_loc}, a browser security warning interrupts them before the page loads. {reputation_clause}most first-time visitors leave immediately when that alert appears.", "I recorded a 60-second screen recording showing what visitors see and how to clear it cleanly. Want me to send it over?", "Hi {biz} team, quick heads up — opening {site_ref} currently triggers a security warning before your page loads. I recorded a 60-second screen recording showing what appears and how to resolve it. Want me to send it?", "Heads up for {biz}: opening {site_ref} shows a security warning before the site loads. Want the 60-second screen recording showing how to fix it?"),
+    "parked_or_dead_site": ("const_parked", ("Heads up on {site_ref}", "{biz} website link issue", "Quick note on {site_ref}"), ("Heads up on your domain", "Quick website link issue", "Quick note on your website"), "Tried visiting {site_ref} for {biz_loc} and noticed the domain currently lands on an inactive page instead of a live business site. {reputation_clause}prospects checking your services end up hitting a dead end.", "I recorded a 60-second screen recording showing what loads right now along with a quick replacement idea. Want me to share it?", "Hi {biz} team, quick heads up — {site_ref} currently opens to a parked page instead of a working site. I recorded a 60-second clip showing what appears and how to get a clean site live. Want me to send it?", "Heads up for {biz}: {site_ref} is landing on an inactive page instead of a working site. Want a 60-second screen recording on fixing it?"),
+    "directory_only_upgrade": ("const_dir", ("Website concept for {biz}", "{biz}: dedicated site idea", "Own site concept for {biz}"), ("Website concept for your team", "Dedicated website idea", "Quick homepage concept"), "Clicking the listed link for {biz_loc} currently sends prospects to a third-party profile instead of a dedicated website for your business. {reputation_clause}having your own clean site keeps attention on your work rather than neighboring listings.", "I put together a quick homepage concept showing what a dedicated site for your brand could look like. Want me to share it?", "Hi {biz} team, noticed your main link goes to a third-party profile rather than your own website. I mocked up a quick homepage concept built specifically for {biz}. Want me to send a preview here?", "Noticed {biz} routes visitors to a third-party profile instead of a dedicated site. Want to see a quick homepage concept I made for your brand?"),
+    "no_website_greenfield": ("const_nosite", ("Homepage concept for {biz}", "Website idea for {biz}", "First website preview for {biz}"), ("Homepage concept for your team", "Quick website concept", "First website preview"), "{biz_loc} already stands out locally, yet prospects comparing options can't open a dedicated website for your business yet. {reputation_clause}having one clear homepage helps ready buyers trust your team and reach out right away.", "I mocked up a quick homepage concept tailored to your services with zero commitment. Want me to send it over?", "Hi {biz} team, {biz_loc} has a strong local reputation without a dedicated website yet. I put together a quick homepage concept tailored to your services. Want me to share it here?", "{biz_loc} stands out locally without a dedicated website yet. I built a quick homepage concept for your team. Want to see it?"),
+    "_default": ("obs_or_flow", ("{default_subj_lead}", "Conversion note for {site_ref}", "Quick idea for {biz}"), ("Quick website idea", "Conversion note for your site", "Quick homepage concept"), "Taking a look at {biz_loc}, {obs_clause}. {reputation_clause}cleaning up that first step makes it much easier for high-intent visitors to reach out.", "{default_email_cta}", "Hi {biz} team, noticed {obs_clause}. I put together a {cta_noun} for {biz}. Want me to send it here?", "Quick note on {site_ref}: {obs_clause}. Want the {cta_noun}?"),
 }
 
 
 def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str = "email_first", config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Builds diagnosis-matched, contradiction-safe deterministic outreach."""
-    cfg = get_v4_outreach_cfg(config)
-    ev = evidence_packet if isinstance(evidence_packet, dict) else {}
+    cfg, ev = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
-
     biz = re.sub(r"\s+", " ", str(ev.get("business_name") or "")).strip() or "your business"
-    biz_loc = _format_business_location(biz, str(ev.get("city") or ""))
-    site_ref = _clean_plain_domain(ev) or "your website"
+    loc = re.sub(r"\s+", " ", str(ev.get("city") or "")).strip()
+    biz_loc = f"{biz} in {loc}" if loc and not any(tok and re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", biz, flags=re.IGNORECASE) for tok in (loc, loc.split(",")[0].strip())) else biz
+    site_ref = _extract_domain(ev.get("website_domain") or ev.get("website_url") or "") or "your website"
     sender = str(ev.get("sender_name") or cfg.get("sender_name") or "Kapil").strip() or "Kapil"
 
     diagnosis = str(ev.get("opportunity_diagnosis") or "").strip()
     cta_style = _resolve_cta_style(ev, cfg, diagnosis)
-    facts = ev.get("verified_facts") if isinstance(ev.get("verified_facts"), dict) else {}
-    contradictions = set(ev.get("forbidden_contradictions") or [])
-    reviews_count, rating = _to_int_nonneg(ev.get("reviews_count")), ev.get("rating")
-    reputation_clause = ""
-    if bool(ev.get("show_reviews_proof")) and ("reviews_claim" not in contradictions) and reviews_count > 0:
-        reputation_clause = f"With a {rating:g} rating across {reviews_count} client reviews, " if (isinstance(rating, (int, float)) and rating > 0) else f"With {reviews_count} client reviews behind {biz}, "
+    facts, contradictions = (ev.get("verified_facts") if isinstance(ev.get("verified_facts"), dict) else {}), set(ev.get("forbidden_contradictions") or [])
+    reviews_count, rating = _num_cast(ev.get("reviews_count"), to_int=True), ev.get("rating")
+    reputation_clause = (f"With a {rating:g} rating across {reviews_count} client reviews, " if isinstance(rating, (int, float)) and rating > 0 else f"With {reviews_count} client reviews behind {biz}, ") if (ev.get("show_reviews_proof") and "reviews_claim" not in contradictions and reviews_count > 0) else ""
 
-    first_clean = lambda vals, mw: next((c for v in vals if (c := _strip_banned_terms_from_snippet(v, cfg, max_words=mw))), "")
-    top_fault = first_clean(ev.get("top_faults") or [], 15)
-    vision_clarity = _strip_banned_terms_from_snippet(ev.get("vision_clarity"), cfg, max_words=15)
-    missing_proof = first_clean(facts.get("missing_proof_labels") or [], 10)
-
-    if facts.get("dead_cta"):
-        blocker_desc = "clicking the main booking button leads to a broken page"
-    elif facts.get("login_wall_detected"):
-        blocker_desc = "visitors clicking to schedule hit a login wall before seeing open times"
-    elif facts.get("interrogation_form_wall"):
-        fc = _to_int_nonneg(facts.get("form_field_count"))
-        blocker_desc = f"new inquiries are met with {f'a {fc}-field intake wall' if fc > 0 else 'an oversized multi-field form'} before they can book"
-    elif facts.get("obscured_cta"):
-        blocker_desc = "an overlay obscures the main scheduling button when the page loads"
-    elif facts.get("after_hours_capture_present") is False and "no_after_hours_capture" not in contradictions:
-        blocker_desc = "after-hours visitors have no quick way to submit an inquiry once you close"
-    else:
-        blocker_desc = _lc(top_fault) if top_fault else "visitors run into an extra friction step in the main inquiry flow"
+    first_clean = lambda vals, mw: next((c for v in vals if (c := _strip_banned_terms(v, cfg, max_words=mw))), "")
+    top_fault, vision_clarity, missing_proof = first_clean(ev.get("top_faults") or [], 15), _strip_banned_terms(ev.get("vision_clarity"), cfg, max_words=15), first_clean(facts.get("missing_proof_labels") or [], 10)
+    fc = _num_cast(facts.get("form_field_count"), to_int=True)
+    blocker_desc = (
+        "clicking the main booking button leads to a broken page" if facts.get("dead_cta")
+        else "visitors clicking to schedule hit a login wall before seeing open times" if facts.get("login_wall_detected")
+        else f"new inquiries are met with {f'a {fc}-field intake wall' if fc > 0 else 'an oversized multi-field form'} before they can book" if facts.get("interrogation_form_wall")
+        else "an overlay obscures the main scheduling button when the page loads" if facts.get("obscured_cta")
+        else "after-hours visitors have no quick way to submit an inquiry once you close" if (facts.get("after_hours_capture_present") is False and "no_after_hours_capture" not in contradictions)
+        else (_lc(top_fault) if top_fault else "visitors run into an extra friction step in the main inquiry flow")
+    )
 
     visual_obs = top_fault or vision_clarity
     opening_issue = f"{site_ref} has a dated first impression ({_lc(visual_obs)})" if visual_obs else f"{site_ref} feels noticeably older than the high-end service {biz_loc} delivers"
-    obs = top_fault or missing_proof or vision_clarity
-    cta_noun = "60-second screen recording" if cta_style == "teardown" else "quick homepage concept"
+    obs, cta_noun = (top_fault or missing_proof or vision_clarity), ("60-second screen recording" if cta_style == "teardown" else "quick homepage concept")
     ctx = {
         "biz": biz, "biz_loc": biz_loc, "site_ref": site_ref, "reputation_clause": reputation_clause,
         "rep_start": reputation_clause or f"{biz_loc} clearly brings strong craftsmanship, so ",
@@ -690,8 +507,7 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
         "blocker_desc": blocker_desc, "opening_issue": opening_issue, "visual_obs_or_issue": visual_obs or opening_issue,
         "proof_focus": missing_proof.lower() if missing_proof else "clear client trust proof", "missing_or_proof": missing_proof or "clear client trust proof",
         "obs_clause": f"on {site_ref}, {_lc(obs)}" if obs else f"on {site_ref}, there's a clear opportunity to simplify the path for ready buyers",
-        "obs_or_flow": obs or "initial flow", "const_ssl": "security warning", "const_parked": "parked domain",
-        "const_dir": "third-party listing", "const_nosite": "no dedicated website", "cta_noun": cta_noun,
+        "obs_or_flow": obs or "initial flow", "const_ssl": "security warning", "const_parked": "parked domain", "const_dir": "third-party listing", "const_nosite": "no dedicated website", "cta_noun": cta_noun,
         "default_subj_lead": f"Homepage concept for {biz}" if cta_style == "concept" else f"Quick teardown for {biz}",
         "default_email_cta": "I recorded a 60-second screen recording showing the exact spot and how to tighten it. Want me to send it?" if cta_style == "teardown" else "I put together a quick homepage concept showing a cleaner layout for your visitors. Want me to send it over?",
     }
@@ -701,7 +517,6 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
     email_body = f"Hi team,\n\n{email_op_t.format(**ctx).strip()}\n\n{email_cta_t.format(**ctx).strip()}\n\nBest,\n{sender}"
     dm_text = (dm_wa_t if str(channel_mode or "").strip().lower() == "whatsapp_first" else dm_sms_t).format(**ctx)
     secondary = _pick_secondary_detail(ev, cfg, diagnosis, primary_used=str(ctx.get(primary_key) or ""))
-
     followup_1 = f"One other detail I spotted for {biz} — {secondary} would also help convert visitors comparing local options. Still happy to share that {cta_noun} if useful?"
     followup_2 = f"No rush on my end — I'll keep that {'short recording' if cta_style == 'teardown' else 'homepage concept'} saved for {biz} in case timing works better later on. Wishing your team a great week ahead.\n\n{sender}"
     max_fu = int(limits.get("max_followup_words", 65))
@@ -715,8 +530,7 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
 
 
 def _describe_active_facts(ev: Dict[str, Any]) -> List[str]:
-    facts = ev.get("verified_facts") or {}
-    contradictions = set(ev.get("forbidden_contradictions") or [])
+    facts, contradictions = (ev.get("verified_facts") or {}), set(ev.get("forbidden_contradictions") or [])
     items = [f"{k}=True" for k in ("has_active_paid_ads", "login_wall_detected", "obscured_cta", "phone_mismatch", "reputation_silence", "broken_logo_or_hero") if facts.get(k)]
     if facts.get("ota_commission_leak"):
         items.append(f"ota_commission_leak=True (ota_domain={_extract_domain(facts.get('ota_domain')) or 'unknown'})")
@@ -725,8 +539,7 @@ def _describe_active_facts(ev: Dict[str, Any]) -> List[str]:
     if facts.get("interrogation_form_wall"):
         items.append(f"interrogation_form_wall=True (form_field_count={facts.get('form_field_count') or 'many'})")
     if facts.get("has_valid_booking_iframe"):
-        prov = str(facts.get("booking_provider") or "").strip()
-        items.append("has_valid_booking_iframe=True" + (f" (booking_provider={prov})" if prov else ""))
+        items.append("has_valid_booking_iframe=True" + (f" (booking_provider={p})" if (p := str(facts.get("booking_provider") or "").strip()) else ""))
     if facts.get("after_hours_capture_present") is True:
         items.append("after_hours_capture_present=True")
     elif facts.get("after_hours_capture_present") is False and "no_after_hours_capture" not in contradictions:
@@ -738,11 +551,9 @@ def _describe_active_facts(ev: Dict[str, Any]) -> List[str]:
 
 def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str = "email_first", config: Optional[Dict[str, Any]] = None) -> str:
     """Builds a compact, deterministically grounded Gemini outreach prompt with strict negative guards."""
-    cfg = get_v4_outreach_cfg(config)
-    ev = evidence_packet if isinstance(evidence_packet, dict) else {}
+    cfg, ev = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
-    biz = str(ev.get("business_name") or "").strip() or "Business"
-    city = str(ev.get("city") or "").strip()
+    biz, city = (str(ev.get("business_name") or "").strip() or "Business"), str(ev.get("city") or "").strip()
     sender = str(ev.get("sender_name") or cfg.get("sender_name") or "Kapil").strip() or "Kapil"
     playbook = ev.get("playbook") if isinstance(ev.get("playbook"), dict) else {}
     cta_style = str(playbook.get("cta_style") or "concept")
@@ -753,7 +564,7 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
         f"- city: {city or 'unknown'} (DO NOT append 'in {city}' if business_name already contains '{city}')",
         f"- country_code: {str(ev.get('country_code') or 'US').strip()}",
         f"- industry_key: {str(ev.get('industry_key') or '').strip() or 'general'}",
-        f"- website_domain: {_clean_plain_domain(ev) or 'none'} (plain domain only, never http:// or https://)",
+        f"- website_domain: {_extract_domain(ev.get('website_domain') or ev.get('website_url') or '') or 'none'} (plain domain only, never http:// or https://)",
         f"- lead_lane: {str(ev.get('lead_lane') or '').strip() or 'active'}",
         f"- opportunity_diagnosis: {str(ev.get('opportunity_diagnosis') or '').strip() or 'general'}",
         f"- tech_stack: {str(ev.get('tech_stack') or '').strip() or 'unknown'}",
@@ -762,29 +573,18 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
     if ev.get("show_reviews_proof"):
         ctx_lines.append(f"- verified_reputation: {ev.get('reviews_count')} reviews, rating={ev.get('rating')}")
     playbook_lines = [f"- cta_style: {cta_style}", f"- cta_offer: {cta_offer}"] + [f"- {k}: {playbook.get(k) or ''}" for k in ("day1_focus", "followup1_focus", "followup2_focus")]
-
-    findings_lines = []
-    if ev.get("top_faults"):
-        findings_lines.append(f"- top_faults: {json.dumps(ev['top_faults'])}")
-    if ev.get("vision_clarity"):
-        findings_lines.append(f"- vision_clarity: {ev['vision_clarity']}")
-    if active_facts := _describe_active_facts(ev):
-        findings_lines.append(f"- verified_facts: {', '.join(active_facts)}")
-    if not findings_lines:
-        findings_lines.append("- verified_facts: focus strictly on opportunity_diagnosis and playbook above.")
-
+    findings_lines = (
+        ([f"- top_faults: {json.dumps(ev['top_faults'])}"] if ev.get("top_faults") else [])
+        + ([f"- vision_clarity: {ev['vision_clarity']}"] if ev.get("vision_clarity") else [])
+        + ([f"- verified_facts: {', '.join(af)}"] if (af := _describe_active_facts(ev)) else [])
+    ) or ["- verified_facts: focus strictly on opportunity_diagnosis and playbook above."]
     contradiction_map = {
         "no_online_booking": "DO NOT CLAIM the business has no online booking or cannot book online (a verified booking system exists).",
         "no_after_hours_capture": "DO NOT CLAIM the business has no contact form or no way to reach them after hours (after-hours capture is present).",
         "reviews_claim": "DO NOT CLAIM or invent any review count or rating number (review proof is below threshold or suppressed).",
     }
     guard_lines = [f"- {contradiction_map[c]}" for c in (ev.get("forbidden_contradictions") or []) if c in contradiction_map] or ["- Only state facts explicitly verified in the context above; never invent numbers."]
-
-    dm_guidance = (
-        "channel_mode is whatsapp_first: write initial_dm_sms as a warm, natural 1-to-1 WhatsApp message that stands completely on its own and NEVER mentions an email."
-        if str(channel_mode).strip().lower() == "whatsapp_first"
-        else "channel_mode is email_first: write initial_dm_sms as a crisp, direct SMS/DM opener."
-    )
+    dm_guidance = "channel_mode is whatsapp_first: write initial_dm_sms as a warm, natural 1-to-1 WhatsApp message that stands completely on its own and NEVER mentions an email." if str(channel_mode).strip().lower() == "whatsapp_first" else "channel_mode is email_first: write initial_dm_sms as a crisp, direct SMS/DM opener."
     max_subj, max_email, max_dm, max_fu = int(limits.get("max_subject_chars", 55)), int(limits.get("max_initial_email_words", 115)), int(limits.get("max_dm_words", 60)), int(limits.get("max_followup_words", 65))
     return (
         f"You are writing initial B2B web-conversion outreach on behalf of {sender}.\n\n"
@@ -808,8 +608,7 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
 
 def parse_v4_gemini_pitch_response(raw_text: Any, evidence_packet: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Parses Gemini JSON response into canonical outreach schema, or returns None."""
-    ev = evidence_packet if isinstance(evidence_packet, dict) else {}
-    cfg = get_v4_outreach_cfg(config)
+    ev, cfg = (evidence_packet if isinstance(evidence_packet, dict) else {}), get_v4_outreach_cfg(config)
     parsed: Any = raw_text if isinstance(raw_text, dict) else None
     if parsed is None and isinstance(raw_text, str) and (text := raw_text.strip()):
         if text.startswith("```"):
@@ -855,15 +654,13 @@ def request_gemini_json(
     api_key_override: Optional[str] = None, response_parser: Optional[Callable[[str], Any]] = None, caller_label: str = "v4",
 ) -> Tuple[Optional[Any], Optional[str]]:
     """Shared Gemini REST generateContent helper with key rotation and model cascading."""
-    loaded_keys = load_gemini_api_keys(config or {})
-    override_key = str(api_key_override or "").strip()
+    loaded_keys, override_key = load_gemini_api_keys(config or {}), str(api_key_override or "").strip()
     if override_key:
         keys = rotated_keys = [override_key] + [k for k in loaded_keys if k != override_key]
+    elif not (keys := list(loaded_keys)):
+        logging.warning("%s skipped: no Gemini API keys configured.", caller_label)
+        return None, None
     else:
-        keys = list(loaded_keys)
-        if not keys:
-            logging.warning("%s skipped: no Gemini API keys configured.", caller_label)
-            return None, None
         start = _next_key_start_offset(len(keys))
         rotated_keys = [keys[(start + i) % len(keys)] for i in range(len(keys))]
 
@@ -939,25 +736,18 @@ def generate_ai_pitches_for_lead(
     eff_model = str(model_override or "").strip() or normalize_model_choice(preferred_model)
     keys = load_gemini_api_keys(cfg)
     explicit_idx = normalize_key_slot_choice(preferred_key_slot, len(keys))
-    if api_key_override and str(api_key_override).strip():
-        eff_key, key_slot = str(api_key_override).strip(), "override"
-    elif explicit_idx is not None:
-        eff_key, key_slot = keys[explicit_idx], f"key_{explicit_idx + 1}"
-    else:
-        eff_key, key_slot = None, "auto"
+    eff_key, key_slot = (str(api_key_override).strip(), "override") if (api_key_override and str(api_key_override).strip()) else ((keys[explicit_idx], f"key_{explicit_idx + 1}") if explicit_idx is not None else (None, "auto"))
 
     v4_res = generate_v4_outreach(lead, cfg, allow_modern_override=allow_modern_override, require_contact=require_contact, use_ai=True, model_override=eff_model, api_key_override=eff_key)
-    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     shared = {
         "lead_lane": v4_res.get("lead_lane"), "opportunity_diagnosis": v4_res.get("opportunity_diagnosis"),
-        "channel_mode": v4_res.get("channel_mode"), "generated_at": now_iso, "used_screenshot": False,
-        "model_used": v4_res.get("model_used"), "validation_fallback_reasons": list(v4_res.get("validation_fallback_reasons") or []),
+        "channel_mode": v4_res.get("channel_mode"), "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "used_screenshot": False, "model_used": v4_res.get("model_used"), "validation_fallback_reasons": list(v4_res.get("validation_fallback_reasons") or []),
     }
     if v4_res.get("blocked"):
         can_ovr = bool(v4_res.get("can_override"))
         err = "Site marked Modern/Skipped. Click Override & Generate if you still want to pitch it." if can_ovr else "Pitch blocked: site audit is quarantined. Re-audit cleanly before generating outreach."
         return {**shared, "ok": False, "blocked": True, "can_override": can_ovr, "block_reason": v4_res.get("block_reason"), "error": err, "model": None, "key_slot": None, "source": "blocked", "pitches": None}
-
     model_used = v4_res.get("model_used")
     return {**shared, "ok": True, "blocked": False, "model": model_used or "deterministic_v4_fallback", "key_slot": key_slot if model_used else "fallback", "source": str(v4_res.get("source") or "gemini_v4"), "pitches": v4_res.get("pitch")}
 
@@ -976,18 +766,15 @@ def generate_v4_outreach(
     if use_ai:
         prompt = build_v4_outreach_prompt(evidence, channel_mode=gate["channel_mode"], config=config)
         raw_text, model_used = _request_gemini_v4_outreach(prompt, config or {}, model_override=model_override, api_key_override=api_key_override)
-        if raw_text:
-            parsed_pitch = parse_v4_gemini_pitch_response(raw_text, evidence, config=config)
-            if parsed_pitch is None:
-                fb_reasons.append("unparseable_json")
-            else:
-                v_res = validate_and_clean_v4_pitch(parsed_pitch, evidence, config=config)
-                if v_res["valid"]:
-                    return _outreach_envelope(blocked=False, source="gemini_v4", meta=gate, pitch=v_res["cleaned_pitch"], model_used=model_used)
-                fb_reasons.extend(v_res.get("reasons") or ["validation_failed"])
-        else:
+        if not raw_text:
             fb_reasons.append("gemini_request_failed")
+        elif (parsed_pitch := parse_v4_gemini_pitch_response(raw_text, evidence, config=config)) is None:
+            fb_reasons.append("unparseable_json")
+        else:
+            v_res = validate_and_clean_v4_pitch(parsed_pitch, evidence, config=config)
+            if v_res["valid"]:
+                return _outreach_envelope(blocked=False, source="gemini_v4", meta=gate, pitch=v_res["cleaned_pitch"], model_used=model_used)
+            fb_reasons.extend(v_res.get("reasons") or ["validation_failed"])
 
-    fallback_pitch = build_v4_fallback_pitch(evidence, channel_mode=gate["channel_mode"], config=config)
-    fb_res = validate_and_clean_v4_pitch(fallback_pitch, evidence, config=config)
+    fb_res = validate_and_clean_v4_pitch(build_v4_fallback_pitch(evidence, channel_mode=gate["channel_mode"], config=config), evidence, config=config)
     return _outreach_envelope(blocked=False, source="deterministic_v4_fallback", meta=gate, pitch=fb_res["cleaned_pitch"], reasons=fb_reasons)

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from core import auditor, c1_scraper, database, email_sender, test_30day_runner, v4_outreach
+from core import auditor, auditor_gate0, c1_scraper, database, email_sender, test_30day_runner, v4_outreach
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -361,7 +361,7 @@ def test_tier1_prioritized_over_tier2_and_indian_leads_use_mobile_and_whatsapp()
     assert [l["id"] for l in buckets["quarantined"]] == [3]
 
     # 2. Indian phone classification and automatic WhatsApp extraction
-    assert auditor.classify_phone_line("+919888001489") == "Mobile"
+    assert auditor_gate0.classify_phone_line("+919888001489") == "Mobile"
     in_lead = {
         "business_name": "Chandigarh Aesthetics",
         "country_code": "IN",

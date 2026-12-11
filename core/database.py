@@ -1,3 +1,4 @@
+import contextlib
 import difflib
 import json
 import logging
@@ -8,22 +9,82 @@ import sys
 import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any, List, Tuple
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 _CACHED_CONFIG: Optional[Dict[str, Any]] = None
+_REPLY_OUTCOMES = frozenset({"replied"})
+_NO_URL_FILTER = "(website_url IS NULL OR TRIM(website_url) = '' OR LOWER(TRIM(website_url)) IN ('none', 'n/a', 'null', 'undefined', 'unknown'))"
+_LATEST_OUTREACH_JOIN = """
+    LEFT JOIN (
+        SELECT lead_id, channel, sent_at, message_sent, notes, outcome, next_followup_at,
+               ROW_NUMBER() OVER (PARTITION BY lead_id ORDER BY sent_at DESC, id DESC) AS rn
+        FROM outreach_log
+    ) o ON l.id = o.lead_id AND o.rn = 1
+"""
+_LEADS_MIGRATIONS: Tuple[Tuple[str, str], ...] = (
+    ("instagram_url", "TEXT"), ("whatsapp_url", "TEXT"), ("linkedin_url", "TEXT"), ("twitter_url", "TEXT"),
+    ("youtube_url", "TEXT"), ("screenshot_path", "TEXT"), ("ad_signals_json", "TEXT"),
+    ("is_chain", "INTEGER DEFAULT 0"), ("audit_receipts_json", "TEXT"), ("budget_score", "INTEGER"),
+    ("redesign_score", "INTEGER"), ("deal_tier", "TEXT"), ("visual_grade", "TEXT"),
+    ("ai_pitches_json", "TEXT"), ("deal_value", "REAL"), ("maturity_segment", "TEXT"),
+    ("deal_stage", "TEXT"), ("followup_step", "INTEGER DEFAULT 0"), ("next_followup_at", "TEXT"),
+    ("maps_sponsored", "INTEGER DEFAULT 0"), ("review_highlights_json", "TEXT"),
+    ("industry_key", "TEXT"), ("country_code", "TEXT"), ("test_30day_batch_id", "TEXT"),
+    ("is_top10_selected", "INTEGER DEFAULT 0"), ("visual_breakdown_json", "TEXT"),
+    ("assigned_to", "TEXT"), ("claimed_at", "TEXT"), ("send_lock_at", "TEXT"),
+    ("send_lock_by", "TEXT"), ("audit_confidence", "TEXT"), ("desktop_screenshot_path", "TEXT"),
+    ("tech_stack", "TEXT"), ("conversion_probe_json", "TEXT"), ("business_faults_json", "TEXT"),
+    ("lead_lane", "TEXT"), ("deal_opportunity_score", "REAL"), ("opportunity_diagnosis", "TEXT"),
+    ("fault_confidence", "TEXT"), ("v4_score_breakdown_json", "TEXT"), ("contact_enrichment_json", "TEXT"),
+    ("followup_stage", "INTEGER DEFAULT 0"), ("next_followup_due_at", "TEXT"),
+    ("suppression_reason", "TEXT"), ("followup_channel", "TEXT"),
+)
+_OUTREACH_MIGRATIONS: Tuple[Tuple[str, str], ...] = (
+    ("strategy", "TEXT"), ("stage_snapshot", "TEXT"), ("recipient_email", "TEXT"),
+    ("sender_account", "TEXT"), ("sent_by", "TEXT"),
+)
+_INSERTABLE_LEAD_FIELDS = (
+    "run_id", "place_id", "business_name", "niche", "city", "country", "website_url", "clean_domain",
+    "phone", "clean_phone", "line_type", "facebook_url", "instagram_url", "whatsapp_url",
+    "linkedin_url", "twitter_url", "youtube_url", "form_url", "dm_name", "dm_title", "dm_email",
+    "dm_linkedin", "generic_email", "rating", "review_count", "maps_url", "lead_origin",
+    "search_query", "status", "status_reason", "priority_score", "audit_json", "manual_notes",
+    "deferred_until", "screenshot_path", "ad_signals_json", "is_chain", "audit_receipts_json",
+    "budget_score", "redesign_score", "visual_grade", "ai_pitches_json", "deal_value",
+    "maturity_segment", "deal_stage", "followup_step", "next_followup_at", "maps_sponsored",
+)
+_AUDIT_CONTACT_FIELDS = (
+    "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "facebook_url",
+    "instagram_url", "whatsapp_url", "linkedin_url", "twitter_url", "youtube_url", "form_url",
+    "clean_phone", "line_type", "screenshot_path", "ad_signals_json", "is_chain",
+    "audit_receipts_json", "budget_score", "redesign_score", "maturity_segment",
+)
+_AUDIT_V4_JSON_FIELDS = frozenset({"conversion_probe_json", "business_faults_json", "v4_score_breakdown_json", "contact_enrichment_json"})
+_AUDIT_V4_FIELDS = (
+    "audit_confidence", "desktop_screenshot_path", "tech_stack", "industry_key",
+    "conversion_probe_json", "business_faults_json", "lead_lane", "deal_opportunity_score",
+    "opportunity_diagnosis", "fault_confidence", "v4_score_breakdown_json", "contact_enrichment_json",
+)
+_ALLOWED_EDIT_FIELDS = frozenset({
+    "business_name", "niche", "city", "country", "website_url", "clean_domain",
+    "phone", "clean_phone", "line_type", "facebook_url", "instagram_url",
+    "whatsapp_url", "linkedin_url", "twitter_url", "youtube_url", "form_url",
+    "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "rating",
+    "review_count", "maps_url", "status", "status_reason", "manual_notes", "deferred_until", "audit_json",
+})
 
 
 def get_default_config() -> Dict[str, Any]:
     """Loads configuration from config.json on first call, then returns cached dict."""
     global _CACHED_CONFIG
     if _CACHED_CONFIG is None:
-        cfg_path = os.path.join(PROJECT_ROOT, "config.json")
         try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
+            with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
                 _CACHED_CONFIG = json.load(f)
         except Exception:
             _CACHED_CONFIG = {}
@@ -31,659 +92,281 @@ def get_default_config() -> Dict[str, Any]:
 
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
-    """
-    Returns an SQLite connection in WAL mode with Foreign Keys enabled
-    and row dictionary factory.
-    """
+    """Returns an SQLite connection in WAL mode with foreign keys enabled and dict Row factory."""
     if not db_path:
         db_path = get_default_config().get("app", {}).get("db_path", "data/lead_pipeline.db")
     db_path_str = str(db_path)
     if db_path_str == ":memory:":
-        resolved_db_path = ":memory:"
+        resolved = ":memory:"
     else:
-        resolved_db_path = os.path.join(PROJECT_ROOT, db_path_str) if not os.path.isabs(db_path_str) else db_path_str
-        parent_dir = os.path.dirname(resolved_db_path)
-        if parent_dir:
+        resolved = os.path.join(PROJECT_ROOT, db_path_str) if not os.path.isabs(db_path_str) else db_path_str
+        if parent_dir := os.path.dirname(resolved):
             os.makedirs(parent_dir, exist_ok=True)
-    conn = sqlite3.connect(resolved_db_path, timeout=30.0)
+    conn = sqlite3.connect(resolved, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
-    conn.execute("PRAGMA busy_timeout = 10000;")
-    conn.execute("PRAGMA synchronous = NORMAL;")
+    for pragma in ("foreign_keys = ON", "journal_mode = WAL", "busy_timeout = 10000", "synchronous = NORMAL"):
+        conn.execute(f"PRAGMA {pragma};")
     return conn
 
 
-def init_db(db_path: Optional[str] = None) -> None:
-    """
-    Initializes the SQLite database with the redesigned 3-table schema:
-    1. runs: Tracks execution batches (local scrape / kaggle imports)
-    2. leads: Core businesses and audits (identity via unique place_id)
-    3. outreach_log: Multi-touch outreach actions per lead
-    Plus phone_prefixes for offline NANPA lookups.
-    """
+@contextlib.contextmanager
+def _connect(db_path: Optional[str] = None, *, write: bool = False) -> Iterator[sqlite3.Connection]:
     conn = get_connection(db_path)
     try:
-        with conn:
-            cursor = conn.cursor()
-
-            # 1. Runs Tracking Table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS runs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    run_uuid TEXT UNIQUE NOT NULL,
-                    run_type TEXT NOT NULL DEFAULT 'local_scrape',
-                    query TEXT,
-                    leads_harvested INTEGER DEFAULT 0,
-                    leads_audited INTEGER DEFAULT 0,
-                    leads_outreach_ready INTEGER DEFAULT 0,
-                    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    completed_at TIMESTAMP,
-                    status TEXT DEFAULT 'running',
-                    metadata_json TEXT
-                );
-            """)
-
-            # 2. Leads Master Table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS leads (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
-                    place_id TEXT UNIQUE NOT NULL,
-                    business_name TEXT NOT NULL,
-                    niche TEXT,
-                    city TEXT,
-                    country TEXT DEFAULT 'US',
-                    website_url TEXT,
-                    clean_domain TEXT,
-                    phone TEXT,
-                    clean_phone TEXT,
-                    line_type TEXT DEFAULT 'Unknown',
-                    facebook_url TEXT,
-                    instagram_url TEXT,
-                    whatsapp_url TEXT,
-                    linkedin_url TEXT,
-                    twitter_url TEXT,
-                    youtube_url TEXT,
-                    form_url TEXT,
-                    dm_name TEXT,
-                    dm_title TEXT,
-                    dm_email TEXT,
-                    dm_linkedin TEXT,
-                    generic_email TEXT,
-                    rating REAL DEFAULT 0.0,
-                    review_count INTEGER DEFAULT 0,
-                    review_snippet TEXT,
-                    maps_url TEXT,
-                    lead_origin TEXT,
-                    search_query TEXT,
-                    status TEXT NOT NULL DEFAULT 'new',
-                    status_reason TEXT,
-                    priority_score REAL DEFAULT 0.0,
-                    audit_json TEXT,
-                    manual_notes TEXT,
-                    deferred_until TIMESTAMP,
-                    screenshot_path TEXT,
-                    ad_signals_json TEXT,
-                    is_chain INTEGER DEFAULT 0,
-                    audit_receipts_json TEXT,
-                    budget_score INTEGER,
-                    redesign_score INTEGER,
-                    deal_tier TEXT,
-                    visual_grade TEXT,
-                    ai_pitches_json TEXT,
-                    deal_value REAL,
-                    maturity_segment TEXT,
-                    deal_stage TEXT,
-                    followup_step INTEGER DEFAULT 0,
-                    next_followup_at TEXT,
-                    maps_sponsored INTEGER DEFAULT 0,
-                    review_highlights_json TEXT,
-                    industry_key TEXT,
-                    country_code TEXT,
-                    test_30day_batch_id TEXT,
-                    is_top10_selected INTEGER DEFAULT 0,
-                    visual_breakdown_json TEXT,
-                    assigned_to TEXT,
-                    claimed_at TEXT,
-                    send_lock_at TEXT,
-                    send_lock_by TEXT,
-                    audit_confidence TEXT,
-                    desktop_screenshot_path TEXT,
-                    tech_stack TEXT,
-                    conversion_probe_json TEXT,
-                    business_faults_json TEXT,
-                    lead_lane TEXT,
-                    deal_opportunity_score REAL,
-                    opportunity_diagnosis TEXT,
-                    fault_confidence TEXT,
-                    v4_score_breakdown_json TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-            """)
-
-            # 3. Outreach Log Table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS outreach_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
-                    channel TEXT NOT NULL,
-                    message_sent TEXT,
-                    outcome TEXT DEFAULT 'sent',
-                    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    next_followup_at TIMESTAMP,
-                    notes TEXT,
-                    strategy TEXT,
-                    stage_snapshot TEXT,
-                    recipient_email TEXT,
-                    sender_account TEXT,
-                    sent_by TEXT
-                );
-            """)
-
-            # 4. Offline Phone Prefixes Table (NANPA)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS phone_prefixes (
-                    npa TEXT,
-                    nxx TEXT,
-                    line_type TEXT,
-                    PRIMARY KEY (npa, nxx)
-                );
-            """)
-
-            # 5. 30-Day Test City Registry
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS test_30day_cities (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    country_code TEXT NOT NULL,
-                    city_normalized TEXT NOT NULL,
-                    city_display TEXT NOT NULL,
-                    batch_id TEXT,
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(country_code, city_normalized)
-                );
-            """)
-
-            # Speed indexes
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_place_id ON leads(place_id);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_status_priority ON leads(status, priority_score DESC);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_clean_domain ON leads(clean_domain);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_clean_phone ON leads(clean_phone);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_deferred ON leads(deferred_until);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_updated_at ON leads(updated_at);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_outreach_lead_id ON outreach_log(lead_id);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_outreach_sent_at ON outreach_log(sent_at);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_phone_prefix_lookup ON phone_prefixes(npa, nxx);")
-
-            # Migration: ensure social, v3, and test_30day columns exist in existing leads table
-            try:
-                cursor.execute("PRAGMA table_info(leads);")
-                cols = {r["name"] for r in cursor.fetchall()}
-                migration_columns = (
-                    ("instagram_url", "TEXT"),
-                    ("whatsapp_url", "TEXT"),
-                    ("linkedin_url", "TEXT"),
-                    ("twitter_url", "TEXT"),
-                    ("youtube_url", "TEXT"),
-                    ("screenshot_path", "TEXT"),
-                    ("ad_signals_json", "TEXT"),
-                    ("is_chain", "INTEGER DEFAULT 0"),
-                    ("audit_receipts_json", "TEXT"),
-                    ("budget_score", "INTEGER"),
-                    ("redesign_score", "INTEGER"),
-                    ("deal_tier", "TEXT"),
-                    ("visual_grade", "TEXT"),
-                    ("ai_pitches_json", "TEXT"),
-                    ("deal_value", "REAL"),
-                    ("maturity_segment", "TEXT"),
-                    ("deal_stage", "TEXT"),
-                    ("followup_step", "INTEGER DEFAULT 0"),
-                    ("next_followup_at", "TEXT"),
-                    ("maps_sponsored", "INTEGER DEFAULT 0"),
-                    ("review_highlights_json", "TEXT"),
-                    ("industry_key", "TEXT"),
-                    ("country_code", "TEXT"),
-                    ("test_30day_batch_id", "TEXT"),
-                    ("is_top10_selected", "INTEGER DEFAULT 0"),
-                    ("visual_breakdown_json", "TEXT"),
-                    ("assigned_to", "TEXT"),
-                    ("claimed_at", "TEXT"),
-                    ("send_lock_at", "TEXT"),
-                    ("send_lock_by", "TEXT"),
-                    ("audit_confidence", "TEXT"),
-                    ("desktop_screenshot_path", "TEXT"),
-                    ("tech_stack", "TEXT"),
-                    ("conversion_probe_json", "TEXT"),
-                    ("business_faults_json", "TEXT"),
-                    ("lead_lane", "TEXT"),
-                    ("deal_opportunity_score", "REAL"),
-                    ("opportunity_diagnosis", "TEXT"),
-                    ("fault_confidence", "TEXT"),
-                    ("v4_score_breakdown_json", "TEXT"),
-                    ("contact_enrichment_json", "TEXT"),
-                    ("followup_stage", "INTEGER DEFAULT 0"),
-                    ("next_followup_due_at", "TEXT"),
-                    ("suppression_reason", "TEXT"),
-                    ("followup_channel", "TEXT"),
-                )
-                for col, col_def in migration_columns:
-                    if col not in cols:
-                        cursor.execute(f"ALTER TABLE leads ADD COLUMN {col} {col_def};")
-            except Exception:
-                pass
-
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_test_30day_batch ON leads(test_30day_batch_id);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_industry_country ON leads(industry_key, country_code);")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_assigned_to ON leads(assigned_to);")
-
-            # Migration: ensure v3 & multi_user columns exist on outreach_log
-            try:
-                cursor.execute("PRAGMA table_info(outreach_log);")
-                ol_cols = {r["name"] for r in cursor.fetchall()}
-                for col, col_def in (
-                    ("strategy", "TEXT"),
-                    ("stage_snapshot", "TEXT"),
-                    ("recipient_email", "TEXT"),
-                    ("sender_account", "TEXT"),
-                    ("sent_by", "TEXT"),
-                ):
-                    if col not in ol_cols:
-                        cursor.execute(f"ALTER TABLE outreach_log ADD COLUMN {col} {col_def};")
-            except Exception:
-                pass
+        if write:
+            with conn:
+                yield conn
+        else:
+            yield conn
     finally:
         conn.close()
+
+
+def _ensure_columns(cursor: sqlite3.Cursor, table: str, specs: Tuple[Tuple[str, str], ...]) -> None:
+    try:
+        existing = {r["name"] for r in cursor.execute(f"PRAGMA table_info({table});").fetchall()}
+        for col, ddl in specs:
+            if col not in existing:
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl};")
+    except Exception:
+        pass
+
+
+def init_db(db_path: Optional[str] = None) -> None:
+    """Initializes SQLite tables (runs, leads, outreach_log, phone_prefixes, test_30day_cities) & indexes."""
+    with _connect(db_path, write=True) as conn:
+        c = conn.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_uuid TEXT UNIQUE NOT NULL,
+                run_type TEXT NOT NULL DEFAULT 'local_scrape',
+                query TEXT, leads_harvested INTEGER DEFAULT 0, leads_audited INTEGER DEFAULT 0,
+                leads_outreach_ready INTEGER DEFAULT 0, started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                completed_at TIMESTAMP, status TEXT DEFAULT 'running', metadata_json TEXT
+            );
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+                place_id TEXT UNIQUE NOT NULL, business_name TEXT NOT NULL, niche TEXT, city TEXT,
+                country TEXT DEFAULT 'US', website_url TEXT, clean_domain TEXT, phone TEXT, clean_phone TEXT,
+                line_type TEXT DEFAULT 'Unknown', facebook_url TEXT, instagram_url TEXT, whatsapp_url TEXT,
+                linkedin_url TEXT, twitter_url TEXT, youtube_url TEXT, form_url TEXT, dm_name TEXT,
+                dm_title TEXT, dm_email TEXT, dm_linkedin TEXT, generic_email TEXT, rating REAL DEFAULT 0.0,
+                review_count INTEGER DEFAULT 0, review_snippet TEXT, maps_url TEXT, lead_origin TEXT,
+                search_query TEXT, status TEXT NOT NULL DEFAULT 'new', status_reason TEXT,
+                priority_score REAL DEFAULT 0.0, audit_json TEXT, manual_notes TEXT, deferred_until TIMESTAMP,
+                screenshot_path TEXT, ad_signals_json TEXT, is_chain INTEGER DEFAULT 0, audit_receipts_json TEXT,
+                budget_score INTEGER, redesign_score INTEGER, deal_tier TEXT, visual_grade TEXT,
+                ai_pitches_json TEXT, deal_value REAL, maturity_segment TEXT, deal_stage TEXT,
+                followup_step INTEGER DEFAULT 0, next_followup_at TEXT, maps_sponsored INTEGER DEFAULT 0,
+                review_highlights_json TEXT, industry_key TEXT, country_code TEXT, test_30day_batch_id TEXT,
+                is_top10_selected INTEGER DEFAULT 0, visual_breakdown_json TEXT, assigned_to TEXT,
+                claimed_at TEXT, send_lock_at TEXT, send_lock_by TEXT, audit_confidence TEXT,
+                desktop_screenshot_path TEXT, tech_stack TEXT, conversion_probe_json TEXT,
+                business_faults_json TEXT, lead_lane TEXT, deal_opportunity_score REAL,
+                opportunity_diagnosis TEXT, fault_confidence TEXT, v4_score_breakdown_json TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS outreach_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+                channel TEXT NOT NULL, message_sent TEXT, outcome TEXT DEFAULT 'sent',
+                sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, next_followup_at TIMESTAMP,
+                notes TEXT, strategy TEXT, stage_snapshot TEXT, recipient_email TEXT,
+                sender_account TEXT, sent_by TEXT
+            );
+        """)
+        c.execute("CREATE TABLE IF NOT EXISTS phone_prefixes (npa TEXT, nxx TEXT, line_type TEXT, PRIMARY KEY (npa, nxx));")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS test_30day_cities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, country_code TEXT NOT NULL,
+                city_normalized TEXT NOT NULL, city_display TEXT NOT NULL, batch_id TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(country_code, city_normalized)
+            );
+        """)
+        _ensure_columns(c, "leads", _LEADS_MIGRATIONS)
+        _ensure_columns(c, "outreach_log", _OUTREACH_MIGRATIONS)
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_leads_place_id ON leads(place_id);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_status_priority ON leads(status, priority_score DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_clean_domain ON leads(clean_domain);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_clean_phone ON leads(clean_phone);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_deferred ON leads(deferred_until);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_updated_at ON leads(updated_at);",
+            "CREATE INDEX IF NOT EXISTS idx_outreach_lead_id ON outreach_log(lead_id);",
+            "CREATE INDEX IF NOT EXISTS idx_outreach_sent_at ON outreach_log(sent_at);",
+            "CREATE INDEX IF NOT EXISTS idx_phone_prefix_lookup ON phone_prefixes(npa, nxx);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_test_30day_batch ON leads(test_30day_batch_id);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_industry_country ON leads(industry_key, country_code);",
+            "CREATE INDEX IF NOT EXISTS idx_leads_assigned_to ON leads(assigned_to);",
+        ):
+            c.execute(idx_sql)
 
 
 def normalize_business_name(name: str) -> str:
     """Removes common corporate legal suffixes and punctuation for fuzzy de-aliasing."""
     if not name:
         return ""
-    norm = name.lower()
-    norm = re.sub(r"[^\w\s]", "", norm)
-    suffixes = [
-        r"\bllc\b", r"\binc\b", r"\bcorp\b", r"\bco\b",
-        r"\bltd\b", r"\bservices\b", r"\bgroup\b", r"\bcompany\b"
-    ]
-    for s in suffixes:
-        norm = re.sub(s, "", norm)
+    norm = re.sub(r"[^\w\s]", "", name.lower())
+    for suf in (r"\bllc\b", r"\binc\b", r"\bcorp\b", r"\bco\b", r"\bltd\b", r"\bservices\b", r"\bgroup\b", r"\bcompany\b"):
+        norm = re.sub(suf, "", norm)
     return " ".join(norm.split())
 
 
 def _find_matching_lead_row(
-    cursor: sqlite3.Cursor,
-    *,
-    place_id: Optional[str] = None,
-    clean_domain: Optional[str] = None,
-    clean_phone: Optional[str] = None,
-    business_name: Optional[str] = None,
-    city: Optional[str] = None,
-    fuzzy_threshold: float = 0.88,
-    excluded_domains: Optional[List[str]] = None,
-    select_cols: str = "id",
+    cursor: sqlite3.Cursor, *, place_id: Optional[str] = None, clean_domain: Optional[str] = None,
+    clean_phone: Optional[str] = None, business_name: Optional[str] = None, city: Optional[str] = None,
+    fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None, select_cols: str = "id",
 ) -> Optional[sqlite3.Row]:
     """Finds an existing lead row by place_id -> domain -> phone -> fuzzy business_name + city."""
     if place_id:
-        cursor.execute(f"SELECT {select_cols} FROM leads WHERE place_id = ? LIMIT 1", (place_id,))
-        row = cursor.fetchone()
-        if row is not None:
+        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE place_id = ? LIMIT 1", (place_id,)).fetchone():
             return row
-
     if clean_domain:
-        excluded = (
-            set(excluded_domains)
-            if excluded_domains is not None
-            else set(get_default_config().get("app", {}).get("excluded_domains", []))
-        )
+        excluded = set(excluded_domains if excluded_domains is not None else get_default_config().get("app", {}).get("excluded_domains", []))
         if clean_domain.lower() not in {d.lower() for d in excluded}:
-            cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_domain = ? LIMIT 1", (clean_domain,))
-            row = cursor.fetchone()
-            if row is not None:
+            if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_domain = ? LIMIT 1", (clean_domain,)).fetchone():
                 return row
-
-    if clean_phone and len(re.sub(r"\D", "", clean_phone)) >= 10:
-        norm_phone = re.sub(r"\D", "", clean_phone)[-10:]
-        candidates = list({clean_phone.strip(), norm_phone, f"1{norm_phone}", f"+1{norm_phone}"})
-        placeholders = ", ".join(["?"] * len(candidates))
-        cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IN ({placeholders}) LIMIT 1", candidates)
-        row = cursor.fetchone()
-        if row is not None:
+    if clean_phone and len(digits := re.sub(r"\D", "", clean_phone)) >= 10:
+        tail = digits[-10:]
+        cands = list({clean_phone.strip(), tail, f"1{tail}", f"+1{tail}"})
+        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IN ({', '.join(['?'] * len(cands))}) LIMIT 1", cands).fetchone():
             return row
-
-    if business_name and city:
-        norm_candidate = normalize_business_name(business_name)
-        if len(norm_candidate) >= 4:
-            cursor.execute(
-                f"SELECT {select_cols}, business_name FROM leads WHERE city = ? COLLATE NOCASE",
-                (city,),
-            )
-            rows = cursor.fetchall()
-            for row in rows:
-                if normalize_business_name(row["business_name"]) == norm_candidate:
-                    return row
-            for row in rows:
-                norm_existing = normalize_business_name(row["business_name"])
-                if difflib.SequenceMatcher(None, norm_candidate, norm_existing).ratio() >= fuzzy_threshold:
-                    return row
-
+    if business_name and city and len(norm_cand := normalize_business_name(business_name)) >= 4:
+        rows = cursor.execute(f"SELECT {select_cols}, business_name FROM leads WHERE city = ? COLLATE NOCASE", (city,)).fetchall()
+        for row in rows:
+            if normalize_business_name(row["business_name"]) == norm_cand:
+                return row
+        for row in rows:
+            if difflib.SequenceMatcher(None, norm_cand, normalize_business_name(row["business_name"])).ratio() >= fuzzy_threshold:
+                return row
     return None
 
 
 def lead_exists(
-    place_id: Optional[str] = None,
-    clean_domain: Optional[str] = None,
-    clean_phone: Optional[str] = None,
-    business_name: Optional[str] = None,
-    city: Optional[str] = None,
-    db_path: Optional[str] = None,
-    fuzzy_threshold: float = 0.88,
-    excluded_domains: Optional[List[str]] = None
+    place_id: Optional[str] = None, clean_domain: Optional[str] = None, clean_phone: Optional[str] = None,
+    business_name: Optional[str] = None, city: Optional[str] = None, db_path: Optional[str] = None,
+    fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None,
 ) -> bool:
-    """
-    Checks if a lead already exists in SQLite using place_id, clean_domain, clean_phone,
-    or fuzzy business name similarity within the same city.
-    """
-    if not place_id and not clean_domain and not clean_phone and not business_name:
+    if not (place_id or clean_domain or clean_phone or business_name):
         return False
-
-    conn = get_connection(db_path)
-    try:
-        return (
-            _find_matching_lead_row(
-                conn.cursor(),
-                place_id=place_id,
-                clean_domain=clean_domain,
-                clean_phone=clean_phone,
-                business_name=business_name,
-                city=city,
-                fuzzy_threshold=fuzzy_threshold,
-                excluded_domains=excluded_domains,
-                select_cols="id",
-            )
-            is not None
-        )
-    finally:
-        conn.close()
+    with _connect(db_path) as conn:
+        return _find_matching_lead_row(
+            conn.cursor(), place_id=place_id, clean_domain=clean_domain, clean_phone=clean_phone,
+            business_name=business_name, city=city, fuzzy_threshold=fuzzy_threshold,
+            excluded_domains=excluded_domains, select_cols="id",
+        ) is not None
 
 
 def insert_lead(lead_data: Dict[str, Any], db_path: Optional[str] = None) -> int:
     """Inserts a new raw lead into SQLite with status='new'."""
-    fields = [
-        "run_id", "place_id", "business_name", "niche", "city", "country",
-        "website_url", "clean_domain", "phone", "clean_phone", "line_type",
-        "facebook_url", "instagram_url", "whatsapp_url", "linkedin_url", "twitter_url", "youtube_url",
-        "form_url", "dm_name", "dm_title", "dm_email",
-        "dm_linkedin", "generic_email", "rating", "review_count",
-        "maps_url", "lead_origin", "search_query",
-        "status", "status_reason", "priority_score", "audit_json", "manual_notes", "deferred_until",
-        "screenshot_path", "ad_signals_json", "is_chain", "audit_receipts_json",
-        "budget_score", "redesign_score", "visual_grade", "ai_pitches_json",
-        "deal_value", "maturity_segment", "deal_stage", "followup_step", "next_followup_at",
-        "maps_sponsored",
-    ]
-
-    keys = [k for k in fields if k in lead_data]
-    columns = ", ".join(keys)
-    placeholders = ", ".join(["?"] * len(keys))
-    values = [lead_data[k] for k in keys]
-
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                f"INSERT INTO leads ({columns}) VALUES ({placeholders})",
-                values
-            )
-            return cursor.lastrowid
-    finally:
-        conn.close()
+    keys = [k for k in _INSERTABLE_LEAD_FIELDS if k in lead_data]
+    sql = f"INSERT INTO leads ({', '.join(keys)}) VALUES ({', '.join(['?'] * len(keys))})"
+    with _connect(db_path, write=True) as conn:
+        return conn.execute(sql, [lead_data[k] for k in keys]).lastrowid
 
 
 def merge_scraped_lead_signals(
-    place_id: Optional[str] = None,
-    clean_domain: Optional[str] = None,
-    business_name: Optional[str] = None,
-    city: Optional[str] = None,
-    maps_sponsored: int = 0,
-    db_path: Optional[str] = None,
-    fuzzy_threshold: float = 0.88,
-    excluded_domains: Optional[List[str]] = None,
+    place_id: Optional[str] = None, clean_domain: Optional[str] = None, business_name: Optional[str] = None,
+    city: Optional[str] = None, maps_sponsored: int = 0, db_path: Optional[str] = None,
+    fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None,
 ) -> Optional[int]:
-    """
-    Safely merges active scraped signals (`maps_sponsored`) into an existing lead matched in priority order:
-    place_id -> clean_domain -> normalized business_name + city. Never downgrades `maps_sponsored` (1 -> 0).
-    """
-    incoming_sponsored = 1 if int(maps_sponsored or 0) == 1 else 0
-    if incoming_sponsored == 0:
+    """Merges maps_sponsored=1 into an existing lead matched by place_id -> domain -> name+city without downgrading."""
+    if int(maps_sponsored or 0) != 1 or not (place_id or clean_domain or (business_name and city)):
         return None
-    if not place_id and not clean_domain and not (business_name and city):
-        return None
-
-    conn = get_connection(db_path)
-    try:
-        matched_row = _find_matching_lead_row(
-            conn.cursor(),
-            place_id=place_id,
-            clean_domain=clean_domain,
-            business_name=business_name,
-            city=city,
-            fuzzy_threshold=fuzzy_threshold,
-            excluded_domains=excluded_domains,
-            select_cols="id, maps_sponsored",
+    with _connect(db_path) as conn:
+        row = _find_matching_lead_row(
+            conn.cursor(), place_id=place_id, clean_domain=clean_domain, business_name=business_name,
+            city=city, fuzzy_threshold=fuzzy_threshold, excluded_domains=excluded_domains, select_cols="id, maps_sponsored",
         )
-        if matched_row is None:
+        if row is None:
             return None
+        if int(row["maps_sponsored"] or 0) != 1:
+            with conn:
+                conn.execute("UPDATE leads SET maps_sponsored = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (row["id"],))
+        return row["id"]
 
-        cur_sponsored = 1 if int(matched_row["maps_sponsored"] or 0) == 1 else 0
-        if cur_sponsored == 1:
-            return matched_row["id"]
 
-        with conn:
-            conn.execute(
-                "UPDATE leads SET maps_sponsored = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (matched_row["id"],),
-            )
-        return matched_row["id"]
-    finally:
-        conn.close()
+def _fetch_leads(sql: str, params: Tuple[Any, ...] = (), db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with _connect(db_path) as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
 def get_unaudited_leads(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Fetches leads that have not completed an audit yet."""
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT * FROM leads
-            WHERE audit_json IS NULL
-              AND status = 'new'
-            ORDER BY id ASC
-        """)
-        return [dict(row) for row in cursor.fetchall()]
-    finally:
-        conn.close()
+    return _fetch_leads("SELECT * FROM leads WHERE audit_json IS NULL AND status = 'new' ORDER BY id ASC", db_path=db_path)
 
 
 def get_leads_for_reaudit(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Fetches all leads that have a website for re-auditing."""
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT * FROM leads
-            WHERE website_url IS NOT NULL 
-              AND TRIM(website_url) != ''
-              AND LOWER(TRIM(website_url)) NOT IN ('none', 'n/a', 'null', 'undefined', 'unknown')
-            ORDER BY id ASC
-        """)
-        return [dict(row) for row in cursor.fetchall()]
-    finally:
-        conn.close()
+    return _fetch_leads(f"SELECT * FROM leads WHERE NOT {_NO_URL_FILTER} ORDER BY id ASC", db_path=db_path)
 
 
-def update_lead_audit(
-    lead_id: int,
-    audit_data: Dict[str, Any],
-    status: str,
-    status_reason: str,
-    priority_score: float,
-    db_path: Optional[str] = None
-) -> None:
-    """Updates technical audit results, classification status, and priority score."""
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            audit_json_str = json.dumps(audit_data)
-
-            updates = [
-                "status = ?",
-                "status_reason = ?",
-                "priority_score = ?",
-                "audit_json = ?",
-                "updated_at = CURRENT_TIMESTAMP"
-            ]
-            values = [status, status_reason, priority_score, audit_json_str]
-
-            for field in (
-                "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email",
-                "facebook_url", "instagram_url", "whatsapp_url", "linkedin_url",
-                "twitter_url", "youtube_url", "form_url", "clean_phone", "line_type",
-                "screenshot_path", "ad_signals_json", "is_chain", "audit_receipts_json",
-                "budget_score", "redesign_score", "maturity_segment",
-            ):
-                if field in audit_data and audit_data[field] is not None:
-                    updates.append(f"{field} = ?")
-                    values.append(audit_data[field])
-
-            for v4_field in (
-                "audit_confidence",
-                "desktop_screenshot_path",
-                "tech_stack",
-                "industry_key",
-                "conversion_probe_json",
-                "business_faults_json",
-                "lead_lane",
-                "deal_opportunity_score",
-                "opportunity_diagnosis",
-                "fault_confidence",
-                "v4_score_breakdown_json",
-                "contact_enrichment_json",
-            ):
-                if v4_field in audit_data:
-                    val = audit_data[v4_field]
-                    if v4_field in (
-                        "conversion_probe_json",
-                        "business_faults_json",
-                        "v4_score_breakdown_json",
-                        "contact_enrichment_json",
-                    ) and isinstance(val, (dict, list)):
-                        val = json.dumps(val, separators=(",", ":"))
-                    updates.append(f"{v4_field} = ?")
-                    values.append(val)
-
-            values.append(lead_id)
-            cursor.execute(
-                f"UPDATE leads SET {', '.join(updates)} WHERE id = ?",
-                values
-            )
-    finally:
-        conn.close()
+def update_lead_audit(lead_id: int, audit_data: Dict[str, Any], status: str, status_reason: str, priority_score: float, db_path: Optional[str] = None) -> None:
+    """Updates technical audit results, v4 classification columns, status, and priority score."""
+    updates = ["status = ?", "status_reason = ?", "priority_score = ?", "audit_json = ?", "updated_at = CURRENT_TIMESTAMP"]
+    values: List[Any] = [status, status_reason, priority_score, json.dumps(audit_data)]
+    for field in _AUDIT_CONTACT_FIELDS:
+        if audit_data.get(field) is not None:
+            updates.append(f"{field} = ?")
+            values.append(audit_data[field])
+    for v4_field in _AUDIT_V4_FIELDS:
+        if v4_field in audit_data:
+            val = audit_data[v4_field]
+            if v4_field in _AUDIT_V4_JSON_FIELDS and isinstance(val, (dict, list)):
+                val = json.dumps(val, separators=(",", ":"))
+            updates.append(f"{v4_field} = ?")
+            values.append(val)
+    values.append(lead_id)
+    with _connect(db_path, write=True) as conn:
+        conn.execute(f"UPDATE leads SET {', '.join(updates)} WHERE id = ?", values)
 
 
-def update_lead_v4_classification(
-    lead_id: int,
-    v4_result: Dict[str, Any],
-    db_path: Optional[str] = None,
-) -> bool:
+def update_lead_v4_classification(lead_id: int, v4_result: Dict[str, Any], db_path: Optional[str] = None) -> bool:
     """Persists ONLY the 5 v4 classification columns for a single lead without mutating audit_json or status."""
     if lead_id is None or not isinstance(v4_result, dict) or not v4_result:
         return False
-
     breakdown_val = v4_result.get("v4_score_breakdown_json")
     if isinstance(breakdown_val, (dict, list)):
         breakdown_val = json.dumps(breakdown_val, separators=(",", ":"))
-
-    conn = None
     try:
-        conn = get_connection(db_path)
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute(
+        with _connect(db_path, write=True) as conn:
+            cur = conn.execute(
                 """
-                UPDATE leads
-                SET lead_lane = ?,
-                    deal_opportunity_score = ?,
-                    opportunity_diagnosis = ?,
-                    fault_confidence = ?,
-                    v4_score_breakdown_json = ?,
-                    updated_at = CURRENT_TIMESTAMP
+                UPDATE leads SET lead_lane = ?, deal_opportunity_score = ?, opportunity_diagnosis = ?,
+                    fault_confidence = ?, v4_score_breakdown_json = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (
-                    v4_result.get("lead_lane"),
-                    v4_result.get("deal_opportunity_score"),
-                    v4_result.get("opportunity_diagnosis"),
-                    v4_result.get("fault_confidence"),
-                    breakdown_val,
-                    int(lead_id),
-                ),
+                (v4_result.get("lead_lane"), v4_result.get("deal_opportunity_score"), v4_result.get("opportunity_diagnosis"),
+                 v4_result.get("fault_confidence"), breakdown_val, int(lead_id)),
             )
-            return cursor.rowcount > 0
+            return cur.rowcount > 0
     except Exception as exc:
         logging.warning("Failed updating v4 classification for lead %s: %s", lead_id, exc)
         return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
 
-def copy_nanpa_prefixes_if_empty(
-    target_db_path: str,
-    source_db_path: Optional[str] = None,
-) -> int:
+def copy_nanpa_prefixes_if_empty(target_db_path: str, source_db_path: Optional[str] = None) -> int:
     """Copies read-only NANPA phone_prefixes rows into target DB if its prefix table is empty."""
     target_str = str(target_db_path or "").strip()
     if not target_str or target_str == ":memory:":
         return 0
-
-    src_raw = str(
-        source_db_path
-        or get_default_config().get("app", {}).get("db_path", "data/lead_pipeline.db")
-        or "data/lead_pipeline.db"
-    ).strip()
+    src_raw = str(source_db_path or get_default_config().get("app", {}).get("db_path", "data/lead_pipeline.db") or "data/lead_pipeline.db").strip()
     src_resolved = os.path.join(PROJECT_ROOT, src_raw) if not os.path.isabs(src_raw) else src_raw
     dst_resolved = os.path.join(PROJECT_ROOT, target_str) if not os.path.isabs(target_str) else target_str
-
-    if os.path.abspath(src_resolved) == os.path.abspath(dst_resolved):
-        return 0
-    if not os.path.isfile(src_resolved):
+    if os.path.abspath(src_resolved) == os.path.abspath(dst_resolved) or not os.path.isfile(src_resolved):
         return 0
 
-    dst_conn = get_connection(dst_resolved)
-    try:
-        existing = dst_conn.execute("SELECT COUNT(*) FROM phone_prefixes").fetchone()[0]
-        if existing > 0:
+    with _connect(dst_resolved) as dst_conn:
+        if dst_conn.execute("SELECT COUNT(*) FROM phone_prefixes").fetchone()[0] > 0:
             return 0
-    finally:
-        dst_conn.close()
 
-    from pathlib import Path as _Path
-
-    src_conn = None
-    rows: List[Tuple[Any, ...]] = []
+    src_conn, rows = None, []
     try:
-        uri = f"file:{_Path(src_resolved).resolve().as_posix()}?mode=ro"
-        src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
-        has_table = src_conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_prefixes'"
-        ).fetchone()
-        if not has_table:
+        src_conn = sqlite3.connect(f"file:{Path(src_resolved).resolve().as_posix()}?mode=ro", uri=True, timeout=5.0)
+        if not src_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_prefixes'").fetchone():
             return 0
         rows = src_conn.execute("SELECT npa, nxx, line_type FROM phone_prefixes").fetchall()
     except Exception:
@@ -694,214 +377,93 @@ def copy_nanpa_prefixes_if_empty(
 
     if not rows:
         return 0
-
-    dst_conn = get_connection(dst_resolved)
-    try:
-        with dst_conn:
-            dst_conn.executemany(
-                "INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?)",
-                rows,
-            )
-        return len(rows)
-    finally:
-        dst_conn.close()
+    with _connect(dst_resolved, write=True) as dst_conn:
+        dst_conn.executemany("INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?)", rows)
+    return len(rows)
 
 
 def update_lead_followup_state(
-    lead_id: int,
-    followup_stage: Optional[int] = None,
-    next_followup_due_at: Optional[str] = None,
-    clear_due_date: bool = False,
-    suppression_reason: Optional[str] = None,
-    followup_channel: Optional[str] = None,
+    lead_id: int, followup_stage: Optional[int] = None, next_followup_due_at: Optional[str] = None,
+    clear_due_date: bool = False, suppression_reason: Optional[str] = None, followup_channel: Optional[str] = None,
     db_path: Optional[str] = None,
 ) -> bool:
-    """
-    Persists ONLY explicitly provided v4 follow-up state columns for a single lead
-    without mutating status, audit_json, or contact columns.
-    """
+    """Persists explicitly provided v4 follow-up state columns without mutating status/audit_json."""
     if lead_id is None:
         return False
-
-    updates: List[str] = []
-    values: List[Any] = []
-
+    updates, values = [], []
     if followup_stage is not None:
         updates.append("followup_stage = ?")
         values.append(int(followup_stage))
-
     if clear_due_date:
         updates.append("next_followup_due_at = NULL")
-    elif next_followup_due_at is not None:
-        due_str = str(next_followup_due_at).strip()
-        if due_str:
-            updates.append("next_followup_due_at = ?")
-            values.append(due_str)
-
-    if suppression_reason is not None:
-        sup_clean = str(suppression_reason).strip()
-        updates.append("suppression_reason = ?")
-        values.append(sup_clean if sup_clean else None)
-
-    if followup_channel is not None:
-        ch_clean = str(followup_channel).strip()
-        updates.append("followup_channel = ?")
-        values.append(ch_clean if ch_clean else None)
-
+    elif next_followup_due_at is not None and (due_str := str(next_followup_due_at).strip()):
+        updates.append("next_followup_due_at = ?")
+        values.append(due_str)
+    for col, raw_val in (("suppression_reason", suppression_reason), ("followup_channel", followup_channel)):
+        if raw_val is not None:
+            updates.append(f"{col} = ?")
+            values.append(str(raw_val).strip() or None)
     if not updates:
         return False
 
     updates.append("updated_at = CURRENT_TIMESTAMP")
     values.append(int(lead_id))
-
-    conn = None
     try:
-        conn = get_connection(db_path)
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                f"UPDATE leads SET {', '.join(updates)} WHERE id = ?",
-                values,
-            )
-            return cursor.rowcount > 0
+        with _connect(db_path, write=True) as conn:
+            return conn.execute(f"UPDATE leads SET {', '.join(updates)} WHERE id = ?", values).rowcount > 0
     except Exception as exc:
         logging.warning("Failed updating follow-up state for lead %s: %s", lead_id, exc)
         return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
 
-def _build_owner_filter_clause(
-    owner_filter: Optional[str],
-    current_operator: Optional[str],
-) -> Tuple[Optional[str], List[Any]]:
-    """Builds SQL predicate + params for 'all' | 'unclaimed' | 'mine' lead ownership filter."""
+def _build_owner_filter_clause(owner_filter: Optional[str], current_operator: Optional[str]) -> Tuple[Optional[str], List[Any]]:
     norm = str(owner_filter or "all").strip().lower()
     if norm == "unclaimed":
         return "(assigned_to IS NULL OR TRIM(assigned_to) = '')", []
-    if norm == "mine":
-        op = str(current_operator or "").strip()
-        if op:
-            return "LOWER(TRIM(COALESCE(assigned_to, ''))) = LOWER(TRIM(?))", [op]
+    if norm == "mine" and (op := str(current_operator or "").strip()):
+        return "LOWER(TRIM(COALESCE(assigned_to, ''))) = LOWER(TRIM(?))", [op]
     return None, []
 
 
-def get_daily_queue(
-    daily_queue_size: int = 80,
-    db_path: Optional[str] = None,
-    owner_filter: Optional[str] = None,
-    current_operator: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Returns today's contacted progress and remaining queue items.
-    Counts distinct leads contacted today in outreach_log so rejecting/disqualifying
-    leads never shrinks the daily outreach target.
-    """
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT COUNT(DISTINCT lead_id) AS done_today
-            FROM outreach_log
-            WHERE date(sent_at, 'localtime') = date('now', 'localtime');
-        """)
-        done_today = cursor.fetchone()["done_today"] or 0
-        remaining_quota = max(0, daily_queue_size - done_today)
-
-        leads = []
-        if remaining_quota > 0:
+def get_daily_queue(daily_queue_size: int = 80, db_path: Optional[str] = None, owner_filter: Optional[str] = None, current_operator: Optional[str] = None) -> Dict[str, Any]:
+    """Returns today's contacted progress and remaining queue items."""
+    with _connect(db_path) as conn:
+        done_today = conn.execute("SELECT COUNT(DISTINCT lead_id) AS done_today FROM outreach_log WHERE date(sent_at, 'localtime') = date('now', 'localtime');").fetchone()["done_today"] or 0
+        remaining = max(0, daily_queue_size - done_today)
+        leads: List[Dict[str, Any]] = []
+        if remaining > 0:
             owner_sql, owner_params = _build_owner_filter_clause(owner_filter, current_operator)
             owner_clause = f"AND {owner_sql}" if owner_sql else ""
-            cursor.execute(f"""
-                SELECT * FROM leads
-                WHERE (
-                    (
-                        status = 'outreach_ready'
-                        AND (deferred_until IS NULL OR deferred_until <= datetime('now'))
-                    ) OR (
-                        status = 'deferred'
-                        AND deferred_until IS NOT NULL
-                        AND deferred_until <= datetime('now')
-                    )
-                )
-                {owner_clause}
-                ORDER BY priority_score DESC
-                LIMIT ?
-            """, (*owner_params, remaining_quota))
-            leads = [dict(row) for row in cursor.fetchall()]
-
-        return {
-            "daily_queue_size": daily_queue_size,
-            "done_today": done_today,
-            "remaining_quota": remaining_quota,
-            "leads": leads
-        }
-    finally:
-        conn.close()
+            leads = [dict(r) for r in conn.execute(f"""
+                SELECT * FROM leads WHERE (
+                    (status = 'outreach_ready' AND (deferred_until IS NULL OR deferred_until <= datetime('now')))
+                    OR (status = 'deferred' AND deferred_until IS NOT NULL AND deferred_until <= datetime('now'))
+                ) {owner_clause} ORDER BY priority_score DESC LIMIT ?
+            """, (*owner_params, remaining)).fetchall()]
+        return {"daily_queue_size": daily_queue_size, "done_today": done_today, "remaining_quota": remaining, "leads": leads}
 
 
-def update_lead_fields(
-    lead_id: int,
-    fields: Dict[str, Any],
-    db_path: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
-    """
-    Safely updates arbitrary editable fields on a lead in the database.
-    Allows correcting business name, phone, clean_phone, line_type, website_url,
-    clean_domain, dm_name, dm_title, dm_email, dm_linkedin, generic_email,
-    city, niche, status, status_reason, manual_notes, rating, review_count, audit_json, etc.
-    """
-    ALLOWED_FIELDS = {
-        "business_name", "niche", "city", "country", "website_url", "clean_domain",
-        "phone", "clean_phone", "line_type", "facebook_url", "instagram_url",
-        "whatsapp_url", "linkedin_url", "twitter_url", "youtube_url", "form_url",
-        "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "rating",
-        "review_count", "maps_url", "status", "status_reason",
-        "manual_notes", "deferred_until", "audit_json"
-    }
-
-    resolved: Dict[str, Any] = {}
-
-    for k, v in fields.items():
-        if k not in ALLOWED_FIELDS:
-            continue
-        if k in ("website_url", "clean_domain", "phone", "clean_phone", "audit_json"):
-            continue
-        resolved[k] = v
+def update_lead_fields(lead_id: int, fields: Dict[str, Any], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Safely updates arbitrary editable fields on a lead in the database."""
+    resolved = {k: v for k, v in fields.items() if k in _ALLOWED_EDIT_FIELDS and k not in ("website_url", "clean_domain", "phone", "clean_phone", "audit_json")}
 
     if "clean_domain" in fields and "website_url" not in fields:
-        cd_val = fields["clean_domain"]
-        resolved["clean_domain"] = str(cd_val).strip() if cd_val is not None else None
-
+        resolved["clean_domain"] = str(fields["clean_domain"]).strip() if fields["clean_domain"] is not None else None
     if "clean_phone" in fields and "phone" not in fields:
-        cp_val = fields["clean_phone"]
-        resolved["clean_phone"] = str(cp_val).strip() if cp_val is not None else None
+        resolved["clean_phone"] = str(fields["clean_phone"]).strip() if fields["clean_phone"] is not None else None
 
     if "website_url" in fields:
         w_val = fields["website_url"]
         if w_val and str(w_val).strip().lower() != "none":
             norm_url = str(w_val).strip()
-            if not (norm_url.startswith("http://") or norm_url.startswith("https://")):
+            if not norm_url.startswith(("http://", "https://")):
                 norm_url = f"https://{norm_url}"
-            parsed = urllib.parse.urlparse(norm_url)
-            netloc = parsed.netloc.lower()
-            if netloc.startswith("www."):
-                netloc = netloc[4:]
-            clean_dom = netloc.split(":")[0]
-            resolved["website_url"] = norm_url
-            resolved["clean_domain"] = clean_dom
+            netloc = urllib.parse.urlparse(norm_url).netloc.lower().removeprefix("www.").split(":")[0]
+            resolved["website_url"], resolved["clean_domain"] = norm_url, netloc
         else:
-            resolved["website_url"] = None
             explicit_cd = fields.get("clean_domain")
-            if explicit_cd is not None and str(explicit_cd).strip() and str(explicit_cd).strip().lower() != "none":
-                resolved["clean_domain"] = str(explicit_cd).strip()
-            else:
-                resolved["clean_domain"] = None
+            resolved["website_url"] = None
+            resolved["clean_domain"] = str(explicit_cd).strip() if (explicit_cd is not None and str(explicit_cd).strip() and str(explicit_cd).strip().lower() != "none") else None
 
     if "phone" in fields:
         p_val = fields["phone"]
@@ -909,161 +471,85 @@ def update_lead_fields(
             p_str = str(p_val).strip()
             resolved["phone"] = p_str
             explicit_cp = fields.get("clean_phone")
-            has_explicit_cp = explicit_cp is not None and str(explicit_cp).strip() != "" and str(explicit_cp).strip().lower() != "none"
-            if not has_explicit_cp:
-                digits = re.sub(r"\D", "", p_str)
-                if len(digits) == 10:
-                    clean_p = f"+1{digits}"
-                elif len(digits) == 11 and digits.startswith("1"):
-                    clean_p = f"+{digits}"
-                else:
-                    clean_p = p_str
-                resolved["clean_phone"] = clean_p
-            else:
+            if explicit_cp is not None and str(explicit_cp).strip() and str(explicit_cp).strip().lower() != "none":
                 resolved["clean_phone"] = str(explicit_cp).strip()
+            else:
+                digits = re.sub(r"\D", "", p_str)
+                resolved["clean_phone"] = f"+1{digits}" if len(digits) == 10 else (f"+{digits}" if len(digits) == 11 and digits.startswith("1") else p_str)
         else:
             resolved["phone"] = None
             if "clean_phone" in fields:
-                explicit_cp = fields.get("clean_phone")
-                resolved["clean_phone"] = str(explicit_cp).strip() if explicit_cp is not None else None
+                resolved["clean_phone"] = str(fields["clean_phone"]).strip() if fields.get("clean_phone") is not None else None
 
     if "audit_json" in fields:
         a_val = fields["audit_json"]
-        if a_val is None:
+        if a_val is None or (isinstance(a_val, str) and not a_val.strip()):
             resolved["audit_json"] = None
         elif isinstance(a_val, dict):
             resolved["audit_json"] = json.dumps(a_val)
         elif isinstance(a_val, str):
-            s_val = a_val.strip()
-            if not s_val:
-                resolved["audit_json"] = None
-            else:
-                try:
-                    json.loads(s_val)
-                except Exception as e:
-                    raise ValueError(f"Invalid JSON for audit_json: {e}") from e
-                resolved["audit_json"] = s_val
+            try:
+                json.loads(a_val.strip())
+            except Exception as exc:
+                raise ValueError(f"Invalid JSON for audit_json: {exc}") from exc
+            resolved["audit_json"] = a_val.strip()
         else:
             raise ValueError(f"audit_json must be dict, valid JSON string, or None; got {type(a_val)}")
 
     if not resolved:
         return get_lead_by_id(lead_id, db_path=db_path)
 
-    updates = [f"{col} = ?" for col in resolved]
-    values = list(resolved.values())
-    updates.append("updated_at = CURRENT_TIMESTAMP")
-    sql = f"UPDATE leads SET {', '.join(updates)} WHERE id = ?"
-    values.append(lead_id)
-
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute(sql, values)
-        return get_lead_by_id(lead_id, db_path=db_path)
-    finally:
-        conn.close()
+    sql = f"UPDATE leads SET {', '.join([*(f'{c} = ?' for c in resolved), 'updated_at = CURRENT_TIMESTAMP'])} WHERE id = ?"
+    with _connect(db_path, write=True) as conn:
+        conn.execute(sql, [*resolved.values(), lead_id])
+    return get_lead_by_id(lead_id, db_path=db_path)
 
 
-_REPLY_OUTCOMES = frozenset({"replied"})
+def update_lead_ai_pitches(lead_id: int, ai_pitches_json: Optional[str], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    with _connect(db_path, write=True) as conn:
+        conn.execute("UPDATE leads SET ai_pitches_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (ai_pitches_json, lead_id))
+    return get_lead_by_id(lead_id, db_path=db_path)
 
 
-def update_lead_ai_pitches(
-    lead_id: int,
-    ai_pitches_json: Optional[str],
-    db_path: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """Persists cached Gemini AI pitch JSON payload for a lead and updates timestamp."""
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE leads SET ai_pitches_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (ai_pitches_json, lead_id),
-            )
-        return get_lead_by_id(lead_id, db_path=db_path)
-    finally:
-        conn.close()
-
-
-def has_recent_email_to_recipient(
-    lead_id: int,
-    recipient_email: str,
-    cooldown_hours: int = 24,
-    db_path: Optional[str] = None,
-) -> bool:
-    """Returns True when an outbound email was already sent to (lead_id, recipient_email) within cooldown_hours."""
-    norm_email = str(recipient_email or "").strip().lower()
-    hours = int(cooldown_hours or 0)
+def has_recent_email_to_recipient(lead_id: int, recipient_email: str, cooldown_hours: int = 24, db_path: Optional[str] = None) -> bool:
+    norm_email, hours = str(recipient_email or "").strip().lower(), int(cooldown_hours or 0)
     if not norm_email or hours <= 0:
         return False
-
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
             SELECT 1 FROM outreach_log
-            WHERE lead_id = ?
-              AND LOWER(channel) = 'email'
-              AND LOWER(COALESCE(outcome, 'sent')) != 'replied'
-              AND recipient_email IS NOT NULL
-              AND LOWER(TRIM(recipient_email)) = ?
-              AND sent_at >= datetime('now', ?)
-            LIMIT 1
-        """, (lead_id, norm_email, f"-{hours} hours"))
-        return cursor.fetchone() is not None
-    finally:
-        conn.close()
+            WHERE lead_id = ? AND LOWER(channel) = 'email' AND LOWER(COALESCE(outcome, 'sent')) != 'replied'
+              AND recipient_email IS NOT NULL AND LOWER(TRIM(recipient_email)) = ?
+              AND sent_at >= datetime('now', ?) LIMIT 1
+            """,
+            (lead_id, norm_email, f"-{hours} hours"),
+        ).fetchone()
+        return row is not None
 
 
-def acquire_send_lock(
-    conn: sqlite3.Connection,
-    lead_id: int,
-    operator: str,
-    ttl_sec: int = 90,
-) -> Dict[str, Any]:
-    """
-    Atomically acquires an expiring per-lead send lock using BEGIN IMMEDIATE + conditional UPDATE.
-    Guarantees only one operator can initiate an SMTP send for the lead at a time.
-    """
+def acquire_send_lock(conn: sqlite3.Connection, lead_id: int, operator: str, ttl_sec: int = 90) -> Dict[str, Any]:
+    """Atomically acquires an expiring per-lead send lock using BEGIN IMMEDIATE."""
     op = str(operator or "local").strip() or "local"
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     cutoff_iso = (now_dt - timedelta(seconds=max(1, int(ttl_sec or 90)))).strftime("%Y-%m-%dT%H:%M:%SZ")
-
     try:
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE;")
-        exists_row = conn.execute("SELECT id FROM leads WHERE id = ?", (lead_id,)).fetchone()
-        if not exists_row:
+        if not conn.execute("SELECT id FROM leads WHERE id = ?", (lead_id,)).fetchone():
             conn.rollback()
             return {"ok": False, "not_found": True, "locked_by": None}
-
-        cursor = conn.execute(
-            """
-            UPDATE leads
-            SET send_lock_at = ?,
-                send_lock_by = ?
-            WHERE id = ?
-              AND (send_lock_at IS NULL OR send_lock_at < ?)
-            """,
+        cur = conn.execute(
+            "UPDATE leads SET send_lock_at = ?, send_lock_by = ? WHERE id = ? AND (send_lock_at IS NULL OR send_lock_at < ?)",
             (now_iso, op, lead_id, cutoff_iso),
         )
-        if cursor.rowcount == 1:
+        if cur.rowcount == 1:
             conn.commit()
             return {"ok": True, "locked_by": op, "send_lock_at": now_iso}
-
-        cur_row = conn.execute(
-            "SELECT send_lock_by, send_lock_at FROM leads WHERE id = ?",
-            (lead_id,),
-        ).fetchone()
+        cur_row = conn.execute("SELECT send_lock_by, send_lock_at FROM leads WHERE id = ?", (lead_id,)).fetchone()
         conn.rollback()
-        return {
-            "ok": False,
-            "locked_by": cur_row["send_lock_by"] if cur_row else None,
-            "send_lock_at": cur_row["send_lock_at"] if cur_row else None,
-        }
+        return {"ok": False, "locked_by": cur_row["send_lock_by"] if cur_row else None, "send_lock_at": cur_row["send_lock_at"] if cur_row else None}
     except Exception:
         try:
             conn.rollback()
@@ -1073,12 +559,8 @@ def acquire_send_lock(
 
 
 def release_send_lock(conn: sqlite3.Connection, lead_id: int) -> None:
-    """Clears send_lock_at and send_lock_by on a lead."""
     try:
-        conn.execute(
-            "UPDATE leads SET send_lock_at = NULL, send_lock_by = NULL WHERE id = ?",
-            (lead_id,),
-        )
+        conn.execute("UPDATE leads SET send_lock_at = NULL, send_lock_by = NULL WHERE id = ?", (lead_id,))
         conn.commit()
     except Exception:
         try:
@@ -1088,478 +570,220 @@ def release_send_lock(conn: sqlite3.Connection, lead_id: int) -> None:
 
 
 def log_outreach(
-    lead_id: int,
-    channel: str,
-    outcome: str = "sent",
-    message_sent: Optional[str] = None,
-    notes: Optional[str] = None,
-    next_followup_at: Optional[str] = None,
-    dedup_window_minutes: int = 3,
-    db_path: Optional[str] = None,
-    strategy: Optional[str] = None,
-    cfg: Optional[Dict[str, Any]] = None,
-    recipient_email: Optional[str] = None,
-    sender_account: Optional[str] = None,
-    bypass_burst_dedup: bool = False,
-    sent_by: Optional[str] = None,
+    lead_id: int, channel: str, outcome: str = "sent", message_sent: Optional[str] = None,
+    notes: Optional[str] = None, next_followup_at: Optional[str] = None, dedup_window_minutes: int = 3,
+    db_path: Optional[str] = None, strategy: Optional[str] = None, cfg: Optional[Dict[str, Any]] = None,
+    recipient_email: Optional[str] = None, sender_account: Optional[str] = None,
+    bypass_burst_dedup: bool = False, sent_by: Optional[str] = None,
 ) -> int:
-    """
-    Logs an outreach interaction in `outreach_log` and marks the lead `'contacted'`,
-    deduplicating rapid repeated touches within `dedup_window_minutes`.
-    """
-    norm_strategy = str(strategy).strip().lower() if strategy is not None and str(strategy).strip() else None
-    norm_recipient = str(recipient_email).strip().lower() if recipient_email and str(recipient_email).strip() else None
-    norm_sender = str(sender_account).strip().lower() if sender_account and str(sender_account).strip() else None
-    norm_sent_by = str(sent_by).strip() if sent_by and str(sent_by).strip() else None
-
+    """Logs an outreach interaction in `outreach_log` and marks the lead `'contacted'` with burst dedup."""
+    norm_opt = lambda v, lower=True: (str(v).strip().lower() if lower else str(v).strip()) if v is not None and str(v).strip() else None
+    norm_strategy, norm_recipient, norm_sender, norm_sent_by = norm_opt(strategy), norm_opt(recipient_email), norm_opt(sender_account), norm_opt(sent_by, False)
     is_reply = (outcome or "sent").strip().lower() in _REPLY_OUTCOMES
 
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT deal_stage FROM leads WHERE id = ?", (lead_id,))
-            lead_row = cursor.fetchone()
-            curr_stage = (lead_row["deal_stage"] or "").strip().lower() if lead_row else ""
+    with _connect(db_path, write=True) as conn:
+        c = conn.cursor()
+        lead_row = c.execute("SELECT deal_stage FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        curr_stage = (lead_row["deal_stage"] or "").strip().lower() if lead_row else ""
+        new_stage = ("replied" if curr_stage in {"", "contacted"} else curr_stage) if is_reply else (curr_stage or "contacted")
 
-            existing = None
-            if not bypass_burst_dedup:
-                cursor.execute("""
-                    SELECT id FROM outreach_log
-                    WHERE lead_id = ?
-                      AND LOWER(channel) = LOWER(?)
-                      AND sent_at >= datetime('now', ?)
-                    ORDER BY sent_at DESC, id DESC
-                    LIMIT 1
-                """, (lead_id, channel, f"-{int(dedup_window_minutes)} minutes"))
-                existing = cursor.fetchone()
+        existing = None if bypass_burst_dedup else c.execute(
+            "SELECT id FROM outreach_log WHERE lead_id = ? AND LOWER(channel) = LOWER(?) AND sent_at >= datetime('now', ?) ORDER BY sent_at DESC, id DESC LIMIT 1",
+            (lead_id, channel, f"-{int(dedup_window_minutes)} minutes"),
+        ).fetchone()
 
-            if is_reply:
-                new_stage = "replied" if curr_stage in {"", "contacted"} else curr_stage
-            else:
-                new_stage = curr_stage or "contacted"
-
-            if existing:
-                log_id = existing["id"]
-                cursor.execute("""
-                    UPDATE outreach_log
-                    SET outcome = ?,
-                        message_sent = COALESCE(?, message_sent),
-                        notes = COALESCE(?, notes),
-                        next_followup_at = COALESCE(?, next_followup_at),
-                        strategy = COALESCE(?, strategy),
-                        stage_snapshot = COALESCE(?, stage_snapshot),
-                        recipient_email = COALESCE(?, recipient_email),
-                        sender_account = COALESCE(?, sender_account),
-                        sent_by = COALESCE(?, sent_by),
-                        sent_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                """, (outcome, message_sent, notes, next_followup_at, norm_strategy, new_stage, norm_recipient, norm_sender, norm_sent_by, log_id))
-            else:
-                cursor.execute("""
-                    INSERT INTO outreach_log (lead_id, channel, message_sent, outcome, next_followup_at, notes, strategy, stage_snapshot, recipient_email, sender_account, sent_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (lead_id, channel, message_sent, outcome, next_followup_at, notes, norm_strategy, new_stage, norm_recipient, norm_sender, norm_sent_by))
-                log_id = cursor.lastrowid
-
-            cursor.execute("""
-                UPDATE leads
-                SET status = 'contacted',
-                    status_reason = ?,
-                    deal_stage = ?,
-                    updated_at = CURRENT_TIMESTAMP
+        if existing:
+            log_id = existing["id"]
+            c.execute(
+                """
+                UPDATE outreach_log SET outcome = ?, message_sent = COALESCE(?, message_sent), notes = COALESCE(?, notes),
+                    next_followup_at = COALESCE(?, next_followup_at), strategy = COALESCE(?, strategy),
+                    stage_snapshot = COALESCE(?, stage_snapshot), recipient_email = COALESCE(?, recipient_email),
+                    sender_account = COALESCE(?, sender_account), sent_by = COALESCE(?, sent_by), sent_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-            """, (f"Contacted via {channel}", new_stage, lead_id))
-            return log_id
-    finally:
-        conn.close()
+                """,
+                (outcome, message_sent, notes, next_followup_at, norm_strategy, new_stage, norm_recipient, norm_sender, norm_sent_by, log_id),
+            )
+        else:
+            c.execute(
+                """
+                INSERT INTO outreach_log (lead_id, channel, message_sent, outcome, next_followup_at, notes, strategy, stage_snapshot, recipient_email, sender_account, sent_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (lead_id, channel, message_sent, outcome, next_followup_at, notes, norm_strategy, new_stage, norm_recipient, norm_sender, norm_sent_by),
+            )
+            log_id = c.lastrowid
+
+        c.execute(
+            "UPDATE leads SET status = 'contacted', status_reason = ?, deal_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (f"Contacted via {channel}", new_stage, lead_id),
+        )
+        return log_id
 
 
 def get_pipeline_stats(db_path: Optional[str] = None) -> Dict[str, int]:
-    """Returns aggregated lead counts by status."""
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT status, COUNT(*) as count FROM leads GROUP BY status")
-        stats = {row["status"]: row["count"] for row in cursor.fetchall()}
-        cursor.execute("SELECT COUNT(*) as total FROM leads")
-        stats["total"] = cursor.fetchone()["total"]
+    with _connect(db_path) as conn:
+        stats = {row["status"]: row["count"] for row in conn.execute("SELECT status, COUNT(*) as count FROM leads GROUP BY status").fetchall()}
+        stats["total"] = conn.execute("SELECT COUNT(*) as total FROM leads").fetchone()["total"]
         return stats
-    finally:
-        conn.close()
 
 
 def create_run(run_type: str = "local_scrape", query: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, db_path: Optional[str] = None) -> int:
-    """Initializes a new tracking run entry in SQLite."""
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            run_uuid = uuid.uuid4().hex
-            meta_str = json.dumps(metadata or {})
-            cursor.execute("""
-                INSERT INTO runs (run_uuid, run_type, query, metadata_json, status)
-                VALUES (?, ?, ?, ?, 'running')
-            """, (run_uuid, run_type, query, meta_str))
-            return cursor.lastrowid
-    finally:
-        conn.close()
+    with _connect(db_path, write=True) as conn:
+        return conn.execute(
+            "INSERT INTO runs (run_uuid, run_type, query, metadata_json, status) VALUES (?, ?, ?, ?, 'running')",
+            (uuid.uuid4().hex, run_type, query, json.dumps(metadata or {})),
+        ).lastrowid
 
 
 def fail_run(run_id: int, error_msg: Optional[str] = None, db_path: Optional[str] = None) -> None:
-    """Marks a tracking run as failed, records completion timestamp, and attaches error metadata."""
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT metadata_json FROM runs WHERE id = ?", (run_id,))
-            row = cursor.fetchone()
+    with _connect(db_path, write=True) as conn:
+        row = conn.execute("SELECT metadata_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+        try:
+            meta = json.loads(row["metadata_json"]) if (row and row["metadata_json"]) else {}
+        except Exception:
             meta = {}
-            if row and row["metadata_json"]:
-                try:
-                    meta = json.loads(row["metadata_json"])
-                except Exception:
-                    meta = {}
-            if error_msg:
-                meta["error"] = str(error_msg)[:500]
-            cursor.execute("""
-                UPDATE runs
-                SET status = 'failed',
-                    completed_at = CURRENT_TIMESTAMP,
-                    metadata_json = ?
-                WHERE id = ?
-            """, (json.dumps(meta), run_id))
-    finally:
-        conn.close()
+        if error_msg:
+            meta["error"] = str(error_msg)[:500]
+        conn.execute("UPDATE runs SET status = 'failed', completed_at = CURRENT_TIMESTAMP, metadata_json = ? WHERE id = ?", (json.dumps(meta), run_id))
 
 
 def complete_run(run_id: int, harvested: int, audited: int, ready: int, db_path: Optional[str] = None) -> None:
-    """Marks a tracking run as completed with aggregate counts."""
-    conn = get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                UPDATE runs
-                SET leads_harvested = ?,
-                    leads_audited = ?,
-                    leads_outreach_ready = ?,
-                    completed_at = CURRENT_TIMESTAMP,
-                    status = 'completed'
-                WHERE id = ?
-            """, (harvested, audited, ready, run_id))
-    finally:
-        conn.close()
+    with _connect(db_path, write=True) as conn:
+        conn.execute(
+            "UPDATE runs SET leads_harvested = ?, leads_audited = ?, leads_outreach_ready = ?, completed_at = CURRENT_TIMESTAMP, status = 'completed' WHERE id = ?",
+            (harvested, audited, ready, run_id),
+        )
 
 
 def get_lead_by_id(lead_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Retrieves a single lead by its primary key ID."""
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM leads WHERE id = ?", (lead_id,))
-        row = cursor.fetchone()
-        return dict(row) if row else None
-    finally:
-        conn.close()
+    rows = _fetch_leads("SELECT * FROM leads WHERE id = ?", (lead_id,), db_path=db_path)
+    return rows[0] if rows else None
 
 
 def get_lead_outreach_history(lead_id: int, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Retrieves all outreach interactions for a specific lead, ordered newest first."""
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT id, lead_id, channel, message_sent, outcome, sent_at, next_followup_at, notes,
-                   strategy, stage_snapshot, recipient_email, sender_account, sent_by
-            FROM outreach_log
-            WHERE lead_id = ?
-            ORDER BY sent_at DESC, id DESC
-        """, (lead_id,))
-        return [dict(row) for row in cursor.fetchall()]
-    finally:
-        conn.close()
+    return _fetch_leads(
+        """
+        SELECT id, lead_id, channel, message_sent, outcome, sent_at, next_followup_at, notes,
+               strategy, stage_snapshot, recipient_email, sender_account, sent_by
+        FROM outreach_log WHERE lead_id = ? ORDER BY sent_at DESC, id DESC
+        """,
+        (lead_id,), db_path=db_path,
+    )
 
 
-def get_contacted_channels_map(
-    cursor: sqlite3.Cursor,
-    lead_ids: List[int],
-    reply_outcomes: Optional[set] = None,
-) -> Dict[int, List[Dict[str, Any]]]:
+def get_contacted_channels_map(cursor: sqlite3.Cursor, lead_ids: List[int], reply_outcomes: Optional[set] = None) -> Dict[int, List[Dict[str, Any]]]:
     """Fetches distinct outreach channels per lead with latest per-channel status ordered by most recent usage."""
     if not lead_ids:
         return {}
     reply_set = reply_outcomes if reply_outcomes is not None else _REPLY_OUTCOMES
-    placeholders = ",".join("?" for _ in lead_ids)
-    cursor.execute(f"""
-        SELECT
-            lead_id,
-            LOWER(channel) AS channel,
-            sent_at,
-            LOWER(COALESCE(outcome, 'sent')) AS outcome,
-            id
-        FROM outreach_log
-        WHERE lead_id IN ({placeholders})
-        ORDER BY lead_id ASC, sent_at DESC, id DESC
-    """, lead_ids)
-
+    rows = cursor.execute(
+        f"SELECT lead_id, LOWER(channel) AS channel, sent_at, LOWER(COALESCE(outcome, 'sent')) AS outcome, id FROM outreach_log WHERE lead_id IN ({','.join('?' for _ in lead_ids)}) ORDER BY lead_id ASC, sent_at DESC, id DESC",
+        lead_ids,
+    ).fetchall()
     grouped: Dict[int, Dict[str, Dict[str, Any]]] = {}
-    for row in cursor.fetchall():
-        lid = row["lead_id"]
-        ch = row["channel"] or "unknown"
-        out = row["outcome"] or "sent"
+    for row in rows:
+        lid, ch, out = row["lead_id"], row["channel"] or "unknown", row["outcome"] or "sent"
         by_ch = grouped.setdefault(lid, {})
         if ch not in by_ch:
-            by_ch[ch] = {
-                "channel": ch,
-                "last_sent_at": row["sent_at"],
-                "touch_count": 1,
-                "outcome": out,
-                "has_replied": out in reply_set,
-                "_max_id": row["id"],
-            }
+            by_ch[ch] = {"channel": ch, "last_sent_at": row["sent_at"], "touch_count": 1, "outcome": out, "has_replied": out in reply_set, "_max_id": row["id"]}
         else:
-            entry = by_ch[ch]
-            entry["touch_count"] += 1
+            by_ch[ch]["touch_count"] += 1
             if out in reply_set:
-                entry["has_replied"] = True
+                by_ch[ch]["has_replied"] = True
 
     channels_map: Dict[int, List[Dict[str, Any]]] = {}
     for lid, by_ch in grouped.items():
-        ordered = sorted(
-            by_ch.values(),
-            key=lambda item: (item["last_sent_at"] or "", item["_max_id"]),
-            reverse=True,
-        )
+        ordered = sorted(by_ch.values(), key=lambda i: (i["last_sent_at"] or "", i["_max_id"]), reverse=True)
         for item in ordered:
             item.pop("_max_id", None)
         channels_map[lid] = ordered
     return channels_map
 
 
-def get_contacted_leads_with_history(
-    search: Optional[str] = None,
-    channel: Optional[str] = None,
-    limit: int = 50,
-    offset: int = 0,
-    db_path: Optional[str] = None
-) -> Tuple[List[Dict[str, Any]], int]:
-    """
-    Returns contacted leads enriched with their latest outreach interaction from outreach_log:
-    - last_channel, contacted_at, message_sent, contact_notes, contact_outcome, next_followup_at
-    - contacted_channels: distinct outreach channels logged for each lead
-    Supports omni-search (name, phone, city, notes, message, id) and channel filtering.
-    """
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        where_clauses = ["l.status = 'contacted'"]
-        params: List[Any] = []
+def get_contacted_leads_with_history(search: Optional[str] = None, channel: Optional[str] = None, limit: int = 50, offset: int = 0, db_path: Optional[str] = None) -> Tuple[List[Dict[str, Any]], int]:
+    """Returns contacted leads enriched with latest outreach interaction and distinct channels."""
+    where_clauses, params = ["l.status = 'contacted'"], []
+    if search and (raw_s := search.strip()):
+        term = f"%{raw_s}%"
+        id_check = "l.id = ? OR " if raw_s.lstrip("#").isdigit() else ""
+        if id_check:
+            params.append(int(raw_s.lstrip("#")))
+        where_clauses.append(f"({id_check} l.business_name LIKE ? OR l.city LIKE ? OR l.clean_domain LIKE ? OR l.clean_phone LIKE ? OR l.phone LIKE ? OR l.dm_name LIKE ? OR o.message_sent LIKE ? OR o.notes LIKE ?)")
+        params.extend([term] * 8)
+    if channel and channel.lower() != "all":
+        where_clauses.append("EXISTS (SELECT 1 FROM outreach_log oc WHERE oc.lead_id = l.id AND LOWER(oc.channel) = ?)")
+        params.append(channel.lower())
+    where_sql = f"WHERE {' AND '.join(where_clauses)}"
 
-        if search and search.strip():
-            raw_s = search.strip()
-            term = f"%{raw_s}%"
-            id_check = ""
-            if raw_s.lstrip("#").isdigit():
-                id_val = int(raw_s.lstrip("#"))
-                id_check = "l.id = ? OR "
-                params.append(id_val)
-
-            where_clauses.append(f"""(
-                {id_check}
-                l.business_name LIKE ? OR 
-                l.city LIKE ? OR 
-                l.clean_domain LIKE ? OR 
-                l.clean_phone LIKE ? OR 
-                l.phone LIKE ? OR 
-                l.dm_name LIKE ? OR 
-                o.message_sent LIKE ? OR 
-                o.notes LIKE ?
-            )""")
-            params.extend([term] * 8)
-
-        if channel and channel.lower() != "all":
-            where_clauses.append(
-                "EXISTS (SELECT 1 FROM outreach_log oc WHERE oc.lead_id = l.id AND LOWER(oc.channel) = ?)"
-            )
-            params.append(channel.lower())
-
-        where_sql = f"WHERE {' AND '.join(where_clauses)}"
-
-        query_count = f"""
-            SELECT COUNT(*) as total
-            FROM leads l
-            LEFT JOIN (
-                SELECT lead_id, channel, sent_at, message_sent, notes, outcome, next_followup_at,
-                       ROW_NUMBER() OVER (PARTITION BY lead_id ORDER BY sent_at DESC, id DESC) as rn
-                FROM outreach_log
-            ) o ON l.id = o.lead_id AND o.rn = 1
-            {where_sql}
-        """
-        cursor.execute(query_count, params)
-        total_count = cursor.fetchone()["total"]
-
-        query_leads = f"""
-            SELECT 
-                l.*,
-                COALESCE(o.channel, 'unknown') as last_channel,
-                COALESCE(o.sent_at, l.updated_at) as contacted_at,
-                o.message_sent,
-                o.notes as contact_notes,
-                o.outcome as contact_outcome,
-                o.next_followup_at
-            FROM leads l
-            LEFT JOIN (
-                SELECT lead_id, channel, sent_at, message_sent, notes, outcome, next_followup_at,
-                       ROW_NUMBER() OVER (PARTITION BY lead_id ORDER BY sent_at DESC, id DESC) as rn
-                FROM outreach_log
-            ) o ON l.id = o.lead_id AND o.rn = 1
-            {where_sql}
-            ORDER BY contacted_at DESC, l.updated_at DESC
-            LIMIT ? OFFSET ?
-        """
-        cursor.execute(query_leads, (*params, limit, offset))
-        rows = [dict(r) for r in cursor.fetchall()]
-        channels_map = get_contacted_channels_map(cursor, [r["id"] for r in rows])
+    with _connect(db_path) as conn:
+        c = conn.cursor()
+        total = c.execute(f"SELECT COUNT(*) as total FROM leads l {_LATEST_OUTREACH_JOIN} {where_sql}", params).fetchone()["total"]
+        rows = [dict(r) for r in c.execute(
+            f"""
+            SELECT l.*, COALESCE(o.channel, 'unknown') AS last_channel, COALESCE(o.sent_at, l.updated_at) AS contacted_at,
+                   o.message_sent, o.notes AS contact_notes, o.outcome AS contact_outcome, o.next_followup_at
+            FROM leads l {_LATEST_OUTREACH_JOIN} {where_sql} ORDER BY contacted_at DESC, l.updated_at DESC LIMIT ? OFFSET ?
+            """,
+            (*params, limit, offset),
+        ).fetchall()]
+        ch_map = get_contacted_channels_map(c, [r["id"] for r in rows])
         for r in rows:
-            chs = channels_map.get(r["id"], [])
+            chs = ch_map.get(r["id"], [])
             if not chs and r.get("last_channel") and r["last_channel"] != "unknown":
                 chs = [{"channel": r["last_channel"].lower(), "last_sent_at": r.get("contacted_at"), "touch_count": 1}]
             r["contacted_channels"] = chs
-        return rows, total_count
-    finally:
-        conn.close()
-
-
-def get_contacted_stats(
-    db_path: Optional[str] = None,
-    cfg: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """
-    Calculates summary KPIs for the Contacted Leads page:
-    - Partitioned latest-channel counts (`whatsapp`..`other` summing to `total`)
-    - Multi-channel counts & per-channel reply rates (`multi_channel`, `channel_replies`)
-      where each channel credits ONLY leads that replied via THAT exact channel.
-    """
-    reply_set = _REPLY_OUTCOMES
-    conn = get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) as total FROM leads WHERE status = 'contacted';")
-        total_contacted = cursor.fetchone()["total"]
-
-        cursor.execute("""
-            SELECT LOWER(COALESCE(o.channel, 'other')) as channel, COUNT(*) as count
-            FROM leads l
-            LEFT JOIN (
-                SELECT lead_id, channel,
-                       ROW_NUMBER() OVER (PARTITION BY lead_id ORDER BY sent_at DESC, id DESC) as rn
-                FROM outreach_log
-            ) o ON l.id = o.lead_id AND o.rn = 1
-            WHERE l.status = 'contacted'
-            GROUP BY LOWER(COALESCE(o.channel, 'other'));
-        """)
-        channel_counts = {row["channel"]: row["count"] for row in cursor.fetchall()}
-
-        named_sum = (
-            channel_counts.get("whatsapp", 0) +
-            channel_counts.get("phone", 0) +
-            channel_counts.get("email", 0) +
-            channel_counts.get("form", 0) +
-            channel_counts.get("facebook", 0)
-        )
-
-        # Multi-channel metrics: each lead contributes +1 to every channel used on it,
-        # and reply rate credits strictly the channel(s) whose own rows have a reply outcome.
-        cursor.execute("""
-            SELECT o.lead_id, LOWER(o.channel) AS channel, LOWER(COALESCE(o.outcome, 'sent')) AS outcome
-            FROM outreach_log o
-            JOIN leads l ON l.id = o.lead_id
-            WHERE l.status = 'contacted'
-        """)
-        mc_contacted: Dict[str, set] = {}
-        mc_replied: Dict[str, set] = {}
-        for row in cursor.fetchall():
-            ch = row["channel"] or "other"
-            lid = row["lead_id"]
-            mc_contacted.setdefault(ch, set()).add(lid)
-            if row["outcome"] in reply_set:
-                mc_replied.setdefault(ch, set()).add(lid)
-
-        canonical_channels = ("whatsapp", "phone", "email", "form", "facebook", "sms", "linkedin", "instagram")
-        all_mc_keys = list(dict.fromkeys([*canonical_channels, *sorted(mc_contacted.keys())]))
-        multi_channel_counts: Dict[str, int] = {}
-        channel_replies: Dict[str, Dict[str, Any]] = {}
-        for ch in all_mc_keys:
-            sent_n = len(mc_contacted.get(ch, set()))
-            rep_n = len(mc_replied.get(ch, set()))
-            multi_channel_counts[ch] = sent_n
-            channel_replies[ch] = {
-                "contacted_leads": sent_n,
-                "replied_leads": rep_n,
-                "no_reply_leads": max(0, sent_n - rep_n),
-                "reply_rate_pct": _pct(rep_n, sent_n),
-            }
-
-        return {
-            "total": total_contacted,
-            "whatsapp": channel_counts.get("whatsapp", 0),
-            "phone": channel_counts.get("phone", 0),
-            "email": channel_counts.get("email", 0),
-            "form": channel_counts.get("form", 0),
-            "facebook": channel_counts.get("facebook", 0),
-            "other": max(0, total_contacted - named_sum),
-            "multi_channel_counts": multi_channel_counts,
-            "channel_replies": channel_replies,
-        }
-    finally:
-        conn.close()
+        return rows, total
 
 
 def _pct(num: int, den: int) -> float:
     return round((num / den) * 100.0, 1) if den > 0 else 0.0
 
 
+def get_contacted_stats(db_path: Optional[str] = None, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Calculates partitioned latest-channel counts, multi-channel counts, and per-channel reply rates."""
+    with _connect(db_path) as conn:
+        total = conn.execute("SELECT COUNT(*) as total FROM leads WHERE status = 'contacted';").fetchone()["total"]
+        ch_counts = {
+            r["channel"]: r["count"]
+            for r in conn.execute(f"SELECT LOWER(COALESCE(o.channel, 'other')) AS channel, COUNT(*) AS count FROM leads l {_LATEST_OUTREACH_JOIN} WHERE l.status = 'contacted' GROUP BY LOWER(COALESCE(o.channel, 'other'));").fetchall()
+        }
+        named_keys = ("whatsapp", "phone", "email", "form", "facebook")
+        named_sum = sum(ch_counts.get(k, 0) for k in named_keys)
+
+        mc_contacted: Dict[str, set] = {}
+        mc_replied: Dict[str, set] = {}
+        for row in conn.execute("SELECT o.lead_id, LOWER(o.channel) AS channel, LOWER(COALESCE(o.outcome, 'sent')) AS outcome FROM outreach_log o JOIN leads l ON l.id = o.lead_id WHERE l.status = 'contacted'").fetchall():
+            ch, lid = row["channel"] or "other", row["lead_id"]
+            mc_contacted.setdefault(ch, set()).add(lid)
+            if row["outcome"] in _REPLY_OUTCOMES:
+                mc_replied.setdefault(ch, set()).add(lid)
+
+    all_mc = list(dict.fromkeys([*named_keys, "sms", "linkedin", "instagram", *sorted(mc_contacted.keys())]))
+    mc_counts = {ch: len(mc_contacted.get(ch, set())) for ch in all_mc}
+    ch_replies = {
+        ch: {"contacted_leads": mc_counts[ch], "replied_leads": (rep := len(mc_replied.get(ch, set()))), "no_reply_leads": max(0, mc_counts[ch] - rep), "reply_rate_pct": _pct(rep, mc_counts[ch])}
+        for ch in all_mc
+    }
+    return {"total": total, **{k: ch_counts.get(k, 0) for k in named_keys}, "other": max(0, total - named_sum), "multi_channel_counts": mc_counts, "channel_replies": ch_replies}
+
+
 def normalize_city_key(city: str) -> str:
-    """Normalizes a city string for country-scoped 30-day deduplication checks."""
-    if not city:
-        return ""
-    cleaned = re.sub(r"[^\w\s]", " ", str(city).lower())
-    return " ".join(cleaned.split())
+    return " ".join(re.sub(r"[^\w\s]", " ", str(city or "").lower()).split())
 
 
 def has_used_30day_city(conn: sqlite3.Connection, country_code: str, city: str) -> bool:
-    """Returns True if (country_code, normalized city) already exists in test_30day_cities."""
-    cc = str(country_code or "").strip().upper()
-    city_key = normalize_city_key(city)
+    cc, city_key = str(country_code or "").strip().upper(), normalize_city_key(city)
     if not cc or not city_key:
         return False
-    row = conn.execute(
-        "SELECT 1 FROM test_30day_cities WHERE country_code = ? AND city_normalized = ? LIMIT 1",
-        (cc, city_key),
-    ).fetchone()
-    return bool(row)
+    return bool(conn.execute("SELECT 1 FROM test_30day_cities WHERE country_code = ? AND city_normalized = ? LIMIT 1", (cc, city_key)).fetchone())
 
 
-def record_30day_city(
-    conn: sqlite3.Connection,
-    country_code: str,
-    city: str,
-    batch_id: Optional[str] = None,
-) -> None:
-    """Records a city under a country code in test_30day_cities; relies on UNIQUE constraint."""
+def record_30day_city(conn: sqlite3.Connection, country_code: str, city: str, batch_id: Optional[str] = None) -> None:
     cc = str(country_code or "").strip().upper()
     city_display = " ".join(str(city or "").split())
     city_key = normalize_city_key(city_display)
     if not cc or not city_key:
         raise ValueError("country_code and city must be non-empty")
     with conn:
-        conn.execute(
-            """
-            INSERT INTO test_30day_cities (country_code, city_normalized, city_display, batch_id)
-            VALUES (?, ?, ?, ?)
-            """,
-            (cc, city_key, city_display, batch_id),
-        )
-
-
+        conn.execute("INSERT INTO test_30day_cities (country_code, city_normalized, city_display, batch_id) VALUES (?, ?, ?, ?)", (cc, city_key, city_display, batch_id))

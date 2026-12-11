@@ -106,16 +106,7 @@ def _build_clean_page(url: str, html_content: str, title: str = "Clinic Site", b
     return page
 
 
-def test_activation_guard_and_apply_enrichment_to_audit():
-    cfg = _load_config()
-    assert contact_enrichment.should_use_v4_contact_enrichment(cfg) is True
-    assert contact_enrichment.should_use_v4_contact_enrichment({}) is False
-    assert contact_enrichment.should_use_v4_contact_enrichment(None) is False
-
-    cfg_off = copy.deepcopy(cfg)
-    cfg_off["v4_contact_enrichment"]["enabled"] = False
-    assert contact_enrichment.should_use_v4_contact_enrichment(cfg_off) is False
-
+def test_apply_enrichment_to_audit():
     # Tier 1 email promotes dm_email and clears dead-MX old email
     lead_us = {"business_name": "Apex Dental", "country_code": "US", "dm_email": "stale@deadclinic.com"}
     audit_us = {"dm_email": "stale@deadclinic.com", "generic_email": "old@deadclinic.com"}

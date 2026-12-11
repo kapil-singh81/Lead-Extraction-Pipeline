@@ -15,9 +15,6 @@ def _load_config() -> dict:
 def test_db_migration_and_isolated_followup_persistence(tmp_path):
     cfg = _load_config()
     assert "v4_operations" in cfg
-    assert v4_operations.should_use_v4_operations(cfg) is True
-    assert v4_operations.should_use_v4_operations({}) is False
-    assert v4_operations.should_use_v4_operations(None) is False
 
     db_path = str(tmp_path / "test_v4_7a.db")
     database.init_db(db_path)

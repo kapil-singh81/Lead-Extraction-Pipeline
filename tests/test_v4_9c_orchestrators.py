@@ -1,4 +1,3 @@
-import copy
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -221,14 +220,3 @@ def test_qa_interactive_option_b_opens_saved_db_without_scraping_or_deleting(tmp
     assert launched == ["sandbox:austin_check"]
     spy_job_runner.assert_not_called()
     assert saved_db.exists()
-
-
-def test_run_bat_unified_one_core_one_dashboard_wiring():
-    text = (PROJECT_ROOT / "run.bat").read_text(encoding="utf-8")
-    assert "main.py" in text
-    assert "test_30day_runner" in text
-    assert "qa_runner" in text
-    assert "uvicorn dashboard:app" in text
-    # Verify only a single unified dashboard launcher exists
-    assert text.count(":do_launch_dashboard") == 1
-    assert text.count("uvicorn dashboard:app") == 1

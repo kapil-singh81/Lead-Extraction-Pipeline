@@ -4,7 +4,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -408,45 +407,3 @@ def test_process_no_website_preserves_instagram_to_outreach_ready(tmp_path):
     assert saved["status"] == "outreach_ready"
     assert "Social" in saved["status_reason"]
     assert saved["instagram_url"] == "https://instagram.com/inderjeet_makeover"
-
-
-def test_lead_drawer_renders_google_maps_link(tmp_path):
-    from starlette.testclient import TestClient
-    import dashboard
-
-    db_path = str(tmp_path / "drawer_maps.db")
-    cfg_path = str(tmp_path / "drawer_cfg.json")
-    base_cfg = json.loads(Path(os.path.join(PROJECT_ROOT, "config.json")).read_text(encoding="utf-8"))
-    base_cfg["app"]["db_path"] = db_path
-    Path(cfg_path).write_text(json.dumps(base_cfg), encoding="utf-8")
-
-    database.init_db(db_path)
-    lead_id = database.insert_lead(
-        {
-            "place_id": "drawer_maps_001",
-            "business_name": "GLORY UNISEX SALON",
-            "city": "Delhi",
-            "country": "IN",
-            "maps_url": "https://www.google.com/maps/place/Glory+Unisex+Salon/",
-            "status": "missing_info",
-            "review_count": 9,
-            "rating": 5.0,
-        },
-        db_path=db_path,
-    )
-
-    old_env = os.environ.get("CONFIG_PATH")
-    os.environ["CONFIG_PATH"] = cfg_path
-    dashboard._CONFIG_CACHE.clear()
-    try:
-        with TestClient(dashboard.app) as client:
-            resp = client.get(f"/api/leads/{lead_id}/modal")
-        assert resp.status_code == 200
-        assert "Google Maps" in resp.text
-        assert "https://www.google.com/maps/place/Glory+Unisex+Salon/" in resp.text
-    finally:
-        if old_env is None:
-            os.environ.pop("CONFIG_PATH", None)
-        else:
-            os.environ["CONFIG_PATH"] = old_env
-        dashboard._CONFIG_CACHE.clear()

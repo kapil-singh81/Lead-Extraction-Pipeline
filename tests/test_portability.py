@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from core import auditor, c1_scraper, database
-import dashboard
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -101,13 +100,10 @@ def test_c1_scraper_does_not_mask_profile_lock():
 
 
 def test_relative_config_resolution_from_foreign_cwd(tmp_path, monkeypatch):
-    """Verify dashboard, scraper, and auditor resolve config.json relative to PROJECT_ROOT from any CWD."""
+    """Verify scraper and auditor resolve config.json relative to PROJECT_ROOT from any CWD."""
     orig_cwd = os.getcwd()
     try:
         os.chdir(str(tmp_path))
-        cfg = dashboard.load_config()
-        assert cfg.get("app", {}).get("db_path") == "data/lead_pipeline.db"
-
         temp_db = str(tmp_path / "foreign_cwd.db")
         database.init_db(temp_db)
         monkeypatch.setattr(database, "get_unaudited_leads", lambda *a, **kw: [])

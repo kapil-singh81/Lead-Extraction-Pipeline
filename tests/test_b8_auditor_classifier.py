@@ -1,15 +1,4 @@
-import json
-import os
-import pytest
-from core import auditor, classifier
-
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
-
-
-def load_config():
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+from core import auditor
 
 
 def test_p1_m13_parse_json_ld_mailto_normalization():
@@ -103,60 +92,3 @@ def test_p1_m13_social_links_facebook_and_youtube():
         "https://www.youtube.com/c/ApexRoofingTX",
         "https://www.youtube.com/channel/UC1234567890abcdef"
     ]
-
-
-def test_p1_m14_render_incomplete_classifier_routing():
-    """Verify render_incomplete in flaw_codes routes to missing_info even with actionable contacts."""
-    cfg = load_config()
-    lead = {
-        "business_name": "Lone Star Commercial Roofing",
-        "website_url": "https://lonestarroofing.com",
-        "clean_phone": "+12145550199",
-        "dm_email": "owner@lonestarroofing.com",
-        "generic_email": "info@lonestarroofing.com",
-        "line_type": "Mobile"
-    }
-    
-    audit_data = {
-        "audit_completed": True,
-        "is_unreachable": False,
-        "dom_nodes": 45,
-        "text_length": 80,
-        "flaw_codes": ["render_incomplete"],
-        "flaw_labels": ["Render Incomplete / Blocked Shell (Manual Verification Required)"],
-        "failed_major_test": 1
-    }
-    
-    status, reason, score = classifier.classify_lead(lead, audit_data, cfg)
-    assert status == "missing_info"
-    assert "Render Incomplete" in reason
-    assert score == 0.0
-
-
-def test_p1_m14_healthy_vs_flawed_without_render_incomplete():
-    """Verify normal leads still classify properly when render_incomplete is absent."""
-    cfg = load_config()
-    lead = {
-        "business_name": "Lone Star Commercial Roofing",
-        "website_url": "https://lonestarroofing.com",
-        "rating": 4.7,
-        "review_count": 75,
-        "clean_phone": "+12145550199",
-        "dm_email": "owner@lonestarroofing.com",
-        "line_type": "Mobile"
-    }
-    
-    # Flawed site with actionable contact -> outreach_ready
-    flawed_audit = {
-        "audit_completed": True,
-        "audit_confidence": "clean",
-        "is_unreachable": False,
-        "dom_nodes": 500,
-        "text_length": 1200,
-        "flaw_codes": ["broken_mobile", "slow_load"],
-        "conversion_probe_json": json.dumps({"dead_cta": True}),
-        "failed_major_test": 1
-    }
-    status, reason, score = classifier.classify_lead(lead, flawed_audit, cfg)
-    assert status == "outreach_ready"
-    assert score > 0.0

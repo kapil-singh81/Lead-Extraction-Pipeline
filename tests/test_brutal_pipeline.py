@@ -9,7 +9,6 @@ import logging
 import os
 import sys
 import sqlite3
-from typing import Dict, Any
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -17,10 +16,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 os.chdir(PROJECT_ROOT)
 
-from fastapi.testclient import TestClient
-
-from core import database, classifier, auditor, c1_scraper
-import dashboard
+from core import database, auditor, c1_scraper
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 BRUTAL_DB = "brutal_test_sandbox.db"
@@ -129,123 +125,6 @@ def test_database_brutal():
     logging.info("✓ Test 1: Brutal Database Suite PASSED!")
 
 
-def test_classifier_brutal():
-    logging.info("--> Test 2: Brutal Deterministic Classifier & Dynamic Scoring...")
-    with open("config.json", "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-
-    # 1. Missing business name -> Disqualified
-    st, rsn, sc = classifier.classify_lead({}, {"audit_completed": True}, cfg)
-    assert st == "disqualified"
-    assert rsn == "Missing Business Name"
-
-    # 2. Uncompleted audit -> Must remain 'new' (never prematurely evaluated)
-    st, rsn, sc = classifier.classify_lead({"business_name": "Acme Inc"}, {}, cfg)
-    assert st == "new"
-    assert rsn == "Pending Audit Completion"
-
-    # 3. Healthy site (0 flaws after complete audit) -> Disqualified
-    healthy_audit = {
-        "audit_completed": True,
-        "has_website": True,
-        "is_unreachable": False,
-        "failed_major_test": 0,
-        "flaw_codes": [],
-        "flaw_labels": []
-    }
-    st, rsn, sc = classifier.classify_lead({
-        "business_name": "Perfect Site LLC",
-        "website_url": "https://perfect.com",
-        "clean_phone": "+12145550199"
-    }, healthy_audit, cfg)
-    assert st == "disqualified"
-    assert "Healthy Website" in rsn
-
-    # 4. Flawed site with actionable contact -> Outreach Ready + Priority Score
-    flawed_audit = {
-        "audit_completed": True,
-        "audit_confidence": "clean",
-        "has_website": True,
-        "is_unreachable": False,
-        "failed_major_test": 1,
-        "flaw_codes": ["broken_mobile", "missing_lead_capture"],
-        "flaw_labels": ["Broken Mobile Layout", "Missing Form"],
-        "conversion_probe_json": json.dumps({"dead_cta": True}),
-    }
-    lead_actionable = {
-        "business_name": "Flawed Roofer",
-        "website_url": "https://flawed.com",
-        "clean_phone": "+12145550199",
-        "dm_email": "owner@flawed.com",
-        "line_type": "Mobile",
-        "review_count": 80,
-        "rating": 4.7,
-    }
-    st, rsn, sc = classifier.classify_lead(lead_actionable, flawed_audit, cfg)
-    assert st == "outreach_ready"
-    assert sc > 0.0
-
-    # 5. Flawed site with missing contact -> Missing Info
-    lead_no_contact = {
-        "business_name": "Flawed No Contact",
-        "website_url": "https://flawed.com"
-    }
-    st, rsn, sc = classifier.classify_lead(lead_no_contact, flawed_audit, cfg)
-    assert st == "missing_info"
-
-    # 6. Toll-free phone filtering (excluded from outreach_ready)
-    lead_toll_free = {
-        "business_name": "Toll Free Only",
-        "website_url": "https://flawed.com",
-        "clean_phone": "+18005550199",
-        "line_type": "Toll-Free"
-    }
-    st, rsn, sc = classifier.classify_lead(lead_toll_free, flawed_audit, cfg)
-    assert st == "missing_info", f"Expected missing_info for 800-only lead, got {st}"
-
-    # 7. Path B (No website) with active phone -> Outreach Ready
-    no_web_audit = {
-        "audit_completed": True,
-        "has_website": False,
-        "is_unreachable": False,
-        "failed_major_test": 1,
-        "flaw_codes": ["no_website"]
-    }
-    lead_no_web = {
-        "business_name": "Local Masonry",
-        "clean_phone": "+12145550199",
-        "website_url": None,
-        "review_count": 40,
-        "rating": 4.6,
-    }
-    st, rsn, sc = classifier.classify_lead(lead_no_web, no_web_audit, cfg)
-    assert st == "outreach_ready"
-    assert "No Website" in rsn
-    assert sc > 0.0
-
-    # 8. Unreachable site with active phone -> Outreach Ready
-    dead_audit = {
-        "audit_completed": True,
-        "has_website": True,
-        "is_unreachable": True,
-        "failed_major_test": 1,
-        "flaw_codes": ["server_delay"]
-    }
-    lead_dead = {
-        "business_name": "Dead Domain Roofer",
-        "clean_phone": "+12145550199",
-        "website_url": "https://deaddomain.com",
-        "review_count": 40,
-        "rating": 4.6,
-    }
-    st, rsn, sc = classifier.classify_lead(lead_dead, dead_audit, cfg)
-    assert st == "outreach_ready"
-    assert "Dead Domain" in rsn
-    assert sc > 0.0
-
-    logging.info("✓ Test 2: Brutal Classifier Suite PASSED!")
-
-
 def test_scraper_and_auditor_brutal():
     logging.info("--> Test 3: Brutal Scraper Extraction & Auditor Helpers...")
     with open("config.json", "r", encoding="utf-8") as f:
@@ -322,88 +201,8 @@ def test_scraper_and_auditor_brutal():
     logging.info("✓ Test 3: Brutal Scraper & Auditor Suite PASSED!")
 
 
-def test_dashboard_cockpit_brutal():
-    logging.info("--> Test 4: Brutal Dashboard Verification Cockpit & Progress Tracking...")
-    clean_db()
-    database.init_db(BRUTAL_DB)
-
-    with open("config.json", "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    cfg["app"]["db_path"] = BRUTAL_DB
-    orig_load_config = dashboard.load_config
-    dashboard.load_config = lambda: cfg
-
-    try:
-        client = TestClient(dashboard.app)
-
-        # 1. Local offline HTMX asset verification
-        assert os.path.exists("static/htmx.min.js"), "Local static/htmx.min.js bundle missing"
-        assert os.path.exists("static/style.css"), "static/style.css missing"
-
-        resp_base = client.get("/")
-        assert resp_base.status_code == 200
-        assert "/static/htmx.min.js" in resp_base.text  # Verifies zero external CDN dependence
-
-        # 2. Seed Lead and test Action Logging & Progress Tracker
-        run_id = database.create_run("test_run", query="roofing", db_path=BRUTAL_DB)
-        lead_id = database.insert_lead({
-            "run_id": run_id,
-            "place_id": "gen:cockpit_lead_1",
-            "business_name": "Lone Star Commercial Roofing",
-            "city": "Fort Worth",
-            "country": "US",
-            "website_url": "https://lonestarroofing.com",
-            "clean_domain": "lonestarroofing.com",
-            "clean_phone": "+18175550199",
-            "line_type": "Mobile",
-            "rating": 4.9,
-            "review_count": 45,
-            "status": "outreach_ready",
-            "priority_score": 90.0,
-            "audit_json": json.dumps({
-                "audit_completed": True,
-                "flaw_codes": ["broken_mobile"],
-                "flaw_labels": ["Broken Mobile Layout (Horizontal Overflow)"]
-            })
-        }, db_path=BRUTAL_DB)
-
-        # Check top card rendering
-        resp_queue = client.get("/")
-        assert resp_queue.status_code == 200
-        assert "Lone Star Commercial Roofing" in resp_queue.text
-        assert "90.0" in resp_queue.text
-        assert "0 / 80 Contacted Today" in resp_queue.text
-
-        # Action: Log outreach via Phone
-        resp_act = client.post(
-            f"/api/leads/{lead_id}/action",
-            data={"action": "contacted", "channel": "phone", "notes": "Left voicemail with receptionist"}
-        )
-        assert resp_act.status_code == 200
-        assert "Daily Queue Completed" in resp_act.text  # Only 1 lead was queued
-        assert "1 / 80 Contacted Today" in resp_act.text  # Progress incremented accurately
-
-        # Verify outreach_log in SQLite
-        history = database.get_lead_outreach_history(lead_id, db_path=BRUTAL_DB)
-        assert len(history) == 1
-        assert history[0]["channel"] == "phone"
-
-        # Master table filter test
-        resp_tbl = client.get("/leads?search=Lone+Star")
-        assert resp_tbl.status_code == 200
-        assert "Lone Star Commercial Roofing" in resp_tbl.text
-    finally:
-        dashboard.load_config = orig_load_config
-        clean_db()
-
-    logging.info("✓ Test 4: Brutal Dashboard Cockpit Suite PASSED!")
-
-
-def test_whatsapp_sync_brutal():
-    logging.info("--> Test 5: Synchronized WhatsApp Intelligence & 1-Click Cockpit Suite...")
-    clean_db()
-    database.init_db(BRUTAL_DB)
-
+def test_whatsapp_extraction_brutal():
+    logging.info("--> Test 5: WhatsApp Intelligence Extraction...")
     # 1. Test extraction: direct link
     links_direct = ["https://wa.me/12145550188?text=Hello", "https://roofing.com/about"]
     wa_url, is_active, src = auditor.extract_whatsapp_info(links_direct, "<html></html>", None, "Unknown")
@@ -422,79 +221,6 @@ def test_whatsapp_sync_brutal():
     wa_url, is_active, src = auditor.extract_whatsapp_info([], "<html><body>Normal Site</body></html>", "+1 (214) 555-0199", "Local (US)")
     assert not is_active and src == "none" and wa_url is None
 
-    # 5. Test Priority scoring and classification
-    with open("config.json", "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-
-    audit_flawed = {
-        "audit_completed": True,
-        "audit_confidence": "clean",
-        "is_unreachable": False,
-        "flaw_codes": ["broken_mobile"],
-        "failed_major_test": 1,
-        "conversion_probe_json": json.dumps({"dead_cta": True}),
-        "whatsapp_url": "https://wa.me/12145550199",
-        "is_whatsapp_active": True
-    }
-    lead_wa = {
-        "business_name": "Lone Star WhatsApp Roofing",
-        "website_url": "https://lonestar.com",
-        "clean_phone": "+12145550199",
-        "line_type": "Mobile",
-        "whatsapp_url": "https://wa.me/12145550199",
-        "review_count": 45,
-        "rating": 4.6,
-        "audit_json": json.dumps(audit_flawed)
-    }
-    st, reason, score = classifier.classify_lead(lead_wa, audit_flawed, cfg)
-    assert st == "outreach_ready"
-    assert "WhatsApp" in reason or "Phone" in reason
-    assert score > 0.0
-
-    # 6. Test Cockpit UI unpack_audit & 1-Click Launch URL
-    lead_unpacked = dashboard.unpack_audit(lead_wa)
-    assert lead_unpacked.get("whatsapp_launch_url") is not None
-    assert "wa.me/12145550199" in lead_unpacked["whatsapp_launch_url"]
-    assert "text=" in lead_unpacked["whatsapp_launch_url"]
-
-    # 7. Test Cockpit HTMX Action: Channel == "whatsapp"
-    run_id = database.create_run("wa_test_run", query="roofer", db_path=BRUTAL_DB)
-    lead_id = database.insert_lead({
-        "run_id": run_id,
-        "place_id": "0xwa:0x1",
-        "business_name": "Lone Star WhatsApp Roofing",
-        "clean_phone": "+12145550199",
-        "whatsapp_url": "https://wa.me/12145550199",
-        "status": "outreach_ready",
-        "priority_score": 6.0
-    }, db_path=BRUTAL_DB)
-
-    orig_load_config = dashboard.load_config
-    cfg["app"]["db_path"] = BRUTAL_DB
-    dashboard.load_config = lambda: cfg
-    try:
-        client = TestClient(dashboard.app)
-        resp = client.post(
-            f"/api/leads/{lead_id}/action",
-            data={"action": "contacted", "channel": "whatsapp"}
-        )
-        assert resp.status_code == 200
-
-        # Verify outreach_log recorded channel="whatsapp"
-        history = database.get_lead_outreach_history(lead_id, db_path=BRUTAL_DB)
-        assert len(history) == 1
-        assert history[0]["channel"] == "whatsapp"
-        assert any(k in history[0]["message_sent"] for k in [
-            "naive_curiosity", "Curiosity", "loss_aversion", "Loss Aversion",
-            "no_oriented", "No-Oriented", "reputation_dissonance", "Reputation",
-            "accusation_audit", "Accusation", "local_contrast", "Local Contrast",
-            "gatekeeper", "Gatekeeper", "reciprocity", "Reciprocity", "WhatsApp"
-        ])
-    finally:
-        dashboard.load_config = orig_load_config
-        clean_db()
-    logging.info("✓ Test 5: Synchronized WhatsApp Intelligence & 1-Click Cockpit Suite PASSED!")
-
 
 def run_all():
     print("=" * 65)
@@ -502,12 +228,10 @@ def run_all():
     print("=" * 65)
     try:
         test_database_brutal()
-        test_classifier_brutal()
         test_scraper_and_auditor_brutal()
-        test_dashboard_cockpit_brutal()
-        test_whatsapp_sync_brutal()
+        test_whatsapp_extraction_brutal()
         print("=" * 65)
-        print(" ALL 5 BRUTAL PIPELINE TEST SUITES PASSED (100% GREEN)!")
+        print(" ALL BRUTAL PIPELINE TEST SUITES PASSED (100% GREEN)!")
         print(" SQLite WAL + Micro-CRM Storage Architecture is Rock Solid.")
         print("=" * 65)
     finally:

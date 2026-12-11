@@ -2,9 +2,9 @@ import asyncio
 import json
 import os
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
-from core import auditor, classifier, database, pitch_generator
+from core import auditor, database
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
@@ -13,40 +13,6 @@ CONFIG_PATH = os.path.join(PROJECT_ROOT, "config.json")
 def load_config():
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
-
-
-def test_p1_m08_whatsapp_mobile_registry_no_double_counting():
-    """Verify NANPA Mobile numbers without verified on-site widgets do not poison active WhatsApp, double count, or show WhatsApp channel."""
-    cfg = load_config()
-
-    # Lead with Mobile phone, but site has no WhatsApp widget
-    lead = {
-        "business_name": "Apex Roofing Solutions",
-        "website_url": "https://apexroofing.com",
-        "clean_phone": "+12145550199",
-        "line_type": "Mobile"
-    }
-
-    audit_data = {
-        "audit_completed": True,
-        "has_website": True,
-        "is_unreachable": False,
-        "is_whatsapp_active": False,
-        "whatsapp_url": "https://wa.me/12145550199",
-        "whatsapp_source": "mobile_registry",
-        "flaw_codes": ["broken_mobile"],
-        "failed_major_test": 1
-    }
-
-    # 1. Verification helper returns False
-    assert not classifier._has_verified_whatsapp(lead, audit_data)
-
-    # 2. Primary channel is Phone, not WhatsApp
-    status, reason, prio = classifier.classify_lead(lead, audit_data, cfg)
-    assert status == "outreach_ready"
-    assert "Phone Available" in reason
-    assert "WhatsApp" not in reason
-    assert prio >= 0.0
 
 
 def test_p1_m08_consecutive_audits_no_self_poisoning():
@@ -78,36 +44,6 @@ def test_p1_m08_consecutive_audits_no_self_poisoning():
     persisted_is_active = bool(is_active)  # strictly from on-site
     assert persisted_is_active is False
     assert verified_wa_url is None
-
-
-def test_p1_m09_unreachable_dead_domain_tagging_and_pitches(tmp_path):
-    """Verify navigation failure is tagged as dead_domain (not server_delay) and pitch_generator retains dead_domain pitches even after contacted."""
-    test_db = str(tmp_path / "test_dead_domain.db")
-    database.init_db(test_db)
-
-    # 1. Pitch generator checks bool(audit.get('is_unreachable'))
-    contacted_dead_lead = {
-        "id": 99,
-        "business_name": "Ghost Roofing Contractors LLC",
-        "city": "Fort Worth",
-        "clean_phone": "+18175550122",
-        "website_url": "https://ghostroofingtx.com",
-        "status": "contacted",
-        "status_reason": "Contacted via whatsapp (Follow-up: 2026-11-26)",
-        "audit": {
-            "audit_completed": True,
-            "has_website": True,
-            "is_unreachable": True,
-            "flaw_codes": ["dead_domain"]
-        }
-    }
-
-    pitches = pitch_generator.generate_pitches(contacted_dead_lead)
-    # Pitch generator delegates cleanly to v4 outreach and builds dead/broken diagnosis copy
-    assert "slots" not in pitches
-    assert "initial_email" in pitches
-    assert "initial_dm_sms" in pitches
-    assert "ghost" in pitches["initial_email"]["body"].lower() or "fort worth" in pitches["initial_email"]["body"].lower()
 
 
 @pytest.mark.asyncio

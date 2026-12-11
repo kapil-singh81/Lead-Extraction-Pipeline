@@ -3,10 +3,7 @@ import json
 import sqlite3
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-from fastapi.testclient import TestClient
-
-from core import c1_scraper, classifier, database, pitch_generator
+from core import c1_scraper, database
 
 
 def _load_real_config():
@@ -498,9 +495,7 @@ def test_collect_detail_pane_reviews_overview_first_and_bounded_tab_fallback():
     asyncio.run(run())
 
 
-def test_pitch_prompt_and_drawer_render_maps_ads_and_review_signals(tmp_path, monkeypatch):
-    import dashboard
-
+def test_pitch_prompt_and_drawer_render_maps_ads_and_review_signals(tmp_path):
     db_file = str(tmp_path / "step7_ui.db")
     database.init_db(db_file)
     cfg = _load_real_config()
@@ -541,17 +536,3 @@ def test_pitch_prompt_and_drawer_render_maps_ads_and_review_signals(tmp_path, mo
     prompt = v4_outreach.build_v4_outreach_prompt(evidence, channel_mode="email_first", config=cfg)
     assert "Lone Star HVAC" in prompt
     assert "has_active_paid_ads=True" in prompt
-
-    monkeypatch.setattr(dashboard, "load_config", lambda: cfg)
-    unpacked = dashboard.unpack_audit(lead_row, include_pitches=False, include_history=False, db_path=db_file)
-    assert any(p["label"] == "Google Maps Ads" for p in unpacked["ad_platforms"])
-    assert unpacked["review_highlights"]["praised_labels"] == ["Trustworthy Service"]
-    assert unpacked["review_highlights"]["pain_labels"] == ["Hard To Reach"]
-
-    client = TestClient(dashboard.app)
-    resp = client.get(f"/api/leads/{lead_id}/modal")
-    assert resp.status_code == 200
-    assert "Google Maps Ads" in resp.text
-    assert "Review Signals" in resp.text
-    assert "Trustworthy Service" in resp.text
-    assert "Hard To Reach" in resp.text

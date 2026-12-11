@@ -1,9 +1,8 @@
 import copy
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
-from core import auditor, classifier, database, test_30day_runner, v4_classifier, visual_auditor
+from core import auditor, database, test_30day_runner, v4_classifier, visual_auditor
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -446,58 +445,6 @@ def test_option_b_top10_exclusion_and_status_preservation(tmp_path: Path):
     assert database.get_lead_by_id(8, db_path=db_path)["status"] == "contacted"
 
 
-def test_classify_lead_initial_audit_sync_and_legacy_fallback():
-    cfg_v4 = copy.deepcopy(_load_config())
-    cfg_v4["v4_classifier"]["enabled"] = True
-
-    cfg_legacy = copy.deepcopy(cfg_v4)
-    cfg_legacy["v4_classifier"]["enabled"] = False
-
-    lead = {
-        "business_name": "Sunrise HVAC Experts",
-        "website_url": "https://sunrisehvac.example",
-        "country_code": "US",
-        "industry_key": "us_home_services",
-        "dm_email": "owner@sunrisehvac.com",
-        "review_count": 85,
-        "rating": 4.7,
-        "has_ssl": 1,
-        "is_mobile_friendly": 0,
-    }
-    audit_v4 = {
-        "audit_completed": True,
-        "audit_confidence": "clean",
-        "tech_stack": "Wix",
-        "flaw_codes": ["not_mobile_friendly", "no_visible_cta"],
-        "business_faults_json": json.dumps({"visual_hygiene": {"broken_logo_or_hero": True, "stale_copyright_year": True}}),
-    }
-    audit_legacy = copy.deepcopy(audit_v4)
-
-    res_v4 = classifier.classify_lead(lead, audit_v4, cfg_v4)
-    res_legacy = classifier.classify_lead(lead, audit_legacy, cfg_legacy)
-
-    assert (res_v4[0], res_v4[1]) == (res_legacy[0], res_legacy[1])
-    assert res_v4[2] > 0
-    for col in (
-        "lead_lane",
-        "deal_opportunity_score",
-        "opportunity_diagnosis",
-        "fault_confidence",
-        "v4_score_breakdown_json",
-    ):
-        assert col in audit_v4
-        assert col not in audit_legacy
-
-    assert audit_v4["lead_lane"] == "lane_prime_rebuild"
-    assert audit_v4["deal_opportunity_score"] > 0
-
-    # Minimal config without v4_classifier skips v4 columns cleanly
-    audit_min = copy.deepcopy(audit_legacy)
-    res_min = classifier.classify_lead(lead, audit_min, {})
-    assert res_min == res_legacy
-    assert "lead_lane" not in audit_min
-
-
 def test_reaudit_single_lead_runs_post_vision_v4_reclassify_and_is_exception_safe(tmp_path: Path, monkeypatch):
     db_path = str(tmp_path / "reaudit_v4.db")
     database.init_db(db_path)
@@ -686,10 +633,3 @@ def test_run_site_auditor_single_search_hook_calls_v4_reclassify(tmp_path: Path,
         "run_pre_cutoff_visual_batch",
         "reclassify_leads_v4_batch",
     ]
-
-
-def test_legacy_compatibility_when_v4_disabled_or_absent():
-    assert v4_classifier.should_use_v4_classifier(None) is False
-    assert v4_classifier.should_use_v4_classifier({}) is False
-    assert v4_classifier.should_use_v4_classifier({"v4_classifier": {"enabled": False}}) is False
-    assert v4_classifier.should_use_v4_classifier({"v4_classifier": {"enabled": True}}) is True

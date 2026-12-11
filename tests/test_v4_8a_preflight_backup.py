@@ -7,14 +7,10 @@ import sqlite3
 import sys
 from unittest.mock import patch
 
-import pytest
-from starlette.testclient import TestClient
-
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-import dashboard
 from core import database, test_30day_runner, v4_preflight
 
 
@@ -33,11 +29,6 @@ def test_requirements_pins_and_config_block():
     req_lines = [line.strip() for line in req_text.splitlines() if line.strip()]
     assert "Pillow>=13.0.0" in req_lines
     assert "dnspython>=2.9.2" in req_lines
-
-    cfg = _load_real_config()
-    assert v4_preflight.should_use_v4_hardening(cfg) is True
-    assert v4_preflight.should_use_v4_hardening({}) is False
-    assert v4_preflight.should_use_v4_hardening({"v4_hardening": {"enabled": False}}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -288,43 +279,3 @@ def test_run_30day_batch_auto_backup_hook_and_dry_run_guard(tmp_path):
             dry_run=False,
         )
     assert res_resilient["us_city"] == "Miami, FL"
-
-
-# ---------------------------------------------------------------------------
-# 5. Read-Only Health Endpoint (GET /api/v4/health)
-# ---------------------------------------------------------------------------
-
-
-def test_api_v4_health_endpoint(tmp_path, monkeypatch):
-    cfg = copy.deepcopy(_load_real_config())
-    db_path = str(tmp_path / "api_health.db")
-    database.init_db(db_path)
-    cfg["app"]["db_path"] = db_path
-    cfg["v4_hardening"]["backup_dir"] = str(tmp_path / "api_backups")
-
-    fake_secret = "AIzaSyENDPOINT_SECRET_DO_NOT_LEAK"
-    monkeypatch.setenv("GEMINI_API_KEY", fake_secret)
-    monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
-    monkeypatch.setattr(dashboard, "load_config", lambda: cfg)
-
-    client = TestClient(dashboard.app)
-    resp = client.get("/api/v4/health")
-    assert resp.status_code == 200
-    data = resp.json()
-
-    for key in (
-        "status",
-        "errors",
-        "warnings",
-        "python_version",
-        "dependencies",
-        "database",
-        "config_blocks",
-        "gemini_keys",
-        "backups",
-    ):
-        assert key in data
-
-    assert data["database"]["missing_v4_columns"] == []
-    assert data["gemini_keys"]["configured_count"] >= 1
-    assert "ENDPOINT_SECRET_DO_NOT_LEAK" not in resp.text

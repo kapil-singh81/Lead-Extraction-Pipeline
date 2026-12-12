@@ -224,6 +224,9 @@ def test_unified_card_drawer_pitch_tabs_crm_and_followup_mutations(dash_env, mon
 
     drawer_c_html = client.get(f"/api/leads/{c_id}/modal").text
     assert f'/api/leads/{c_id}/outreach/{log_id}/delete' in drawer_c_html
+    assert "Deal Lifecycle" in drawer_c_html
+    assert "Deal Lifecycle &amp; Follow-Up" not in drawer_c_html
+    assert "Deal Lifecycle & Follow-Up" not in drawer_c_html
 
     assert client.get("/api/leads/999999/card").status_code == 404
     assert client.get("/api/leads/999999/modal").status_code == 404

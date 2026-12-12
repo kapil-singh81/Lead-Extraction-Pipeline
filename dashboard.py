@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, Union, List
@@ -105,15 +105,25 @@ def describe_gemini_api_keys(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[
 
 
 _DB_UNSET = object()
-_VALID_DEAL_TIERS = {"tier_1_rebuild", "tier_2_patch_only", "disqualified"}
 _VALID_CHANNEL_OUTCOMES = {"sent", "replied", "call_scheduled", "left_voicemail", "no_answer", "not_interested"}
-_AUTO_CLEAR_FOLLOWUP_STAGES = {"replied", "call_booked", "closed_won", "closed_lost"}
 _DEFAULT_V3_LIFECYCLE: Dict[str, Any] = {
     "stages": ["contacted", "replied", "mockup_sent", "call_booked", "closed_won", "closed_lost"],
     "terminal_stages": ["closed_won", "closed_lost"],
-    "followup_cadence_days": [2, 5, 10],
-    "strategies": ["ai_vision", "ai_text", "v2_template", "manual"],
+    "strategies": ["ai_vision", "ai_text", "manual"],
 }
+
+
+@contextmanager
+def _db_conn(db_path: Optional[str] = None, *, commit: bool = False):
+    conn = database.get_connection(db_path)
+    try:
+        if commit:
+            with conn:
+                yield conn
+        else:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _db_get_lifecycle_cfg(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -132,53 +142,28 @@ def _db_get_reply_outcomes_set(cfg: Optional[Dict[str, Any]] = None) -> set:
     return outcomes
 
 
-def _db_build_owner_filter_clause(owner_filter: Optional[str], current_operator: Optional[str]):
-    norm = str(owner_filter or "all").strip().lower()
-    if norm == "unclaimed":
-        return "(assigned_to IS NULL OR TRIM(assigned_to) = '')", []
-    if norm == "mine":
-        op = str(current_operator or "").strip()
-        if op:
-            return "LOWER(TRIM(COALESCE(assigned_to, ''))) = LOWER(TRIM(?))", [op]
-    return None, []
-
-
-def _db_extract_strategy_from_message(message_sent: Optional[str]) -> Optional[str]:
-    if not message_sent:
-        return None
-    text = str(message_sent).strip()
-    if text.startswith("[") and "]" in text:
-        key = text[1:text.index("]")].strip().lower()
-        return key or None
-    return None
-
-
 def _db_update_lead_status(
     lead_id: int, new_status: str, reason: Optional[str] = None,
     notes: Optional[str] = None, deferred_until: Optional[str] = None, db_path: Optional[str] = None,
 ) -> None:
-    conn = database.get_connection(db_path)
-    try:
-        with conn:
-            updates = ["status = ?", "updated_at = CURRENT_TIMESTAMP"]
-            values: List[Any] = [new_status]
-            if reason is not None:
-                updates.append("status_reason = ?")
-                values.append(reason)
-            if notes is not None:
-                updates.append("manual_notes = ?")
-                values.append(notes)
-            if deferred_until is not None:
-                updates.append("deferred_until = ?")
-                values.append(deferred_until)
-            values.append(lead_id)
-            conn.execute(f"UPDATE leads SET {', '.join(updates)} WHERE id = ?", values)
-    finally:
-        conn.close()
+    updates = ["status = ?", "updated_at = CURRENT_TIMESTAMP"]
+    values: List[Any] = [new_status]
+    if reason is not None:
+        updates.append("status_reason = ?")
+        values.append(reason)
+    if notes is not None:
+        updates.append("manual_notes = ?")
+        values.append(notes)
+    if deferred_until is not None:
+        updates.append("deferred_until = ?")
+        values.append(deferred_until)
+    values.append(lead_id)
+    with _db_conn(db_path, commit=True) as conn:
+        conn.execute(f"UPDATE leads SET {', '.join(updates)} WHERE id = ?", values)
 
 
 def _db_update_lead_deal_stage(
-    lead_id: int, deal_stage: Optional[str], deal_value: Any = _DB_UNSET, next_followup_at: Any = _DB_UNSET,
+    lead_id: int, deal_stage: Optional[str], deal_value: Any = _DB_UNSET,
     manual_notes: Any = _DB_UNSET, status: Any = _DB_UNSET, cfg: Optional[Dict[str, Any]] = None, db_path: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     lc_cfg = _db_get_lifecycle_cfg(cfg)
@@ -203,68 +188,38 @@ def _db_update_lead_deal_stage(
                 raise ValueError(f"deal_value must be finite and >= 0, got {deal_value}")
             parsed_value = round(num, 2)
 
-    terminal_stages = {str(s).strip().lower() for s in lc_cfg.get("terminal_stages", _DEFAULT_V3_LIFECYCLE["terminal_stages"]) if str(s).strip()} or {"closed_won", "closed_lost"}
-    parsed_followup: Any = _DB_UNSET
-    if norm_stage in terminal_stages or (norm_stage in _AUTO_CLEAR_FOLLOWUP_STAGES and next_followup_at is _DB_UNSET):
-        parsed_followup = None
-    elif next_followup_at is not _DB_UNSET:
-        if next_followup_at is None or str(next_followup_at).strip() == "":
-            parsed_followup = None
-        else:
-            date_str = str(next_followup_at).strip()
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str):
-                raise ValueError(f"next_followup_at must be YYYY-MM-DD, got {next_followup_at}")
-            try:
-                datetime.strptime(date_str, "%Y-%m-%d")
-            except ValueError as exc:
-                raise ValueError(f"Invalid calendar date for next_followup_at: {next_followup_at}") from exc
-            parsed_followup = date_str
-
     parsed_status: Any = _DB_UNSET
     if status is not _DB_UNSET and status is not None and str(status).strip() != "":
-        norm_status = str(status).strip().lower()
-        if norm_status == "defer":
-            norm_status = "deferred"
+        norm_status = "deferred" if str(status).strip().lower() == "defer" else str(status).strip().lower()
         if norm_status not in {"contacted", "outreach_ready", "missing_info", "deferred", "disqualified"}:
             raise ValueError(f"Invalid lead status: {status}")
         parsed_status = norm_status
 
-    conn = database.get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            existing = cursor.execute("SELECT id, status FROM leads WHERE id = ?", (lead_id,)).fetchone()
-            if not existing:
-                return None
-            updates = ["deal_stage = ?", "updated_at = CURRENT_TIMESTAMP"]
-            values: List[Any] = [norm_stage]
-            if parsed_value is not _DB_UNSET:
-                updates.append("deal_value = ?")
-                values.append(parsed_value)
-            if parsed_followup is not _DB_UNSET:
-                updates.append("next_followup_at = ?")
-                values.append(parsed_followup)
-            if manual_notes is not _DB_UNSET:
-                clean_notes = str(manual_notes).strip() if manual_notes is not None and str(manual_notes).strip() else None
-                updates.append("manual_notes = ?")
-                values.append(clean_notes)
-            if parsed_status is not _DB_UNSET:
-                updates.append("status = ?")
-                values.append(parsed_status)
-            else:
-                current_status = (existing["status"] or "").strip().lower()
-                if norm_stage in valid_stages and current_status in {"new", "outreach_ready", "missing_info", "deferred"}:
-                    updates.append("status = 'contacted'")
-            values.append(lead_id)
-            cursor.execute(f"UPDATE leads SET {', '.join(updates)} WHERE id = ?", values)
-        return database.get_lead_by_id(lead_id, db_path=db_path)
-    finally:
-        conn.close()
+    with _db_conn(db_path, commit=True) as conn:
+        existing = conn.execute("SELECT id, status FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        if not existing:
+            return None
+        updates = ["deal_stage = ?", "updated_at = CURRENT_TIMESTAMP"]
+        values: List[Any] = [norm_stage]
+        if parsed_value is not _DB_UNSET:
+            updates.append("deal_value = ?")
+            values.append(parsed_value)
+        if manual_notes is not _DB_UNSET:
+            clean_notes = str(manual_notes).strip() if manual_notes is not None and str(manual_notes).strip() else None
+            updates.append("manual_notes = ?")
+            values.append(clean_notes)
+        if parsed_status is not _DB_UNSET:
+            updates.append("status = ?")
+            values.append(parsed_status)
+        elif norm_stage in valid_stages and (existing["status"] or "").strip().lower() in {"new", "outreach_ready", "missing_info", "deferred"}:
+            updates.append("status = 'contacted'")
+        values.append(lead_id)
+        conn.execute(f"UPDATE leads SET {', '.join(updates)} WHERE id = ?", values)
+    return database.get_lead_by_id(lead_id, db_path=db_path)
 
 
 def _db_get_daily_email_send_counts(db_path: Optional[str] = None) -> Dict[str, int]:
-    conn = database.get_connection(db_path)
-    try:
+    with _db_conn(db_path) as conn:
         rows = conn.execute("""
             SELECT LOWER(TRIM(sender_account)) AS acct, COUNT(*) AS cnt
             FROM outreach_log
@@ -276,8 +231,6 @@ def _db_get_daily_email_send_counts(db_path: Optional[str] = None) -> Dict[str, 
             GROUP BY LOWER(TRIM(sender_account))
         """).fetchall()
         return {row["acct"]: int(row["cnt"]) for row in rows if row["acct"]}
-    finally:
-        conn.close()
 
 
 def _db_set_channel_outreach_status(
@@ -293,8 +246,6 @@ def _db_set_channel_outreach_status(
         raise ValueError(f"Invalid channel outcome: {outcome}")
 
     app_cfg = cfg if cfg is not None else database.get_default_config()
-    lc_cfg = _db_get_lifecycle_cfg(app_cfg)
-    terminal_stages = {str(s).strip().lower() for s in lc_cfg.get("terminal_stages", _DEFAULT_V3_LIFECYCLE["terminal_stages"]) if str(s).strip()}
     reply_outcomes = _db_get_reply_outcomes_set(app_cfg)
     is_reply = norm_outcome in reply_outcomes
     notes_arg = None if notes is _DB_UNSET else (str(notes).strip() if notes is not None and str(notes).strip() else None)
@@ -305,149 +256,59 @@ def _db_set_channel_outreach_status(
             notes=notes_arg, strategy=strategy, cfg=app_cfg, db_path=db_path, bypass_burst_dedup=True,
         )
 
-    conn = database.get_connection(db_path)
-    try:
-        with conn:
-            cursor = conn.cursor()
-            lead_row = cursor.execute(
-                "SELECT id, deal_stage, COALESCE(followup_step, 0) AS followup_step, next_followup_at, status FROM leads WHERE id = ?",
-                (lead_id,),
-            ).fetchone()
-            if not lead_row:
-                return None
-            latest_row = cursor.execute(
-                "SELECT id, LOWER(COALESCE(outcome, 'sent')) AS outcome FROM outreach_log WHERE lead_id = ? AND LOWER(channel) = ? ORDER BY sent_at DESC, id DESC LIMIT 1",
-                (lead_id, norm_channel),
-            ).fetchone()
-        if not latest_row:
-            return database.log_outreach(
-                lead_id=lead_id, channel=norm_channel, outcome=norm_outcome, message_sent=message_sent,
-                notes=notes_arg, strategy=strategy, cfg=app_cfg, db_path=db_path,
+    with _db_conn(db_path) as conn:
+        lead_row = conn.execute("SELECT id, deal_stage, status FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        if not lead_row:
+            return None
+        latest_row = conn.execute(
+            "SELECT id FROM outreach_log WHERE lead_id = ? AND LOWER(channel) = ? ORDER BY sent_at DESC, id DESC LIMIT 1",
+            (lead_id, norm_channel),
+        ).fetchone()
+    if not latest_row:
+        return database.log_outreach(
+            lead_id=lead_id, channel=norm_channel, outcome=norm_outcome, message_sent=message_sent,
+            notes=notes_arg, strategy=strategy, cfg=app_cfg, db_path=db_path,
+        )
+
+    with _db_conn(db_path, commit=True) as conn:
+        log_id = latest_row["id"]
+        if notes is _DB_UNSET:
+            conn.execute("UPDATE outreach_log SET outcome = ? WHERE id = ?", (norm_outcome, log_id))
+        else:
+            conn.execute("UPDATE outreach_log SET outcome = ?, notes = ? WHERE id = ?", (norm_outcome, notes_arg, log_id))
+        if not is_reply and reply_outcomes:
+            placeholders = ",".join("?" for _ in reply_outcomes)
+            conn.execute(
+                f"UPDATE outreach_log SET outcome = ? WHERE lead_id = ? AND LOWER(channel) = ? AND LOWER(COALESCE(outcome, 'sent')) IN ({placeholders})",
+                (norm_outcome, lead_id, norm_channel, *sorted(reply_outcomes)),
             )
-        with conn:
-            cursor = conn.cursor()
-            log_id = latest_row["id"]
-            if notes is _DB_UNSET:
-                cursor.execute("UPDATE outreach_log SET outcome = ? WHERE id = ?", (norm_outcome, log_id))
-            else:
-                cursor.execute("UPDATE outreach_log SET outcome = ?, notes = ? WHERE id = ?", (norm_outcome, notes_arg, log_id))
-            if not is_reply and reply_outcomes:
-                placeholders = ",".join("?" for _ in reply_outcomes)
-                cursor.execute(
-                    f"UPDATE outreach_log SET outcome = ? WHERE lead_id = ? AND LOWER(channel) = ? AND LOWER(COALESCE(outcome, 'sent')) IN ({placeholders})",
-                    (norm_outcome, lead_id, norm_channel, *sorted(reply_outcomes)),
-                )
-            curr_stage = (lead_row["deal_stage"] or "").strip().lower()
-            resolved_next_fu = lead_row["next_followup_at"]
-            new_stage = curr_stage or "contacted"
-            if is_reply:
-                new_stage = "replied" if curr_stage in {"", "contacted"} else curr_stage
-                if curr_stage not in terminal_stages:
-                    resolved_next_fu = None
-            elif curr_stage == "replied" and reply_outcomes:
-                placeholders = ",".join("?" for _ in reply_outcomes)
-                if cursor.execute(
-                    f"SELECT 1 FROM outreach_log WHERE lead_id = ? AND LOWER(COALESCE(outcome, 'sent')) IN ({placeholders}) LIMIT 1",
-                    (lead_id, *sorted(reply_outcomes)),
-                ).fetchone() is None:
-                    new_stage = "contacted"
-            cursor.execute(
-                "UPDATE leads SET status = 'contacted', deal_stage = ?, next_followup_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (new_stage, resolved_next_fu, lead_id),
-            )
-            return log_id
-    finally:
-        conn.close()
+        curr_stage = (lead_row["deal_stage"] or "").strip().lower()
+        new_stage = curr_stage or "contacted"
+        if is_reply:
+            new_stage = "replied" if curr_stage in {"", "contacted"} else curr_stage
+        elif curr_stage == "replied" and reply_outcomes:
+            placeholders = ",".join("?" for _ in reply_outcomes)
+            if conn.execute(
+                f"SELECT 1 FROM outreach_log WHERE lead_id = ? AND LOWER(COALESCE(outcome, 'sent')) IN ({placeholders}) LIMIT 1",
+                (lead_id, *sorted(reply_outcomes)),
+            ).fetchone() is None:
+                new_stage = "contacted"
+        conn.execute(
+            "UPDATE leads SET status = 'contacted', deal_stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (new_stage, lead_id),
+        )
+        return log_id
 
 
 def _db_delete_outreach_log(log_id: int, db_path: Optional[str] = None) -> bool:
-    conn = database.get_connection(db_path)
-    try:
-        with conn:
-            return conn.execute("DELETE FROM outreach_log WHERE id = ?", (log_id,)).rowcount > 0
-    finally:
-        conn.close()
-
-
-def _db_get_leads_master(
-    status: Optional[str] = None, search: Optional[str] = None, channel: Optional[str] = None,
-    flaw_type: Optional[str] = None, min_rating: Optional[float] = None, deal_tier: Optional[str] = None,
-    owner_filter: Optional[str] = None, current_operator: Optional[str] = None,
-    limit: int = 50, offset: int = 0, db_path: Optional[str] = None,
-):
-    conn = database.get_connection(db_path)
-    try:
-        cursor = conn.cursor()
-        where_clauses, params = [], []
-        if status and status.lower() != "all":
-            where_clauses.append("status = ?")
-            params.append(status.lower())
-        if search and search.strip():
-            raw_s = search.strip()
-            term = f"%{raw_s}%"
-            id_check = ""
-            if raw_s.lstrip("#").isdigit():
-                id_check = "id = ? OR "
-                params.append(int(raw_s.lstrip("#")))
-            where_clauses.append(
-                f"({id_check}business_name LIKE ? OR city LIKE ? OR clean_domain LIKE ? OR website_url LIKE ? OR clean_phone LIKE ? OR phone LIKE ? OR niche LIKE ? OR dm_name LIKE ? OR dm_email LIKE ? OR generic_email LIKE ? OR status_reason LIKE ? OR audit_json LIKE ?)"
-            )
-            params.extend([term] * 12)
-        if channel and channel.lower() != "all":
-            ch = channel.lower()
-            if ch == "whatsapp":
-                where_clauses.append("(whatsapp_url IS NOT NULL AND whatsapp_url != '')")
-            elif ch == "phone":
-                where_clauses.append("(clean_phone IS NOT NULL AND clean_phone != '')")
-            elif ch == "email":
-                where_clauses.append("(dm_email IS NOT NULL AND dm_email != '' OR generic_email IS NOT NULL AND generic_email != '')")
-            elif ch == "form":
-                where_clauses.append("(form_url IS NOT NULL AND form_url != '')")
-        if flaw_type and flaw_type.lower() != "all":
-            flaw_term = f"%{flaw_type.strip().lower()}%"
-            where_clauses.append("(audit_json LIKE ? OR status_reason LIKE ?)")
-            params.extend([flaw_term, flaw_term])
-        if min_rating and min_rating > 0:
-            where_clauses.append("rating >= ?")
-            params.append(min_rating)
-        if deal_tier and deal_tier.strip().lower() in _VALID_DEAL_TIERS:
-            where_clauses.append("deal_tier = ?")
-            params.append(deal_tier.strip().lower())
-        owner_sql, owner_params = _db_build_owner_filter_clause(owner_filter, current_operator)
-        if owner_sql:
-            where_clauses.append(owner_sql)
-            params.extend(owner_params)
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        total_count = cursor.execute(f"SELECT COUNT(*) as total FROM leads {where_sql}", params).fetchone()["total"]
-        rows = cursor.execute(f"SELECT * FROM leads {where_sql} ORDER BY priority_score DESC, updated_at DESC LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
-        return [dict(row) for row in rows], total_count
-    finally:
-        conn.close()
-
-
-def _db_get_channel_last_strategy(lead_id: int, channel: str, db_path: Optional[str] = None) -> Optional[str]:
-    conn = database.get_connection(db_path)
-    try:
-        rows = conn.execute(
-            "SELECT message_sent FROM outreach_log WHERE lead_id = ? AND LOWER(channel) = LOWER(?) ORDER BY sent_at DESC, id DESC",
-            (lead_id, channel),
-        ).fetchall()
-        for row in rows:
-            strategy = _db_extract_strategy_from_message(row["message_sent"])
-            if strategy:
-                return strategy
-        return None
-    finally:
-        conn.close()
+    with _db_conn(db_path, commit=True) as conn:
+        return conn.execute("DELETE FROM outreach_log WHERE id = ?", (log_id,)).rowcount > 0
 
 
 def _db_get_lead_channel_statuses(lead_id: int, cfg: Optional[Dict[str, Any]] = None, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     reply_set = _db_get_reply_outcomes_set(cfg)
-    conn = database.get_connection(db_path)
-    try:
+    with _db_conn(db_path) as conn:
         return database.get_contacted_channels_map(conn.cursor(), [lead_id], reply_outcomes=reply_set).get(lead_id, [])
-    finally:
-        conn.close()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -630,22 +491,15 @@ def _apply_workspace_cookie_if_requested(response: Any, request: Request, active
 
 
 def _check_wal_mode(db_path: str) -> bool:
-    conn = None
     try:
-        conn = database.get_connection(db_path)
-        row = conn.execute("PRAGMA journal_mode;").fetchone()
-        if row:
-            mode = str(row[0] if not isinstance(row, dict) else next(iter(row.values()))).strip().lower()
-            return mode == "wal"
-        return False
+        with _db_conn(db_path) as conn:
+            row = conn.execute("PRAGMA journal_mode;").fetchone()
+            if row:
+                mode = str(row[0] if not isinstance(row, dict) else next(iter(row.values()))).strip().lower()
+                return mode == "wal"
     except Exception:
-        return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        pass
+    return False
 
 
 def _workspace_template_context(
@@ -683,70 +537,37 @@ def _workspace_template_context(
     return ctx
 
 
+def _load_audit_dict(lead: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    return _safe_parse_json_dict((lead or {}).get("audit_json"))
+
+
 def _reclassify_after_contact_edit(lead: Dict[str, Any], cfg: Dict[str, Any], db_path: str) -> Dict[str, Any]:
-    """
-    Reclassifies a lead after contact information is edited or added.
-    Runs ONLY when the lead has completed audit and status is in ('missing_info', 'outreach_ready').
-    Syncs current contact keys to audit_data to avoid resurrecting stale values.
-    """
+    """Reclassifies a lead cleanly after contact info changes when audit_completed and pending."""
     if not lead:
         return lead
-    audit_raw = lead.get("audit_json")
-    if audit_raw and isinstance(audit_raw, str):
-        try:
-            audit_data = json.loads(audit_raw)
-        except Exception:
-            audit_data = {}
-    elif isinstance(audit_raw, dict):
-        audit_data = dict(audit_raw)
-    else:
-        audit_data = {}
-
+    audit_data = _load_audit_dict(lead)
     if not (audit_data.get("audit_completed") and lead.get("status") in ("missing_info", "outreach_ready")):
         return lead
-
-    sync_keys = [
-        "dm_name", "dm_title", "dm_email", "dm_linkedin",
-        "generic_email", "facebook_url", "instagram_url",
-        "whatsapp_url", "form_url", "line_type"
-    ]
-    for k in sync_keys:
+    for k in ("dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "facebook_url", "instagram_url", "whatsapp_url", "form_url", "line_type"):
         audit_data[k] = lead.get(k)
-
     new_status, new_reason, new_score = v4_classifier.classify_lead_v4(lead, audit_data, cfg)
     database.update_lead_audit(lead["id"], audit_data, new_status, new_reason, new_score, db_path=db_path)
     return database.get_lead_by_id(lead["id"], db_path=db_path) or lead
 
 
 def _attach_drawer_defaults(lead_dict: Optional[Dict[str, Any]], history: list) -> Optional[Dict[str, Any]]:
-    """
-    Populates last_channel, status, and last_outcome defaults on unpacked lead dictionary
-    for the Slide-Over Drawer Status Manager.
-    """
+    """Populates last_channel, status, and last_outcome defaults for the Slide-Over Drawer."""
     if not lead_dict:
         return None
     if history:
         lead_dict["last_channel"] = (history[0].get("channel") or "").lower()
         lead_dict["last_outcome"] = (history[0].get("outcome") or "sent").lower()
-        cfg_obj = load_config()
-        reply_set = _db_get_reply_outcomes_set(cfg_obj)
+        reply_set = _db_get_reply_outcomes_set(load_config())
         lead_dict["contacted_channels"] = _derive_channel_statuses_from_history(history, reply_set)
     else:
         lead_dict["last_outcome"] = "sent"
-        if lead_dict.get("whatsapp_url"):
-            ch = "whatsapp"
-        elif lead_dict.get("dm_email") or lead_dict.get("generic_email"):
-            ch = "email"
-        elif lead_dict.get("clean_phone") or lead_dict.get("phone"):
-            ch = "phone"
-        elif lead_dict.get("form_url"):
-            ch = "form"
-        elif lead_dict.get("facebook_url"):
-            ch = "facebook"
-        else:
-            ch = "whatsapp"
-        lead_dict["last_channel"] = ch
         lead_dict.setdefault("contacted_channels", [])
+        lead_dict["last_channel"] = _resolve_default_deal_channel(lead_dict)
     lead_dict["default_deal_channel"] = _resolve_default_deal_channel(lead_dict)
     return lead_dict
 
@@ -807,38 +628,11 @@ def format_external_url(url: Optional[str]) -> str:
 
 templates.env.filters["external_url"] = format_external_url
 
-VALID_DEAL_TIERS = {"tier_1_rebuild", "tier_2_patch_only", "disqualified"}
-
 _AD_PLATFORM_LABELS = {
     "google_ads": "Google Ads",
     "meta_pixel": "Meta Pixel",
     "bing_ads": "Bing Ads",
     "tiktok_pixel": "TikTok Pixel",
-}
-_DEAL_TIER_LABELS = {
-    "tier_1_rebuild": "Tier 1 Rebuild",
-    "tier_2_patch_only": "Tier 2 Patch",
-    "disqualified": "Disqualified",
-}
-_MATURITY_LABELS = {
-    "established_defense": "Established Defense",
-    "growth_stage": "Growth Stage",
-    "early_stage": "Early Stage",
-}
-_DEAL_STAGE_LABELS = {
-    "contacted": "Contacted",
-    "replied": "Replied",
-    "mockup_sent": "Mockup Sent",
-    "call_booked": "Call Booked",
-    "closed_won": "Closed Won",
-    "closed_lost": "Closed Lost",
-}
-_STRATEGY_LABELS = {
-    "ai_vision": "AI Vision",
-    "ai_text": "AI Text",
-    "v2_template": "v2 Template",
-    "manual": "Manual",
-    "unspecified": "Unspecified",
 }
 _CHANNEL_LABELS = {
     "whatsapp": "WhatsApp",
@@ -899,12 +693,7 @@ _V4_CONFIDENCE_LABELS: Dict[str, str] = {
     "low_unverified": "Unverified",
 }
 VALID_V4_LANES = tuple(_V4_LANE_LABELS.keys())
-_V4_ACTIVE_ORDER_LANES = {
-    "active_v4",
-    "lane_prime_rebuild",
-    "lane_conversion_fix",
-    "lane_no_site_or_broken",
-}
+_V4_ACTIVE_ORDER_LANES = {"lane_prime_rebuild", "lane_conversion_fix", "lane_no_site_or_broken"}
 _V4_SMART_ORDER_SQL = (
     "COALESCE(deal_opportunity_score, 0) DESC, "
     "CASE fault_confidence WHEN 'high_verified' THEN 3 WHEN 'medium_partial' THEN 2 ELSE 1 END DESC, "
@@ -930,9 +719,7 @@ def _safe_parse_json_dict(value: Any) -> Dict[str, Any]:
 
 def _normalize_v4_lane_param(lane: Optional[str]) -> str:
     norm = str(lane or "").strip().lower()
-    if norm == "active_v4" or norm in _V4_LANE_LABELS:
-        return norm
-    return "all"
+    return norm if norm in _V4_LANE_LABELS else "all"
 
 
 def _hydrate_v4_lead_context(
@@ -1035,8 +822,7 @@ def _query_v4_lane_and_diagnosis_counts(
     country_where = f" AND {_country_sql_expr()} = ?" if c_filter in {"US", "IN"} else ""
     country_params: Tuple[Any, ...] = (c_filter,) if c_filter in {"US", "IN"} else ()
 
-    conn = database.get_connection(db_path)
-    try:
+    with _db_conn(db_path) as conn:
         for row in conn.execute(
             f"""
             SELECT TRIM(lead_lane) AS lane, COUNT(*) AS cnt
@@ -1061,17 +847,8 @@ def _query_v4_lane_and_diagnosis_counts(
             dk = str(row["diag"] or "").strip()
             if dk:
                 diag_counts[dk] = int(row["cnt"] or 0)
-    finally:
-        conn.close()
 
-    lane_counts["active_v4"] = lane_counts["lane_prime_rebuild"] + lane_counts["lane_conversion_fix"]
-    lane_counts["all"] = (
-        lane_counts["lane_prime_rebuild"]
-        + lane_counts["lane_conversion_fix"]
-        + lane_counts["lane_no_site_or_broken"]
-        + lane_counts["lane_quarantine_blocked"]
-        + lane_counts["lane_skip_modern_or_locked"]
-    )
+    lane_counts["all"] = sum(lane_counts[k] for k in VALID_V4_LANES)
     return {"lane_counts": lane_counts, "diagnosis_counts": diag_counts}
 
 
@@ -1086,16 +863,12 @@ def _query_v4_queue_leads(
     where_clauses: List[str] = [f"COALESCE(LOWER(status), '') NOT IN {_V4_TERMINAL_CONTACTED_SQL}"]
     params: List[Any] = []
 
-    if lane == "active_v4":
-        where_clauses.append("lead_lane IN ('lane_prime_rebuild', 'lane_conversion_fix')")
-    elif lane in _V4_LANE_LABELS:
+    if lane in _V4_LANE_LABELS:
         where_clauses.append("lead_lane = ?")
         params.append(lane)
-
     if diagnosis:
         where_clauses.append("opportunity_diagnosis = ?")
         params.append(diagnosis)
-
     c_filter = _normalize_country_filter(country)
     if c_filter in {"US", "IN"}:
         where_clauses.append(f"{_country_sql_expr()} = ?")
@@ -1107,15 +880,12 @@ def _query_v4_queue_leads(
         else "COALESCE(deal_opportunity_score, priority_score, 0) DESC, updated_at DESC"
     )
     limit_val = max(int(daily_size or 80), 200)
-    conn = database.get_connection(db_path)
-    try:
+    with _db_conn(db_path) as conn:
         rows = conn.execute(
             f"SELECT * FROM leads WHERE {' AND '.join(where_clauses)} ORDER BY {order_sql} LIMIT ?",
             (*params, limit_val),
         ).fetchall()
         return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
 def get_ai_pitch_controls(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1165,24 +935,10 @@ def _record_v4_outreach_hook(
 
 def is_sqlite_wal_active() -> bool:
     """Checks whether the configured SQLite database is currently active in WAL mode."""
-    conn = None
     try:
-        cfg = load_config()
-        db_path = get_db_path(cfg)
-        conn = database.get_connection(db_path)
-        row = conn.execute("PRAGMA journal_mode;").fetchone()
-        if row:
-            mode = str(row[0] if not isinstance(row, dict) else next(iter(row.values()))).strip().lower()
-            return mode == "wal"
-        return False
+        return _check_wal_mode(get_db_path(load_config()))
     except Exception:
         return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
 
 templates.env.globals["is_sqlite_wal_active"] = is_sqlite_wal_active
@@ -1480,21 +1236,8 @@ _NON_BUSINESS_HOSTS = {
 
 
 def parse_ad_platforms(ad_signals_json: Any) -> List[Dict[str, str]]:
-    """Safely extracts detected ad platform entries [{'key': ..., 'label': ...}] from ad_signals_json."""
-    if not ad_signals_json:
-        return []
-    data: Any = ad_signals_json
-    if isinstance(ad_signals_json, str):
-        s = ad_signals_json.strip()
-        if not s:
-            return []
-        try:
-            data = json.loads(s)
-        except Exception:
-            return []
-    if not isinstance(data, dict):
-        return []
-
+    """Extracts detected ad platform entries [{'key': ..., 'label': ...}] from ad_signals_json."""
+    data = _safe_parse_json_dict(ad_signals_json)
     raw_platforms = data.get("platforms")
     if not isinstance(raw_platforms, list):
         signals = data.get("signals")
@@ -1507,87 +1250,22 @@ def parse_ad_platforms(ad_signals_json: Any) -> List[Dict[str, str]]:
         if not key or key in seen:
             continue
         seen.add(key)
-        out.append({
-            "key": key,
-            "label": _AD_PLATFORM_LABELS.get(key, key.replace("_", " ").title()),
-        })
+        out.append({"key": key, "label": _AD_PLATFORM_LABELS.get(key, key.replace("_", " ").title())})
     return out
 
 
 def parse_audit_receipts(audit_receipts_json: Any) -> List[str]:
-    """Safely extracts factual 1-line receipt strings from audit_receipts_json."""
-    if not audit_receipts_json:
-        return []
-    data: Any = audit_receipts_json
-    if isinstance(audit_receipts_json, str):
-        s = audit_receipts_json.strip()
-        if not s:
-            return []
-        try:
-            data = json.loads(s)
-        except Exception:
-            return []
-    if not isinstance(data, dict):
-        return []
-
-    receipts = data.get("receipts")
+    """Extracts factual 1-line receipt strings from audit_receipts_json."""
+    receipts = _safe_parse_json_dict(audit_receipts_json).get("receipts")
     if not isinstance(receipts, list):
         return []
     return [" ".join(str(r).split()).strip() for r in receipts if str(r).strip()]
 
 
-def parse_review_highlights(raw_val: Any) -> Optional[Dict[str, Any]]:
-    """Safely deserializes structured review highlights JSON into praised/pain themes and snippets."""
-    if not raw_val:
-        return None
-    data: Any = raw_val
-    if isinstance(raw_val, str):
-        s = raw_val.strip()
-        if not s:
-            return None
-        try:
-            data = json.loads(s)
-        except Exception:
-            return None
-    if not isinstance(data, dict):
-        return None
-
-    def _clean(key: str) -> List[str]:
-        items = data.get(key)
-        if not isinstance(items, list):
-            return []
-        return [" ".join(str(x).split()).strip() for x in items if str(x).strip()]
-
-    snippets = _clean("snippets")
-    praised = _clean("praised_themes")
-    pain = _clean("pain_themes")
-    if not snippets and not praised and not pain:
-        return None
-    return {
-        "snippets": snippets,
-        "praised_themes": praised,
-        "pain_themes": pain,
-        "praised_labels": [t.replace("_", " ").title() for t in praised],
-        "pain_labels": [t.replace("_", " ").title() for t in pain],
-    }
-
-
 def parse_ai_pitches(ai_pitches_json: Any) -> Optional[Dict[str, Any]]:
-    """Safely deserializes cached Gemini AI pitch JSON payload, returning None if missing or invalid."""
-    if not ai_pitches_json:
-        return None
-    data: Any = ai_pitches_json
-    if isinstance(ai_pitches_json, str):
-        s = ai_pitches_json.strip()
-        if not s:
-            return None
-        try:
-            data = json.loads(s)
-        except Exception:
-            return None
-    if not isinstance(data, dict) or not isinstance(data.get("pitches"), dict):
-        return None
-    return data
+    """Deserializes cached Gemini AI pitch JSON payload, returning None if missing or invalid."""
+    data = _safe_parse_json_dict(ai_pitches_json)
+    return data if isinstance(data.get("pitches"), dict) else None
 
 
 def extract_clean_root_domain(
@@ -1731,147 +1409,77 @@ def unpack_audit(
     db_path: Optional[str] = None,
     screenshot_dir: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Helper to deserialize audit_json into a Python dict for Jinja2 templates."""
+    """Deserializes JSON fields and hydrates active v4 lead view-model context for Jinja2 templates."""
     if not lead:
         return None
+    cfg = load_config()
     lead_copy = dict(lead)
-    audit_raw = lead_copy.get("audit_json")
-    if audit_raw and isinstance(audit_raw, str):
-        try:
-            lead_copy["audit"] = json.loads(audit_raw)
-        except Exception:
-            lead_copy["audit"] = {}
-    elif isinstance(audit_raw, dict):
-        lead_copy["audit"] = audit_raw
-    else:
-        lead_copy["audit"] = {}
+    lead_copy["audit"] = _load_audit_dict(lead_copy)
 
-    # Normalize website URL with https:// if scheme is missing
     site = lead_copy.get("website_url")
     if site and isinstance(site, str) and site.strip() and site.strip().lower() != "none":
-        s = site.strip()
-        if not (s.startswith("http://") or s.startswith("https://")):
-            lead_copy["website_url"] = f"https://{s}"
+        lead_copy["website_url"] = format_external_url(site)
 
-    # Parse AI pitches before building WhatsApp launch URL
     lead_copy["ai_pitches"] = parse_ai_pitches(lead_copy.get("ai_pitches_json"))
 
-    # On-demand calculation only: resolve WhatsApp digits/launch URL without legacy v2 slots
     if include_pitches:
         digits = extract_phone_digits(lead_copy)
         lead_copy["pitches"] = {"digits": digits} if digits else None
-        lead_copy["recommended_pitch"] = None
-
-        # Prefer AI-generated Initial DM / SMS for WhatsApp launch when already generated
-        ai_dm_sms = (
-            ((lead_copy.get("ai_pitches") or {}).get("pitches") or {}).get("initial_dm_sms") or ""
-        ).strip()
+        ai_dm_sms = (((lead_copy.get("ai_pitches") or {}).get("pitches") or {}).get("initial_dm_sms") or "").strip()
         if ai_dm_sms and digits:
             lead_copy["whatsapp_launch_url"] = f"https://wa.me/{digits}?text={quote(ai_dm_sms)}"
         elif digits:
             det_dm = ""
             try:
-                v4_det = v4_outreach.generate_v4_outreach(
-                    lead_copy,
-                    load_config(),
-                    require_contact=False,
-                    use_ai=False,
-                )
+                v4_det = v4_outreach.generate_v4_outreach(lead_copy, cfg, require_contact=False, use_ai=False)
                 det_dm = str(((v4_det.get("pitch") or {}).get("initial_dm_sms")) or "").strip()
             except Exception:
                 det_dm = ""
-            lead_copy["whatsapp_launch_url"] = (
-                f"https://wa.me/{digits}?text={quote(det_dm)}" if det_dm else f"https://wa.me/{digits}"
-            )
+            lead_copy["whatsapp_launch_url"] = f"https://wa.me/{digits}?text={quote(det_dm)}" if det_dm else f"https://wa.me/{digits}"
         else:
             lead_copy["whatsapp_launch_url"] = None
     else:
         lead_copy["pitches"] = None
-        lead_copy["recommended_pitch"] = None
         lead_copy["whatsapp_launch_url"] = None
 
-    # Only assign verified on-site WhatsApp URL if present and not explicitly removed
-    audit_dict = lead_copy.get("audit") or {}
+    audit_dict = lead_copy["audit"]
     wa_url = lead_copy.get("whatsapp_url")
-    if not wa_url:
-        if (
-            audit_dict.get("whatsapp_source") != "removed"
-            and bool(audit_dict.get("is_whatsapp_active"))
-            and audit_dict.get("whatsapp_url")
-        ):
+    if not wa_url and audit_dict.get("whatsapp_source") != "removed":
+        if audit_dict.get("is_whatsapp_active") and audit_dict.get("whatsapp_url"):
             wa_url = audit_dict.get("whatsapp_url")
-        elif audit_dict.get("whatsapp_source") != "removed":
+        else:
             wa_url = v4_classifier.extract_indian_whatsapp_url(lead_copy)
+    lead_copy["whatsapp_url"] = wa_url or None
+    lead_copy["has_whatsapp"] = bool(wa_url or lead_copy.get("whatsapp_launch_url"))
 
-    if wa_url:
-        lead_copy["whatsapp_url"] = wa_url
-        lead_copy["has_whatsapp"] = True
-    else:
-        lead_copy["whatsapp_url"] = None
-        lead_copy["has_whatsapp"] = bool(lead_copy.get("whatsapp_launch_url"))
-
-    # Outreach history resolution
     if include_history is None:
         include_history = include_pitches
-
-    if include_history:
-        if "id" in lead_copy and not lead_copy.get("history"):
-            try:
-                resolved_db = db_path if db_path is not None else get_db_path(load_config())
-                lead_copy["history"] = database.get_lead_outreach_history(lead_copy["id"], db_path=resolved_db)
-            except Exception:
-                lead_copy["history"] = []
-    else:
-        if "history" not in lead_copy:
+    if include_history and "id" in lead_copy and not lead_copy.get("history"):
+        try:
+            lead_copy["history"] = database.get_lead_outreach_history(lead_copy["id"], db_path=db_path or get_db_path(cfg))
+        except Exception:
             lead_copy["history"] = []
+    else:
+        lead_copy.setdefault("history", [])
 
-    # v3 Cockpit View-Model Enrichment (safe defaults for legacy v2 NULL rows)
-    cfg = load_config()
     default_country = cfg.get("app", {}).get("target_country", "US")
     ad_platforms = parse_ad_platforms(lead_copy.get("ad_signals_json"))
-    if int(lead_copy.get("maps_sponsored") or 0) == 1 and not any(
-        p.get("key") == "maps_sponsored" for p in ad_platforms
-    ):
+    if int(lead_copy.get("maps_sponsored") or 0) == 1 and not any(p.get("key") == "maps_sponsored" for p in ad_platforms):
         ad_platforms.append({"key": "maps_sponsored", "label": "Google Maps Ads"})
     lead_copy["ad_platforms"] = ad_platforms
     lead_copy["audit_receipts"] = parse_audit_receipts(lead_copy.get("audit_receipts_json"))
     lead_copy["ad_proof_urls"] = build_ad_proof_urls(lead_copy, default_country=default_country)
-    lead_copy["review_highlights"] = parse_review_highlights(lead_copy.get("review_highlights_json"))
     lead_copy["has_screenshot"] = resolve_lead_screenshot_file(lead_copy, cfg, active_screenshot_dir=screenshot_dir) is not None
-    dt_raw = (lead_copy.get("deal_tier") or "").strip().lower()
-    lead_copy["deal_tier_label"] = _DEAL_TIER_LABELS.get(dt_raw) if dt_raw else None
-    ms_raw = (lead_copy.get("maturity_segment") or "").strip().lower()
-    lead_copy["maturity_label"] = _MATURITY_LABELS.get(ms_raw) if ms_raw else None
-    ds_raw = (lead_copy.get("deal_stage") or "").strip().lower()
-    lead_copy["deal_stage_label"] = _DEAL_STAGE_LABELS.get(ds_raw) if ds_raw else None
-    next_fu = (lead_copy.get("next_followup_at") or "").strip()
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    lead_copy["is_followup_due"] = bool(
-        next_fu and ds_raw not in {"closed_won", "closed_lost"} and next_fu[:10] <= today_str
-    )
-    raw_vb = lead_copy.get("visual_breakdown_json")
-    vb_parsed = None
-    if isinstance(raw_vb, dict):
-        vb_parsed = raw_vb
-    elif isinstance(raw_vb, str) and raw_vb.strip():
-        try:
-            cand = json.loads(raw_vb)
-            if isinstance(cand, dict):
-                vb_parsed = cand
-        except Exception:
-            vb_parsed = None
-    lead_copy["visual_breakdown"] = vb_parsed
+    vb_parsed = _safe_parse_json_dict(lead_copy.get("visual_breakdown_json"))
+    lead_copy["visual_breakdown"] = vb_parsed or None
     lead_copy["lead_emails"] = collect_lead_emails(lead_copy, cfg.get("v3_email_sender"))
 
     reply_outcomes = _db_get_reply_outcomes_set(cfg)
-    if "contacted_channels" not in lead_copy or lead_copy.get("contacted_channels") is None:
+    if not lead_copy.get("contacted_channels"):
         if lead_copy.get("history"):
             lead_copy["contacted_channels"] = _derive_channel_statuses_from_history(lead_copy["history"], reply_outcomes)
         elif include_history and "id" in lead_copy:
-            resolved_db = db_path if db_path is not None else get_db_path(cfg)
-            lead_copy["contacted_channels"] = _db_get_lead_channel_statuses(
-                lead_copy["id"], cfg=cfg, db_path=resolved_db
-            )
+            lead_copy["contacted_channels"] = _db_get_lead_channel_statuses(lead_copy["id"], cfg=cfg, db_path=db_path or get_db_path(cfg))
         else:
             lead_copy["contacted_channels"] = []
 
@@ -1879,178 +1487,81 @@ def unpack_audit(
     return _hydrate_v4_lead_context(lead_copy, cfg=cfg)
 
 
-def _get_30day_industries(cfg: Dict[str, Any]) -> List[Dict[str, str]]:
-    reg = workspaces.get_industries_registry(cfg)
-    if reg:
-        return [
-            {
-                "industry_key": key,
-                "label": str(spec.get("label") or key).strip(),
-                "country_code": str(spec.get("country_code") or "").strip().upper(),
-            }
-            for key, spec in reg.items()
-        ]
-    industries = ((cfg or {}).get("test_30day") or {}).get("industries") or []
-    out: List[Dict[str, str]] = []
-    for entry in industries:
-        if isinstance(entry, dict) and entry.get("industry_key"):
-            out.append({
-                "industry_key": str(entry["industry_key"]).strip(),
-                "label": str(entry.get("label") or entry["industry_key"]).strip(),
-                "country_code": str(entry.get("country_code") or "").strip().upper(),
-            })
-    return out
-
-
-def _get_filtered_30day_leads_master(
+def _query_leads_master(
+    *,
     db_path: str,
-    status: Optional[str],
-    search: Optional[str],
-    channel: Optional[str],
-    flaw_type: Optional[str],
-    min_rating: Optional[float],
-    deal_tier: Optional[str],
-    top10_only: bool,
-    industry_key: str,
-    limit: int,
-    offset: int,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
     lane: Optional[str] = "all",
     diagnosis: Optional[str] = None,
     country: Optional[str] = "ALL",
+    limit: int = 50,
+    offset: int = 0,
 ) -> tuple:
-    conn = database.get_connection(db_path)
-    try:
-        where_clauses: List[str] = []
-        params: List[Any] = []
+    where_clauses: List[str] = []
+    params: List[Any] = []
+    active_lane = _normalize_v4_lane_param(lane)
+    diag_clean = str(diagnosis or "").strip()
+    c_filter = _normalize_country_filter(country)
 
-        active_lane = _normalize_v4_lane_param(lane)
-        diag_clean = str(diagnosis or "").strip()
-        c_filter = _normalize_country_filter(country)
-
-        st_norm = (status or "all").strip().lower()
-        if st_norm != "all":
-            where_clauses.append("status = ?")
-            params.append(st_norm)
-        elif active_lane == "all" and not diag_clean and (top10_only or (industry_key and industry_key != "all")):
-            where_clauses.append("COALESCE(status, '') NOT IN ('deprioritized_cutoff', 'backup')")
-
-        if c_filter in {"US", "IN"}:
-            where_clauses.append(f"{_country_sql_expr()} = ?")
-            params.append(c_filter)
-
-        if active_lane == "active_v4":
-            where_clauses.append("lead_lane IN ('lane_prime_rebuild', 'lane_conversion_fix')")
-        elif active_lane in _V4_LANE_LABELS:
-            where_clauses.append("lead_lane = ?")
-            params.append(active_lane)
-
-        if diag_clean:
-            where_clauses.append("opportunity_diagnosis = ?")
-            params.append(diag_clean)
-
-        if top10_only:
-            where_clauses.append("COALESCE(is_top10_selected, 0) = 1")
-
-        if industry_key and industry_key != "all":
-            where_clauses.append("industry_key = ?")
-            params.append(industry_key)
-
-        if search and search.strip():
-            raw_s = search.strip()
-            term = f"%{raw_s}%"
-            id_check = ""
-            if raw_s.lstrip("#").isdigit():
-                id_check = "id = ? OR "
-                params.append(int(raw_s.lstrip("#")))
-            where_clauses.append(
-                f"({id_check}business_name LIKE ? OR city LIKE ? OR clean_domain LIKE ? OR website_url LIKE ? "
-                "OR clean_phone LIKE ? OR phone LIKE ? OR niche LIKE ? OR dm_name LIKE ? "
-                "OR dm_email LIKE ? OR generic_email LIKE ? OR status_reason LIKE ? OR audit_json LIKE ?)"
-            )
-            params.extend([term] * 12)
-
-        if channel and channel.lower() != "all":
-            ch = channel.lower()
-            if ch == "whatsapp":
-                where_clauses.append("(whatsapp_url IS NOT NULL AND whatsapp_url != '')")
-            elif ch == "phone":
-                where_clauses.append("(clean_phone IS NOT NULL AND clean_phone != '')")
-            elif ch == "email":
-                where_clauses.append("((dm_email IS NOT NULL AND dm_email != '') OR (generic_email IS NOT NULL AND generic_email != ''))")
-            elif ch == "form":
-                where_clauses.append("(form_url IS NOT NULL AND form_url != '')")
-
-        if flaw_type and flaw_type.lower() != "all":
-            ft = f"%{flaw_type.strip().lower()}%"
-            where_clauses.append("(audit_json LIKE ? OR status_reason LIKE ?)")
-            params.extend([ft, ft])
-
-        if min_rating and min_rating > 0:
-            where_clauses.append("rating >= ?")
-            params.append(min_rating)
-
-        if deal_tier and deal_tier.strip().lower() in VALID_DEAL_TIERS:
-            where_clauses.append("deal_tier = ?")
-            params.append(deal_tier.strip().lower())
-
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        order_sql = (
-            _V4_SMART_ORDER_SQL
-            if active_lane in _V4_ACTIVE_ORDER_LANES
-            else "priority_score DESC, updated_at DESC"
+    st_norm = (status or "all").strip().lower()
+    if st_norm != "all":
+        where_clauses.append("status = ?")
+        params.append(st_norm)
+    if c_filter in {"US", "IN"}:
+        where_clauses.append(f"{_country_sql_expr()} = ?")
+        params.append(c_filter)
+    if active_lane in _V4_LANE_LABELS:
+        where_clauses.append("lead_lane = ?")
+        params.append(active_lane)
+    if diag_clean:
+        where_clauses.append("opportunity_diagnosis = ?")
+        params.append(diag_clean)
+    if search and search.strip():
+        raw_s = search.strip()
+        term = f"%{raw_s}%"
+        id_check = ""
+        if raw_s.lstrip("#").isdigit():
+            id_check = "id = ? OR "
+            params.append(int(raw_s.lstrip("#")))
+        where_clauses.append(
+            f"({id_check}business_name LIKE ? OR city LIKE ? OR clean_domain LIKE ? OR website_url LIKE ? "
+            "OR clean_phone LIKE ? OR phone LIKE ? OR niche LIKE ? OR dm_name LIKE ? "
+            "OR dm_email LIKE ? OR generic_email LIKE ? OR status_reason LIKE ? OR audit_json LIKE ?)"
         )
+        params.extend([term] * 12)
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    order_sql = _V4_SMART_ORDER_SQL if active_lane in _V4_ACTIVE_ORDER_LANES else "priority_score DESC, updated_at DESC"
+    with _db_conn(db_path) as conn:
         total_count = conn.execute(f"SELECT COUNT(*) AS total FROM leads {where_sql}", params).fetchone()["total"]
-        rows = conn.execute(
-            f"SELECT * FROM leads {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
-            (*params, limit, offset),
-        ).fetchall()
+        rows = conn.execute(f"SELECT * FROM leads {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
         return [dict(r) for r in rows], total_count
-    finally:
-        conn.close()
 
 
 @app.get("/", response_class=HTMLResponse)
 async def get_daily_queue_view(
     request: Request,
     lead_id: Optional[int] = None,
-    view: Optional[str] = "split",
-    search: Optional[str] = None,
-    deal_tier: Optional[str] = "all",
-    top10: Optional[str] = None,
-    top_n: Optional[str] = None,
-    industry: Optional[str] = "all",
     lane: Optional[str] = "all",
     diagnosis: Optional[str] = None,
     country: Optional[str] = "ALL",
 ):
-    """Renders the Daily Verification Cockpit with split-view and all-cards grid support."""
+    """Renders the Daily Verification Cockpit in Split Workspace mode."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
-    db_path = active_ws["db_path"]
-    shot_dir = active_ws["screenshot_dir"]
+    db_path, shot_dir = active_ws["db_path"], active_ws["screenshot_dir"]
     daily_size = get_daily_queue_size(cfg)
-    t30_industries = _get_30day_industries(cfg)
-    valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
-
     active_lane = _normalize_v4_lane_param(lane)
     active_diagnosis = str(diagnosis or "").strip()
     active_country = _normalize_country_filter(country)
 
-    queue_data = database.get_daily_queue(
-        daily_queue_size=daily_size,
-        db_path=db_path,
-    )
+    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
     stats = database.get_pipeline_stats(db_path=db_path)
     v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path, country=active_country)
 
     if active_lane != "all" or active_diagnosis:
-        raw_leads = _query_v4_queue_leads(
-            db_path=db_path,
-            lane=active_lane,
-            diagnosis=active_diagnosis,
-            daily_size=daily_size,
-            country=active_country,
-        )
+        raw_leads = _query_v4_queue_leads(db_path=db_path, lane=active_lane, diagnosis=active_diagnosis, daily_size=daily_size, country=active_country)
     else:
         raw_leads = queue_data.get("leads", [])
         if active_country in {"US", "IN"}:
@@ -2061,49 +1572,16 @@ async def get_daily_queue_view(
         for l in raw_leads
     ]
 
-    tier_norm = (deal_tier or "all").strip().lower()
-    active_deal_tier = tier_norm if tier_norm in VALID_DEAL_TIERS else "all"
-    if active_deal_tier in VALID_DEAL_TIERS:
-        queue_leads = [
-            l for l in queue_leads
-            if (l.get("deal_tier") or "").strip().lower() == active_deal_tier
-        ]
-
-    top10_only = (
-        str(top10 or "").strip().lower() in {"1", "true", "yes"}
-        or str(top_n or "").strip().lower() in {"1", "true", "yes"}
-    )
-    if top10_only:
-        queue_leads = [l for l in queue_leads if int(l.get("is_top10_selected") or 0) == 1]
-
-    ind_norm = (industry or "all").strip()
-    active_industry = ind_norm if ind_norm in valid_industry_keys else "all"
-    if active_industry != "all":
-        queue_leads = [l for l in queue_leads if (l.get("industry_key") or "").strip() == active_industry]
-
-    if search:
-        s_lower = search.lower().strip()
-        queue_leads = [
-            l for l in queue_leads
-            if s_lower in (l.get("business_name") or "").lower()
-            or s_lower in (l.get("city") or "").lower()
-            or s_lower in (l.get("niche") or "").lower()
-            or any(s_lower in f.lower() for f in (l.get("audit", {}).get("flaw_labels") or []))
-        ]
-
-    selected_lead = None
     selected_raw = None
     if lead_id:
-        selected_raw = next((l for l in queue_leads if l.get("id") == lead_id), None)
-        if not selected_raw:
-            selected_raw = next((l for l in raw_leads if l.get("id") == lead_id), None)
-        if not selected_raw:
-            selected_raw = database.get_lead_by_id(lead_id, db_path=db_path)
+        selected_raw = (
+            next((l for l in queue_leads if l.get("id") == lead_id), None)
+            or next((l for l in raw_leads if l.get("id") == lead_id), None)
+            or database.get_lead_by_id(lead_id, db_path=db_path)
+        )
     elif queue_leads:
         selected_raw = queue_leads[0]
-
-    if selected_raw:
-        selected_lead = unpack_audit(selected_raw, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=shot_dir)
+    selected_lead = unpack_audit(selected_raw, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=shot_dir) if selected_raw else None
 
     ctx = _workspace_template_context(
         request,
@@ -2118,12 +1596,6 @@ async def get_daily_queue_view(
             "remaining_quota": queue_data.get("remaining_quota", 0),
             "stats": stats,
             "active_nav": "queue",
-            "view_mode": "split",
-            "search": search or "",
-            "current_deal_tier": active_deal_tier,
-            "top10_only": top10_only,
-            "current_industry": active_industry,
-            "test_30day_industries": t30_industries,
             "v4_lane_counts": v4_counts_data["lane_counts"],
             "v4_diagnosis_counts": v4_counts_data["diagnosis_counts"],
             "active_lane": active_lane,
@@ -2143,51 +1615,77 @@ async def get_v4_lanes_summary(request: Request, country: Optional[str] = "ALL")
     return _query_v4_lane_and_diagnosis_counts(active_ws["db_path"], country=country)
 
 
-@app.get("/leads/{lead_id}/screenshot")
-async def get_lead_screenshot(request: Request, lead_id: int, kind: Optional[str] = "mobile"):
-    """Serves a lead's captured mobile or desktop JPEG screenshot with strict directory containment."""
+def _serve_lead_screenshot(request: Request, lead_id: int, kind: str) -> FileResponse:
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     lead = database.get_lead_by_id(lead_id, db_path=active_ws["db_path"])
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
-
-    path_field = (
-        "desktop_screenshot_path"
-        if str(kind or "").strip().lower() == "desktop"
-        else "screenshot_path"
-    )
-    shot_file = resolve_lead_screenshot_file(
-        lead,
-        cfg,
-        path_field=path_field,
-        active_screenshot_dir=active_ws["screenshot_dir"],
-    )
+    path_field = "desktop_screenshot_path" if str(kind or "").strip().lower() == "desktop" else "screenshot_path"
+    shot_file = resolve_lead_screenshot_file(lead, cfg, path_field=path_field, active_screenshot_dir=active_ws["screenshot_dir"])
     if not shot_file:
         raise HTTPException(status_code=404, detail="Screenshot not found")
-
     return FileResponse(str(shot_file), media_type="image/jpeg")
+
+
+@app.get("/leads/{lead_id}/screenshot")
+async def get_lead_screenshot(request: Request, lead_id: int, kind: Optional[str] = "mobile"):
+    """Serves a lead's captured mobile or desktop JPEG screenshot with strict directory containment."""
+    return _serve_lead_screenshot(request, lead_id, kind or "mobile")
 
 
 @app.get("/leads/{lead_id}/desktop-screenshot")
 async def get_lead_desktop_screenshot(request: Request, lead_id: int):
     """Serves a lead's captured desktop JPEG screenshot with strict directory containment."""
-    cfg = load_config()
-    active_ws = resolve_request_workspace(request, cfg)
-    lead = database.get_lead_by_id(lead_id, db_path=active_ws["db_path"])
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
+    return _serve_lead_screenshot(request, lead_id, "desktop")
 
-    shot_file = resolve_lead_screenshot_file(
-        lead,
-        cfg,
-        path_field="desktop_screenshot_path",
-        active_screenshot_dir=active_ws["screenshot_dir"],
-    )
-    if not shot_file:
-        raise HTTPException(status_code=404, detail="Desktop screenshot not found")
 
-    return FileResponse(str(shot_file), media_type="image/jpeg")
+def _render_lead_card_response(
+    request: Request,
+    lead_row: Optional[Dict[str, Any]],
+    *,
+    cfg: Dict[str, Any],
+    active_ws: Dict[str, Any],
+    is_drawer: bool = False,
+    suppress_oob_tiles: bool = False,
+    extra_ctx: Optional[Dict[str, Any]] = None,
+):
+    """Unified builder for partials/lead_card.html across Split Workspace and #lead-drawer."""
+    db_path = active_ws["db_path"]
+    shot_dir = active_ws["screenshot_dir"]
+    if is_drawer:
+        unpacked = unpack_audit(lead_row, include_pitches=True, include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+        history = database.get_lead_outreach_history(lead_row["id"], db_path=db_path) if lead_row and lead_row.get("id") else []
+        unpacked = _attach_drawer_defaults(unpacked, history)
+        ctx: Dict[str, Any] = {
+            "lead": unpacked,
+            "history": history,
+            "is_drawer": True,
+            "suppress_oob_tiles": True,
+            "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
+        }
+    else:
+        unpacked = unpack_audit(lead_row, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=shot_dir)
+        daily_size = get_daily_queue_size(cfg)
+        queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+        stats = database.get_pipeline_stats(db_path=db_path)
+        ctx = {
+            "lead": unpacked,
+            "selected_lead": unpacked,
+            "done_today": queue_data.get("done_today", 0),
+            "daily_queue_size": daily_size,
+            "remaining_quota": queue_data.get("remaining_quota", 0),
+            "stats": stats,
+            "suppress_oob_tiles": suppress_oob_tiles,
+        }
+        if not suppress_oob_tiles:
+            ctx["queue_leads"] = [
+                unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir)
+                for l in queue_data.get("leads", [])
+            ]
+    if extra_ctx:
+        ctx.update(extra_ctx)
+    return templates.TemplateResponse(request=request, name="partials/lead_card.html", context=ctx)
 
 
 @app.post("/leads/{lead_id}/reaudit", response_class=HTMLResponse)
@@ -2196,7 +1694,6 @@ async def post_lead_reaudit(
     lead_id: int,
     is_drawer: Optional[str] = Form(None),
     view: Optional[str] = Form(None),
-    in_grid: Optional[str] = Form(None),
     is_contacted_page: Optional[str] = Form(None),
 ):
     """Runs a 1-click Path A/B re-audit off the event loop and refreshes card or drawer."""
@@ -2209,89 +1706,51 @@ async def post_lead_reaudit(
 
     drawer_raw = is_drawer if is_drawer is not None else (view or request.query_params.get("is_drawer") or request.query_params.get("view"))
     drawer_flag = str(drawer_raw or "").strip().lower() in {"1", "true", "yes", "drawer"}
-    grid_raw = in_grid if in_grid is not None else request.query_params.get("in_grid")
-    grid_flag = str(grid_raw or "").strip().lower() in {"1", "true", "yes"}
-    contacted_raw = is_contacted_page if is_contacted_page is not None else request.query_params.get("is_contacted_page")
-    contacted_page_flag = str(contacted_raw or "").strip().lower() in {"1", "true", "yes"}
+    contacted_page_flag = _parse_truthy_flag(is_contacted_page if is_contacted_page is not None else request.query_params.get("is_contacted_page"))
 
-    screenshots_dir = active_ws["screenshot_dir"]
     reaudit_error: Optional[str] = None
     status_saved = False
     status_message: Optional[str] = None
-
     try:
         result = await asyncio.to_thread(
             auditor.reaudit_single_lead,
             lead_id,
             cfg=cfg,
             db_path=db_path,
-            screenshots_dir=screenshots_dir,
+            screenshots_dir=active_ws["screenshot_dir"],
             include_visual_breakdown=True,
             bypass_visual_gate=True,
         )
         if isinstance(result, dict) and result.get("ok"):
             status_saved = True
         else:
-            reaudit_error = (
-                (result.get("error") if isinstance(result, dict) else None)
-                or "Re-audit did not complete; existing lead data preserved."
-            )
+            reaudit_error = (result.get("error") if isinstance(result, dict) else None) or "Re-audit did not complete; existing lead data preserved."
     except Exception as exc:
         logging.error(f"Unexpected error during UI re-audit for lead {lead_id}: {exc}", exc_info=True)
         reaudit_error = f"Re-audit failed: {exc}"
 
     refreshed = database.get_lead_by_id(lead_id, db_path=db_path) or lead
-    unpacked_lead = unpack_audit(refreshed, include_pitches=True, include_history=not drawer_flag, db_path=db_path)
-    if status_saved and unpacked_lead:
-        lane_label = (unpacked_lead.get("lead_lane_label") or unpacked_lead.get("lead_lane") or "v4 Updated")
-        opp_score = round(float(unpacked_lead.get("deal_opportunity_score") or 0.0), 1)
+    if status_saved:
+        lane_label = _V4_LANE_LABELS.get(str(refreshed.get("lead_lane") or "").strip(), "v4 Updated")
+        opp_score = round(float(refreshed.get("deal_opportunity_score") or 0.0), 1)
         status_message = f"Re-audit complete ({lane_label} · Score: {opp_score})"
 
-    if drawer_flag:
-        history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-        unpacked_lead = _attach_drawer_defaults(unpacked_lead, history)
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/lead_card.html",
-            context={
-                "lead": unpacked_lead,
-                "history": history,
-                "is_drawer": True,
-                "suppress_oob_tiles": True,
-                "is_contacted_page": ((unpacked_lead or {}).get("status") == "contacted"),
-                "status_saved": status_saved,
-                "status_message": status_message,
-                "reaudit_error": reaudit_error,
-            },
-        )
-
-    daily_size = get_daily_queue_size(cfg)
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    stats = database.get_pipeline_stats(db_path=db_path)
-    reaudit_ctx: Dict[str, Any] = {
-        "lead": unpacked_lead,
-        "done_today": queue_data.get("done_today", 0),
-        "daily_queue_size": daily_size,
-        "remaining_quota": queue_data.get("remaining_quota", 0),
-        "stats": stats,
-        "in_grid": grid_flag,
-        "is_contacted_page": contacted_page_flag,
+    extra: Dict[str, Any] = {
         "status_saved": status_saved,
         "status_message": status_message,
         "reaudit_error": reaudit_error,
     }
-    if not grid_flag and not contacted_page_flag:
-        raw_leads = queue_data.get("leads", [])
-        reaudit_ctx["queue_leads"] = [
-            unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path)
-            for l in raw_leads
-        ]
-        reaudit_ctx["selected_lead"] = unpacked_lead
-
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context=reaudit_ctx,
+    if not drawer_flag and contacted_page_flag:
+        extra["is_contacted_page"] = True
+        extra["suppress_oob_tiles"] = True
+    return _render_lead_card_response(
+        request,
+        refreshed,
+        cfg=cfg,
+        active_ws=active_ws,
+        is_drawer=drawer_flag,
+        suppress_oob_tiles=bool(drawer_flag or contacted_page_flag),
+        extra_ctx=extra,
     )
 
 
@@ -2303,6 +1762,54 @@ def _resolve_v4_block_notice(blocked_payload: Optional[Dict[str, Any]]) -> str:
     if isinstance(blocked_payload, dict) and blocked_payload.get("can_override"):
         return "Site marked Modern/Skipped. Click Override & Generate if you still want to pitch it."
     return "Pitch blocked: site audit is quarantined. Re-audit cleanly before generating outreach."
+
+
+def _run_ai_pitch_guarded(
+    lead_id: int,
+    raw_lead: Dict[str, Any],
+    target_lead: Dict[str, Any],
+    *,
+    cfg: Dict[str, Any],
+    db_path: str,
+    selected_model: str,
+    selected_key: str,
+    override_flag: bool,
+    busy_msg: str,
+    error_prefix: str = "",
+) -> Dict[str, Any]:
+    """Acquires non-blocking AI lock, runs Gemini pitch generation, persists JSON, and returns unpacked lead + notices."""
+    if not _AI_PITCH_INFLIGHT_LOCK.acquire(blocking=False):
+        return {"ok": False, "lead": target_lead, "error": busy_msg, "notice": None, "blocked": None}
+    try:
+        shot_file = resolve_lead_screenshot_file(raw_lead, cfg)
+        generated = generate_ai_pitches_for_lead(
+            lead=target_lead,
+            cfg=cfg,
+            screenshot_file_path=shot_file,
+            preferred_model=selected_model,
+            preferred_key_slot=selected_key,
+            allow_modern_override=override_flag,
+        )
+        if isinstance(generated, dict) and generated.get("blocked"):
+            notice = _resolve_v4_block_notice(generated)
+            return {"ok": False, "lead": target_lead, "error": notice, "notice": notice, "blocked": generated}
+        updated_lead = database.update_lead_ai_pitches(lead_id, json.dumps(generated, separators=(",", ":")), db_path=db_path) or raw_lead
+        return {"ok": True, "lead": unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path), "error": None, "notice": None, "blocked": None}
+    except GeminiAPIError as exc:
+        return {"ok": False, "lead": target_lead, "error": f"{error_prefix}{exc}", "notice": None, "blocked": None}
+    except Exception:
+        return {"ok": False, "lead": target_lead, "error": f"{error_prefix}unexpected error." if error_prefix else "Failed to generate AI pitch due to an unexpected error.", "notice": None, "blocked": None}
+    finally:
+        _AI_PITCH_INFLIGHT_LOCK.release()
+
+
+def _duplicate_email_warning(lead_id: int, recipient_email: str, sender_cfg: Dict[str, Any], db_path: str) -> Optional[str]:
+    cooldown_hours = int(sender_cfg.get("duplicate_cooldown_hours", 24))
+    if recipient_email and database.has_recent_email_to_recipient(
+        lead_id=lead_id, recipient_email=recipient_email, cooldown_hours=cooldown_hours, db_path=db_path,
+    ):
+        return f"Already emailed {recipient_email} within the last {cooldown_hours}h. Check 'Allow duplicate follow-up' below if sending a follow-up."
+    return None
 
 
 @app.post("/leads/{lead_id}/generate-ai-pitch", response_class=HTMLResponse)
@@ -2323,116 +1830,55 @@ def post_generate_ai_pitch(
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    force_val = force if force is not None else request.query_params.get("force")
-    drawer_val = is_drawer if is_drawer is not None else request.query_params.get("is_drawer")
-    model_val = ai_model if ai_model is not None else (request.query_params.get("ai_model") or request.query_params.get("model"))
-    key_val = ai_key_slot if ai_key_slot is not None else (request.query_params.get("ai_key_slot") or request.query_params.get("key_slot"))
-    override_val = (
-        allow_modern_override
-        if allow_modern_override is not None
-        else (request.query_params.get("allow_modern_override") or request.query_params.get("override"))
-    )
-    selected_model = str(model_val or "auto").strip() or "auto"
-    selected_key = str(key_val or "auto").strip() or "auto"
-    force_regen = _parse_truthy_flag(force_val)
-    drawer_flag = _parse_truthy_flag(drawer_val)
-    override_flag = _parse_truthy_flag(override_val)
+    qp = request.query_params
+    selected_model = str((ai_model if ai_model is not None else (qp.get("ai_model") or qp.get("model"))) or "auto").strip() or "auto"
+    selected_key = str((ai_key_slot if ai_key_slot is not None else (qp.get("ai_key_slot") or qp.get("key_slot"))) or "auto").strip() or "auto"
+    force_regen = _parse_truthy_flag(force if force is not None else qp.get("force"))
+    drawer_flag = _parse_truthy_flag(is_drawer if is_drawer is not None else qp.get("is_drawer"))
+    override_flag = _parse_truthy_flag(allow_modern_override if allow_modern_override is not None else (qp.get("allow_modern_override") or qp.get("override")))
 
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
     target_lead = unpacked or lead
-    v4_active = True
-
-    if not force_regen and not override_flag and not v4_active and unpacked and unpacked.get("ai_pitches"):
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/_v4_pitch_tabs.html",
-            context={
-                "lead": unpacked,
-                "is_drawer": drawer_flag,
-                "selected_ai_model": selected_model,
-                "selected_ai_key_slot": selected_key,
-            },
-        )
-    if not force_regen and not override_flag and v4_active and unpacked and unpacked.get("ai_pitches"):
-        gate_preview = v4_outreach.check_v4_outreach_eligibility(
-            target_lead,
-            cfg,
-            allow_modern_override=False,
-            require_contact=False,
-        )
-        if gate_preview.get("allowed"):
+    if not force_regen and not override_flag and unpacked and unpacked.get("ai_pitches"):
+        if v4_outreach.check_v4_outreach_eligibility(target_lead, cfg, allow_modern_override=False, require_contact=False).get("allowed"):
             return templates.TemplateResponse(
                 request=request,
                 name="partials/_v4_pitch_tabs.html",
-                context={
-                    "lead": unpacked,
-                    "is_drawer": drawer_flag,
-                    "selected_ai_model": selected_model,
-                    "selected_ai_key_slot": selected_key,
-                },
+                context={"lead": unpacked, "is_drawer": drawer_flag, "selected_ai_model": selected_model, "selected_ai_key_slot": selected_key},
             )
 
-    ai_pitch_error: Optional[str] = None
-    pitch_notice: Optional[str] = None
-    blocked_meta: Optional[Dict[str, Any]] = None
-    if not _AI_PITCH_INFLIGHT_LOCK.acquire(blocking=False):
-        ai_pitch_error = "AI pitch generation is already in progress. Please wait until it finishes."
-    else:
-        try:
-            shot_file = resolve_lead_screenshot_file(lead, cfg)
-            generated = generate_ai_pitches_for_lead(
-                lead=target_lead,
-                cfg=cfg,
-                screenshot_file_path=shot_file,
-                preferred_model=selected_model,
-                preferred_key_slot=selected_key,
-                allow_modern_override=override_flag,
-            )
-            if isinstance(generated, dict) and generated.get("blocked"):
-                blocked_meta = generated
-                pitch_notice = _resolve_v4_block_notice(generated)
-                ai_pitch_error = pitch_notice
-            else:
-                ai_json_str = json.dumps(generated, separators=(",", ":"))
-                updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
-                unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
-        except GeminiAPIError as exc:
-            ai_pitch_error = str(exc)
-        except Exception:
-            ai_pitch_error = "Failed to generate AI pitch due to an unexpected error."
-        finally:
-            _AI_PITCH_INFLIGHT_LOCK.release()
+    res = _run_ai_pitch_guarded(
+        lead_id, lead, target_lead, cfg=cfg, db_path=db_path,
+        selected_model=selected_model, selected_key=selected_key, override_flag=override_flag,
+        busy_msg="AI pitch generation is already in progress. Please wait until it finishes.",
+    )
+    unpacked = res["lead"]
+    ai_pitch_error, pitch_notice, blocked_meta = res["error"], res["notice"], res["blocked"]
 
-    accept_hdr = (request.headers.get("accept") or "").lower()
-    if "application/json" in accept_hdr and "text/html" not in accept_hdr:
-        return JSONResponse(
-            {
-                "ok": pitch_notice is None and ai_pitch_error is None,
-                "blocked": blocked_meta is not None,
-                "can_override": bool(blocked_meta.get("can_override")) if blocked_meta else False,
-                "block_reason": blocked_meta.get("block_reason") if blocked_meta else None,
-                "pitch_notice": pitch_notice,
-                "ai_pitch_error": ai_pitch_error,
-                "lead_id": lead_id,
-            }
-        )
+    if _wants_json(request) and "text/html" not in (request.headers.get("accept") or "").lower():
+        return JSONResponse({
+            "ok": pitch_notice is None and ai_pitch_error is None,
+            "blocked": blocked_meta is not None,
+            "can_override": bool(blocked_meta.get("can_override")) if blocked_meta else False,
+            "block_reason": blocked_meta.get("block_reason") if blocked_meta else None,
+            "pitch_notice": pitch_notice,
+            "ai_pitch_error": ai_pitch_error,
+            "lead_id": lead_id,
+        })
 
     return templates.TemplateResponse(
         request=request,
         name="partials/_v4_pitch_tabs.html",
         context={
-            "lead": unpacked,
-            "is_drawer": drawer_flag,
-            "ai_pitch_error": ai_pitch_error,
-            "pitch_notice": pitch_notice,
-            "selected_ai_model": selected_model,
-            "selected_ai_key_slot": selected_key,
+            "lead": unpacked, "is_drawer": drawer_flag,
+            "ai_pitch_error": ai_pitch_error, "pitch_notice": pitch_notice,
+            "selected_ai_model": selected_model, "selected_ai_key_slot": selected_key,
         },
     )
 
 
 def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
-    """Builds switchable email presets (AI Initial Email, Follow-up 1/2, v2 Template, Manual)."""
+    """Builds switchable email presets (AI Initial Email, Follow-up 1/2, Manual)."""
     lead_obj = lead_row or {}
     biz = str(lead_obj.get("business_name") or "your business").strip()
     presets: Dict[str, Dict[str, str]] = {}
@@ -2452,33 +1898,15 @@ def _build_email_presets(lead_row: Optional[Dict[str, Any]]) -> Dict[str, Dict[s
                 "body": append_email_signature(ai_body),
                 "strategy": ai_strat,
             }
-        if p.get("followup_1"):
-            presets["ai_followup_1"] = {
-                "key": "ai_followup_1",
-                "label": "AI Follow-up 1",
-                "subject": f"Re: {ai_subj}",
-                "body": append_email_signature(str(p["followup_1"]).strip()),
-                "strategy": ai_strat,
-            }
-        if p.get("followup_2"):
-            presets["ai_followup_2"] = {
-                "key": "ai_followup_2",
-                "label": "AI Follow-up 2",
-                "subject": f"Re: {ai_subj}",
-                "body": append_email_signature(str(p["followup_2"]).strip()),
-                "strategy": ai_strat,
-            }
-
-    rec_pitch = lead_obj.get("recommended_pitch") if isinstance(lead_obj.get("recommended_pitch"), dict) else {}
-    v2_text = str(rec_pitch.get("text") or "").strip()
-    if v2_text:
-        presets["v2_email"] = {
-            "key": "v2_email",
-            "label": "v2 Template",
-            "subject": f"Quick note about {biz}",
-            "body": append_email_signature(v2_text),
-            "strategy": "v2_template",
-        }
+        for fu_key, fu_label in (("followup_1", "AI Follow-up 1"), ("followup_2", "AI Follow-up 2")):
+            if p.get(fu_key):
+                presets[f"ai_{fu_key}"] = {
+                    "key": f"ai_{fu_key}",
+                    "label": fu_label,
+                    "subject": f"Re: {ai_subj}",
+                    "body": append_email_signature(str(p[fu_key]).strip()),
+                    "strategy": ai_strat,
+                }
 
     presets["manual"] = {
         "key": "manual",
@@ -2626,10 +2054,7 @@ def get_email_confirm_modal(
     ai_key_slot: Optional[str] = None,
     allow_modern_override: Optional[str] = None,
 ):
-    """
-    Opens the Email Review & Confirm popup modal for a lead. If cached Gemini AI pitches
-    are missing (and preset isn't explicitly v2_email/manual), generates them first.
-    """
+    """Opens the Email Review & Confirm popup modal, auto-generating Gemini pitches if needed."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
@@ -2645,83 +2070,38 @@ def get_email_confirm_modal(
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
 
     auto_ai_warning: Optional[str] = None
-    if not (unpacked and unpacked.get("ai_pitches")) and req_preset not in {"v2_email", "manual"}:
-        if not _AI_PITCH_INFLIGHT_LOCK.acquire(blocking=False):
-            auto_ai_warning = "AI pitch generation is already in progress; using fallback template."
-        else:
-            try:
-                shot_file = resolve_lead_screenshot_file(lead, cfg)
-                generated = generate_ai_pitches_for_lead(
-                    lead=unpacked or lead,
-                    cfg=cfg,
-                    screenshot_file_path=shot_file,
-                    preferred_model=selected_model,
-                    preferred_key_slot=selected_key,
-                    allow_modern_override=override_flag,
-                )
-                if isinstance(generated, dict) and generated.get("blocked"):
-                    auto_ai_warning = _resolve_v4_block_notice(generated)
-                else:
-                    ai_json_str = json.dumps(generated, separators=(",", ":"))
-                    updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
-                    unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
-            except GeminiAPIError as exc:
-                auto_ai_warning = f"AI pitch auto-generation skipped ({exc}); using fallback template."
-            except Exception:
-                auto_ai_warning = "AI pitch auto-generation skipped; using fallback template."
-            finally:
-                _AI_PITCH_INFLIGHT_LOCK.release()
+    if not (unpacked and unpacked.get("ai_pitches")) and req_preset != "manual":
+        res = _run_ai_pitch_guarded(
+            lead_id, lead, unpacked or lead, cfg=cfg, db_path=db_path,
+            selected_model=selected_model, selected_key=selected_key, override_flag=override_flag,
+            busy_msg="AI pitch generation is already in progress; using fallback template.",
+            error_prefix="AI pitch auto-generation skipped; ",
+        )
+        unpacked = res["lead"]
+        auto_ai_warning = res["error"]
 
     presets = _build_email_presets(unpacked)
-    if req_preset in presets:
-        active_preset_key = req_preset
-    elif "ai_email" in presets:
-        active_preset_key = "ai_email"
-    elif "v2_email" in presets:
-        active_preset_key = "v2_email"
-    else:
-        active_preset_key = "manual"
+    active_preset_key = req_preset if req_preset in presets else ("ai_email" if "ai_email" in presets else "manual")
     chosen = presets[active_preset_key]
 
     _, sender_options, default_sender_email, _, max_daily, dry_run = _prepare_modal_senders(cfg, db_path)
     lead_emails = (unpacked or {}).get("lead_emails") or []
     default_to = lead_emails[0] if lead_emails else ""
-    cooldown_hours = int(sender_cfg.get("duplicate_cooldown_hours", 24))
-    dup_warning: Optional[str] = None
-    if default_to and database.has_recent_email_to_recipient(
-        lead_id=lead_id,
-        recipient_email=default_to,
-        cooldown_hours=cooldown_hours,
-        db_path=db_path,
-    ):
-        dup_warning = (
-            f"Already emailed {default_to} within the last {cooldown_hours}h. "
-            "Check 'Allow duplicate follow-up' below if sending a follow-up."
-        )
+    dup_warning = _duplicate_email_warning(lead_id, default_to, sender_cfg, db_path)
 
     return templates.TemplateResponse(
         request=request,
         name="partials/_email_confirm_modal.html",
         context=_build_email_modal_context(
-            lead=unpacked,
-            sender_options=sender_options,
-            selected_sender=default_sender_email,
-            dry_run=dry_run,
-            max_daily=max_daily,
+            lead=unpacked, sender_options=sender_options, selected_sender=default_sender_email,
+            dry_run=dry_run, max_daily=max_daily,
             max_attachments=int(sender_cfg.get("max_attachments", 3)),
             max_total_attachment_mb=sender_cfg.get("max_total_attachment_mb", 10),
-            presets=presets,
-            active_preset=active_preset_key,
-            composer_to_email=default_to,
-            composer_subject=chosen["subject"],
-            composer_body=chosen["body"],
-            composer_strategy=chosen["strategy"],
-            attach_screenshot_checked=False,
-            allow_duplicate_checked=False,
-            auto_ai_warning=auto_ai_warning,
-            email_duplicate_warning=dup_warning,
-            selected_ai_model=selected_model,
-            selected_ai_key_slot=selected_key,
+            presets=presets, active_preset=active_preset_key,
+            composer_to_email=default_to, composer_subject=chosen["subject"],
+            composer_body=chosen["body"], composer_strategy=chosen["strategy"],
+            auto_ai_warning=auto_ai_warning, email_duplicate_warning=dup_warning,
+            selected_ai_model=selected_model, selected_ai_key_slot=selected_key,
         ),
     )
 
@@ -2756,45 +2136,21 @@ def post_email_modal_regenerate_ai(
         allow_modern_override if allow_modern_override is not None else request.query_params.get("allow_modern_override")
     )
     unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
-
-    auto_ai_warning: Optional[str] = None
-    generated_ok = False
-    if not _AI_PITCH_INFLIGHT_LOCK.acquire(blocking=False):
-        auto_ai_warning = "AI pitch generation is already in progress. Please wait until it finishes."
-    else:
-        try:
-            shot_file = resolve_lead_screenshot_file(lead, cfg)
-            generated = generate_ai_pitches_for_lead(
-                lead=unpacked or lead,
-                cfg=cfg,
-                screenshot_file_path=shot_file,
-                preferred_model=selected_model,
-                preferred_key_slot=selected_key,
-                allow_modern_override=override_flag,
-            )
-            if isinstance(generated, dict) and generated.get("blocked"):
-                auto_ai_warning = _resolve_v4_block_notice(generated)
-            else:
-                ai_json_str = json.dumps(generated, separators=(",", ":"))
-                updated_lead = database.update_lead_ai_pitches(lead_id, ai_json_str, db_path=db_path) or lead
-                unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
-                generated_ok = True
-        except GeminiAPIError as exc:
-            auto_ai_warning = f"AI pitch generation failed ({exc})."
-        except Exception:
-            auto_ai_warning = "AI pitch generation failed due to an unexpected error."
-        finally:
-            _AI_PITCH_INFLIGHT_LOCK.release()
+    res = _run_ai_pitch_guarded(
+        lead_id, lead, unpacked or lead, cfg=cfg, db_path=db_path,
+        selected_model=selected_model, selected_key=selected_key, override_flag=override_flag,
+        busy_msg="AI pitch generation is already in progress. Please wait until it finishes.",
+        error_prefix="AI pitch generation failed: ",
+    )
+    unpacked, generated_ok, auto_ai_warning = res["lead"], res["ok"], res["error"]
 
     presets = _build_email_presets(unpacked)
     if generated_ok and "ai_email" in presets:
         active_preset_key = "ai_email"
         chosen = presets["ai_email"]
-        comp_subj = chosen["subject"]
-        comp_body = chosen["body"]
-        comp_strat = chosen["strategy"]
+        comp_subj, comp_body, comp_strat = chosen["subject"], chosen["body"], chosen["strategy"]
     else:
-        active_preset_key = "ai_email" if "ai_email" in presets else ("v2_email" if "v2_email" in presets else "manual")
+        active_preset_key = "ai_email" if "ai_email" in presets else "manual"
         chosen = presets[active_preset_key]
         comp_subj = str(subject or "").strip() or chosen["subject"]
         comp_body = str(body or "").strip() or chosen["body"]
@@ -2804,42 +2160,23 @@ def post_email_modal_regenerate_ai(
     lead_emails = (unpacked or {}).get("lead_emails") or []
     preserve_to = str(to_email or "").strip() or (lead_emails[0] if lead_emails else "")
     preserve_sender = str(sender_email or "").strip().lower() or default_sender_email
-    cooldown_hours = int(sender_cfg.get("duplicate_cooldown_hours", 24))
-    dup_warning: Optional[str] = None
-    if preserve_to and database.has_recent_email_to_recipient(
-        lead_id=lead_id,
-        recipient_email=preserve_to,
-        cooldown_hours=cooldown_hours,
-        db_path=db_path,
-    ):
-        dup_warning = (
-            f"Already emailed {preserve_to} within the last {cooldown_hours}h. "
-            "Check 'Allow duplicate follow-up' below if sending a follow-up."
-        )
+    dup_warning = _duplicate_email_warning(lead_id, preserve_to, sender_cfg, db_path)
 
     return templates.TemplateResponse(
         request=request,
         name="partials/_email_confirm_modal.html",
         context=_build_email_modal_context(
-            lead=unpacked,
-            sender_options=sender_options,
-            selected_sender=preserve_sender,
-            dry_run=dry_run,
-            max_daily=max_daily,
+            lead=unpacked, sender_options=sender_options, selected_sender=preserve_sender,
+            dry_run=dry_run, max_daily=max_daily,
             max_attachments=int(sender_cfg.get("max_attachments", 3)),
             max_total_attachment_mb=sender_cfg.get("max_total_attachment_mb", 10),
-            presets=presets,
-            active_preset=active_preset_key,
-            composer_to_email=preserve_to,
-            composer_subject=comp_subj,
-            composer_body=comp_body,
-            composer_strategy=comp_strat,
-            attach_screenshot_checked=str(attach_screenshot or "").strip().lower() in {"1", "true", "yes", "on"},
-            allow_duplicate_checked=str(allow_duplicate or "").strip().lower() in {"1", "true", "yes", "on"},
-            auto_ai_warning=auto_ai_warning,
-            email_duplicate_warning=dup_warning,
-            selected_ai_model=selected_model,
-            selected_ai_key_slot=selected_key,
+            presets=presets, active_preset=active_preset_key,
+            composer_to_email=preserve_to, composer_subject=comp_subj,
+            composer_body=comp_body, composer_strategy=comp_strat,
+            attach_screenshot_checked=_parse_truthy_flag(attach_screenshot),
+            allow_duplicate_checked=_parse_truthy_flag(allow_duplicate),
+            auto_ai_warning=auto_ai_warning, email_duplicate_warning=dup_warning,
+            selected_ai_model=selected_model, selected_ai_key_slot=selected_key,
         ),
         headers={"HX-Trigger": "aiPitchUpdated"} if generated_ok else {},
     )
@@ -3188,13 +2525,12 @@ async def post_lead_deal_stage(
 
     raw_form = await request.form()
     deal_value_arg: Any = _DB_UNSET if "deal_value" not in raw_form else raw_form.get("deal_value")
-    followup_arg: Any = _DB_UNSET if "next_followup_at" not in raw_form else raw_form.get("next_followup_at")
     notes_arg: Any = _DB_UNSET if "manual_notes" not in raw_form else raw_form.get("manual_notes")
     status_arg: Any = _DB_UNSET if "lead_status" not in raw_form else raw_form.get("lead_status")
     channel_arg = str(raw_form.get("channel") or "").strip().lower()
     from_ui = str(raw_form.get("from_ui") or "").strip() == "1"
-    is_contacted_page = str(raw_form.get("is_contacted_page") or "").strip().lower() == "true"
-    is_drawer_ctx = str(raw_form.get("is_drawer") or "").strip().lower() == "true"
+    is_contacted_page = _parse_truthy_flag(raw_form.get("is_contacted_page"))
+    is_drawer_ctx = _parse_truthy_flag(raw_form.get("is_drawer"))
 
     norm_req_stage = str(deal_stage or "").strip().lower()
     existing_channels = _db_get_lead_channel_statuses(lead_id, cfg=cfg, db_path=db_path)
@@ -3207,12 +2543,7 @@ async def post_lead_deal_stage(
             return templates.TemplateResponse(
                 request=request,
                 name="partials/_deal_stage_manager.html",
-                context={
-                    "lead": unpacked_prompt,
-                    "ask_reply_channel": True,
-                    "is_contacted_page": is_contacted_page,
-                    "is_drawer": is_drawer_ctx,
-                },
+                context={"lead": unpacked_prompt, "ask_reply_channel": True, "is_contacted_page": is_contacted_page, "is_drawer": is_drawer_ctx},
             )
         if len(existing_channels) == 1 and not already_has_reply:
             channel_arg = existing_channels[0]["channel"]
@@ -3220,22 +2551,11 @@ async def post_lead_deal_stage(
     try:
         if norm_req_stage == "replied" and channel_arg:
             _db_set_channel_outreach_status(
-                lead_id=lead_id,
-                channel=channel_arg,
-                outcome="replied",
-                mode="upsert",
-                cfg=cfg,
-                db_path=db_path,
+                lead_id=lead_id, channel=channel_arg, outcome="replied", mode="upsert", cfg=cfg, db_path=db_path,
             )
         updated = _db_update_lead_deal_stage(
-            lead_id=lead_id,
-            deal_stage=deal_stage,
-            deal_value=deal_value_arg,
-            next_followup_at=followup_arg,
-            manual_notes=notes_arg,
-            status=status_arg,
-            cfg=cfg,
-            db_path=db_path,
+            lead_id=lead_id, deal_stage=deal_stage, deal_value=deal_value_arg,
+            manual_notes=notes_arg, status=status_arg, cfg=cfg, db_path=db_path,
         )
         if norm_req_stage == "replied":
             _record_v4_outreach_hook(lead_id, "replied", channel=channel_arg or None, cfg=cfg, db_path=db_path)
@@ -3246,12 +2566,7 @@ async def post_lead_deal_stage(
     return templates.TemplateResponse(
         request=request,
         name="partials/_deal_stage_manager.html",
-        context={
-            "lead": unpacked,
-            "stage_saved": True,
-            "is_contacted_page": is_contacted_page,
-            "is_drawer": is_drawer_ctx,
-        },
+        context={"lead": unpacked, "stage_saved": True, "is_contacted_page": is_contacted_page, "is_drawer": is_drawer_ctx},
     )
 
 
@@ -3287,13 +2602,7 @@ async def post_lead_channel_status(
     elif pitch_type and pitch_type.strip():
         resolved_msg = f"[{pitch_type.strip()}]"
 
-    resolved_strategy = None
-    if strategy and strategy.strip():
-        resolved_strategy = strategy.strip().lower()
-    elif resolved_msg:
-        resolved_strategy = "v2_template"
-    else:
-        resolved_strategy = "manual"
+    resolved_strategy = strategy.strip().lower() if (strategy and strategy.strip()) else "manual"
 
     try:
         _db_set_channel_outreach_status(
@@ -3339,39 +2648,23 @@ async def get_lead_card_partial(
     ref_date: Optional[str] = None,
     filter_channel: Optional[str] = None,
 ):
-    """Returns single detailed lead inspection card for interactive selection (split queue or followups)."""
+    """Returns single detailed lead inspection card for split queue or follow-ups."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
-    db_path = active_ws["db_path"]
-    daily_size = get_daily_queue_size(cfg)
-
-    lead = database.get_lead_by_id(lead_id, db_path=db_path)
+    lead = database.get_lead_by_id(lead_id, db_path=active_ws["db_path"])
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
-    is_fu = str(context or "").strip().lower() == "followup"
-    unpacked_lead = unpack_audit(lead, include_pitches=True, include_history=True, db_path=db_path)
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    stats = database.get_pipeline_stats(db_path=db_path)
-
-    ctx: Dict[str, Any] = {
-        "lead": unpacked_lead,
-        "done_today": queue_data.get("done_today", 0),
-        "daily_queue_size": daily_size,
-        "remaining_quota": queue_data.get("remaining_quota", 0),
-        "stats": stats,
-        "suppress_oob_tiles": True,
-    }
-    if is_fu and unpacked_lead:
-        fu_num = 1 if int(unpacked_lead.get("followup_stage") or 0) == 0 else 2
-        unpacked_lead.setdefault("due_followup_number", fu_num)
-        ctx.update({
+    extra: Dict[str, Any] = {}
+    if str(context or "").strip().lower() == "followup":
+        fu_num = 1 if int(lead.get("followup_stage") or 0) == 0 else 2
+        lead["due_followup_number"] = fu_num
+        extra.update({
             "is_followups_page": True,
             "ref_date": ref_date or "",
             "active_channel": filter_channel or "all",
-            "default_outreach_tab": unpacked_lead.get("recommended_outreach_tab", f"followup{fu_num}"),
+            "default_outreach_tab": f"followup{fu_num}",
         })
-
-    return templates.TemplateResponse(request=request, name="partials/lead_card.html", context=ctx)
+    return _render_lead_card_response(request, lead, cfg=cfg, active_ws=active_ws, is_drawer=False, suppress_oob_tiles=True, extra_ctx=extra)
 
 
 @app.get("/api/leads/{lead_id}/modal", response_class=HTMLResponse)
@@ -3379,24 +2672,33 @@ async def get_lead_modal_partial(request: Request, lead_id: int):
     """Returns unified lead inspection card inside the slide-over drawer."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
-    db_path = active_ws["db_path"]
-
-    lead = database.get_lead_by_id(lead_id, db_path=db_path)
+    lead = database.get_lead_by_id(lead_id, db_path=active_ws["db_path"])
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
-    unpacked_lead = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
-    history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-    unpacked_lead = _attach_drawer_defaults(unpacked_lead, history)
+    return _render_lead_card_response(request, lead, cfg=cfg, active_ws=active_ws, is_drawer=True, suppress_oob_tiles=True)
 
+
+def _render_queue_advance_response(request: Request, *, cfg: Dict[str, Any], active_ws: Dict[str, Any], next_raw: Optional[Dict[str, Any]] = None, raw_leads: Optional[List[Dict[str, Any]]] = None, queue_data: Optional[Dict[str, Any]] = None):
+    db_path = active_ws["db_path"]
+    shot_dir = active_ws["screenshot_dir"]
+    daily_size = get_daily_queue_size(cfg)
+    qd = queue_data or database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+    rows = raw_leads if raw_leads is not None else qd.get("leads", [])
+    chosen_raw = next_raw if next_raw is not None else (rows[0] if rows else None)
+    next_lead = unpack_audit(chosen_raw, include_pitches=True, db_path=db_path, screenshot_dir=shot_dir) if chosen_raw else None
+    next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir) for l in rows]
     return templates.TemplateResponse(
         request=request,
-        name="partials/lead_card.html",
+        name="partials/action_response.html",
         context={
-            "lead": unpacked_lead,
-            "history": history,
-            "is_drawer": True,
-            "suppress_oob_tiles": True,
-            "is_contacted_page": ((unpacked_lead or {}).get("status") == "contacted"),
+            "lead": next_lead,
+            "selected_lead": next_lead,
+            "queue_leads": next_leads,
+            "done_today": qd.get("done_today", 0),
+            "daily_queue_size": daily_size,
+            "remaining_quota": qd.get("remaining_quota", 0),
+            "stats": database.get_pipeline_stats(db_path=db_path),
+            "v4_lane_counts": _query_v4_lane_and_diagnosis_counts(db_path)["lane_counts"],
         },
     )
 
@@ -3412,17 +2714,9 @@ async def post_lead_action(
     outcome: Optional[str] = Form("sent"),
     stay: Optional[str] = Form(None),
     source: Optional[str] = Form(None),
-    pitch_type: Optional[str] = Form(None),
-    message_text: Optional[str] = Form(None),
-    in_grid: Optional[str] = Form(None),
     strategy: Optional[str] = Form(None),
-    use_backup_pitch: Optional[str] = Form(None),
 ):
-    """
-    Inline action handler for daily queue verification card and contacted lead drawer.
-    Supports staying on current lead to review/edit, drawer inline update, or advancing to next lead.
-    Tracks and records the exact active 1-of-8 strategy key plus final edited textarea value.
-    """
+    """Inline action handler for daily queue verification card and contacted lead drawer."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
@@ -3430,44 +2724,23 @@ async def post_lead_action(
 
     if action == "contacted":
         outreach_ch = channel or "whatsapp"
-        pitch_map = {
-            "naive_curiosity": "Curiosity",
-            "loss_aversion": "Loss Aversion",
-            "accusation_audit": "Accusation",
-            "no_oriented": "No-Oriented",
-            "local_contrast": "Local Contrast",
-            "reputation_dissonance": "Reputation",
-            "gatekeeper": "Gatekeeper",
-            "reciprocity": "Reciprocity"
-        }
-        reply_outcomes = {
-            o.strip().lower()
-            for o in cfg.get("outreach_channels", {}).get("reply_outcomes", ["replied"])
-            if o and o.strip()
-        }
+        reply_outcomes = _db_get_reply_outcomes_set(cfg)
         is_reply = (outcome or "sent").strip().lower() in reply_outcomes
         current_l = database.get_lead_by_id(lead_id, db_path=db_path)
         ai_data = parse_ai_pitches(current_l.get("ai_pitches_json")) if current_l else None
         raw_strat = strategy if isinstance(strategy, str) else request.query_params.get("strategy")
-        valid_strategies = set(cfg.get("v3_lifecycle", {}).get("strategies", ["ai_vision", "ai_text", "v2_template", "manual"]))
-        use_backup_flag = (
-            str(use_backup_pitch or "").strip().lower() in {"1", "true", "yes"}
-            or (raw_strat is not None and str(raw_strat).strip().lower() in {"v2_template", "manual"})
-        )
-
-        prior_strategy = _db_get_channel_last_strategy(lead_id, outreach_ch, db_path=db_path) if is_reply else None
+        valid_strategies = set(cfg.get("v3_lifecycle", {}).get("strategies", ["ai_vision", "ai_text", "manual"]))
 
         ai_msg_body = ""
         ai_approach_tag = ""
-        if not is_reply and not use_backup_flag and isinstance(ai_data, dict):
+        if not is_reply and isinstance(ai_data, dict):
             ai_pitches_obj = ai_data.get("pitches") if isinstance(ai_data.get("pitches"), dict) else {}
             if outreach_ch in {"email", "form"}:
                 init_email = ai_pitches_obj.get("initial_email") if isinstance(ai_pitches_obj.get("initial_email"), dict) else {}
                 subj = str(init_email.get("subject") or "").strip()
                 body = str(init_email.get("body") or "").strip()
                 if outreach_ch == "email" and (subj or body):
-                    signed_email_body = append_email_signature(body)
-                    ai_msg_body = f"Subject: {subj}\n{signed_email_body}".strip()
+                    ai_msg_body = f"Subject: {subj}\n{append_email_signature(body)}".strip()
                 else:
                     ai_msg_body = f"Subject: {subj}\n{body}".strip() if (subj or body) else str(ai_pitches_obj.get("initial_dm_sms") or "").strip()
             else:
@@ -3476,47 +2749,23 @@ async def post_lead_action(
             if ai_approach_raw:
                 ai_approach_tag = re.sub(r"[^a-z0-9]+", "_", ai_approach_raw.lower()).strip("_")
 
-        if prior_strategy:
-            strategy_key = prior_strategy
-        elif ai_msg_body and ai_approach_tag:
-            strategy_key = ai_approach_tag
-        elif pitch_type and pitch_type.strip():
-            strategy_key = pitch_type.strip()
-        else:
-            if current_l:
-                unp = unpack_audit(current_l, include_pitches=True, include_history=False, db_path=db_path)
-                strategy_key = unp.get("pitches", {}).get("recommended", "naive_curiosity") if unp else "naive_curiosity"
-            else:
-                strategy_key = "naive_curiosity"
-
-        pitch_label = pitch_map.get(strategy_key, strategy_key.replace("_", " ").title())
-
-        if ai_msg_body:
-            ai_default_strat = "ai_vision" if ai_data.get("used_screenshot") else "ai_text"
-            tag = ai_approach_tag or ai_default_strat
-            final_logged_msg = f"[{tag}] {ai_msg_body}"
-        elif message_text and message_text.strip():
-            final_logged_msg = f"[{strategy_key}] {message_text.strip()}"
-        else:
-            final_logged_msg = f"[{strategy_key}]"
-
         if raw_strat is not None and str(raw_strat).strip() != "":
             resolved_strategy = str(raw_strat).strip().lower()
             if resolved_strategy not in valid_strategies:
                 raise HTTPException(status_code=400, detail=f"Invalid strategy: {raw_strat}")
         elif ai_msg_body:
             resolved_strategy = "ai_vision" if ai_data.get("used_screenshot") else "ai_text"
-        elif (pitch_type and pitch_type.strip()) or (message_text and message_text.strip()):
-            resolved_strategy = "v2_template"
         else:
             resolved_strategy = "manual"
 
+        tag = ai_approach_tag or resolved_strategy
+        final_logged_msg = f"[{tag}] {ai_msg_body}".strip() if ai_msg_body else f"[{tag}]"
         database.log_outreach(
             lead_id=lead_id,
             channel=outreach_ch,
             outcome=outcome or "sent",
             message_sent=final_logged_msg,
-            notes=notes if notes and notes != pitch_label and notes != "None" else None,
+            notes=notes if notes and notes != "None" else None,
             db_path=db_path,
             strategy=resolved_strategy,
             cfg=cfg,
@@ -3528,397 +2777,139 @@ async def post_lead_action(
             _record_v4_outreach_hook(lead_id, "initial_outreach", channel=sched_channel, cfg=cfg, db_path=db_path)
     elif action in ("disqualified", "missing_info"):
         pre_lead = database.get_lead_by_id(lead_id, db_path=db_path)
-        was_top10 = bool(pre_lead and int(pre_lead.get("is_top10_selected") or 0) == 1)
-        lead_industry_key = str((pre_lead or {}).get("industry_key") or "").strip()
+        default_reason = "Manual Disqualification" if action == "disqualified" else "Moved to Missing Info"
+        _db_update_lead_status(
+            lead_id=lead_id,
+            new_status=action,
+            reason=reason or default_reason,
+            notes=f"[reviewed] {notes or reason or default_reason}".strip(),
+            db_path=db_path,
+        )
         if action == "disqualified":
-            review_note = f"[reviewed] {notes or reason or 'Manual Disqualification'}".strip()
-            _db_update_lead_status(
-                lead_id=lead_id,
-                new_status="disqualified",
-                reason=reason or "Manual Disqualification",
-                notes=review_note,
-                db_path=db_path,
-            )
             _record_v4_outreach_hook(lead_id, "disqualified", cfg=cfg, db_path=db_path)
-        else:
-            review_note = f"[reviewed] {notes or reason or 'Moved to Missing Info'}".strip()
-            _db_update_lead_status(
-                lead_id=lead_id,
-                new_status="missing_info",
-                reason=reason or "Moved to Missing Info",
-                notes=review_note,
-                db_path=db_path,
-            )
-        if was_top10:
-            conn_p = database.get_connection(db_path)
-            try:
-                with conn_p:
-                    conn_p.execute("UPDATE leads SET is_top10_selected = 0 WHERE id = ?", (lead_id,))
-            finally:
-                conn_p.close()
+        if pre_lead and int(pre_lead.get("is_top10_selected") or 0) == 1:
+            with _db_conn(db_path, commit=True) as conn_p:
+                conn_p.execute("UPDATE leads SET is_top10_selected = 0 WHERE id = ?", (lead_id,))
     elif action == "defer":
-        deferred_until = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
-        review_note = f"[reviewed] {notes or 'Deferred 24h by user'}".strip()
         _db_update_lead_status(
             lead_id=lead_id,
             new_status="deferred",
             reason="Deferred 24h by user",
-            notes=review_note,
-            deferred_until=deferred_until,
-            db_path=db_path
+            notes=f"[reviewed] {notes or 'Deferred 24h by user'}".strip(),
+            deferred_until=(datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"),
+            db_path=db_path,
         )
     elif action == "outreach_ready":
-        _db_update_lead_status(
-            lead_id=lead_id,
-            new_status="outreach_ready",
-            reason="Kept Outreach Ready",
-            notes=notes,
-            db_path=db_path
-        )
+        _db_update_lead_status(lead_id=lead_id, new_status="outreach_ready", reason="Kept Outreach Ready", notes=notes, db_path=db_path)
     elif action == "next":
-        # Advance to the next pending queue lead without altering an already-logged contacted status
-        queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-        stats = database.get_pipeline_stats(db_path=db_path)
-        raw_leads = queue_data.get("leads", [])
-        next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
+        qd = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
+        rows = qd.get("leads", [])
         next_raw = None
-        if raw_leads:
-            curr_idx = next((idx for idx, row in enumerate(raw_leads) if row.get("id") == lead_id), None)
-            if curr_idx is None:
-                next_raw = raw_leads[0]
-            elif len(raw_leads) > 1:
-                next_raw = raw_leads[(curr_idx + 1) % len(raw_leads)]
-            else:
-                next_raw = raw_leads[0]
-        next_lead = unpack_audit(next_raw, include_pitches=True, db_path=db_path) if next_raw else None
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/action_response.html",
-            context={
-                "lead": next_lead,
-                "selected_lead": next_lead,
-                "queue_leads": next_leads,
-                "done_today": queue_data.get("done_today", 0),
-                "daily_queue_size": daily_size,
-                "remaining_quota": queue_data.get("remaining_quota", 0),
-                "stats": stats,
-                "v4_lane_counts": _query_v4_lane_and_diagnosis_counts(db_path)["lane_counts"],
-            }
-        )
+        if rows:
+            curr_idx = next((idx for idx, row in enumerate(rows) if row.get("id") == lead_id), None)
+            next_raw = rows[(curr_idx + 1) % len(rows)] if curr_idx is not None and len(rows) > 1 else rows[0]
+        return _render_queue_advance_response(request, cfg=cfg, active_ws=active_ws, next_raw=next_raw, raw_leads=rows, queue_data=qd)
 
-    # If action was triggered from contacted lead drawer
-    if stay == "drawer" or source == "drawer":
+    if stay == "drawer" or source == "drawer" or stay == "true":
+        is_drawer_flag = (stay == "drawer" or source == "drawer")
         current_lead = database.get_lead_by_id(lead_id, db_path=db_path)
-        unpacked_current = unpack_audit(current_lead, include_pitches=True, include_history=False, db_path=db_path)
-        history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-        unpacked_current = _attach_drawer_defaults(unpacked_current, history)
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/lead_card.html",
-            context={
-                "lead": unpacked_current,
-                "history": history,
-                "is_drawer": True,
-                "suppress_oob_tiles": True,
-                "is_contacted_page": ((unpacked_current or {}).get("status") == "contacted"),
-                "status_saved": True,
-                "status_message": f"✓ Status updated to '{action.replace('_', ' ').title()}' ({channel or 'Logged'})"
-            }
+        return _render_lead_card_response(
+            request,
+            current_lead,
+            cfg=cfg,
+            active_ws=active_ws,
+            is_drawer=is_drawer_flag,
+            suppress_oob_tiles=is_drawer_flag,
+            extra_ctx={"status_saved": True, "status_message": f"✓ Status updated to '{action.replace('_', ' ').title()}' ({channel or 'Logged'})"},
         )
 
-    # If user selected to stay on the lead in card view
-    if stay == "true" or in_grid == "true":
-        current_lead = database.get_lead_by_id(lead_id, db_path=db_path)
-        unpacked_current = unpack_audit(current_lead, include_pitches=True, db_path=db_path)
-        queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-        stats = database.get_pipeline_stats(db_path=db_path)
-        raw_leads = queue_data.get("leads", [])
-        next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
-
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/lead_card.html",
-            context={
-                "lead": unpacked_current,
-                "selected_lead": unpacked_current,
-                "queue_leads": next_leads,
-                "status_saved": True,
-                "status_message": f"✓ Status updated to '{action.replace('_', ' ').title()}' ({channel or 'Logged'})",
-                "done_today": queue_data.get("done_today", 0),
-                "daily_queue_size": daily_size,
-                "remaining_quota": queue_data.get("remaining_quota", 0),
-                "stats": stats,
-            }
-        )
-
-    # Otherwise fetch next lead in line and advance queue
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    stats = database.get_pipeline_stats(db_path=db_path)
-    raw_leads = queue_data.get("leads", [])
-    next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
-    next_lead = unpack_audit(raw_leads[0], include_pitches=True, db_path=db_path) if raw_leads else None
-
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/action_response.html",
-        context={
-            "lead": next_lead,
-            "selected_lead": next_lead,
-            "queue_leads": next_leads,
-            "done_today": queue_data.get("done_today", 0),
-            "daily_queue_size": daily_size,
-            "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats,
-            "v4_lane_counts": _query_v4_lane_and_diagnosis_counts(db_path)["lane_counts"],
-        }
-    )
+    return _render_queue_advance_response(request, cfg=cfg, active_ws=active_ws)
 
 
 @app.post("/api/leads/{lead_id}/update", response_class=HTMLResponse)
 async def post_lead_update(
     request: Request,
     lead_id: int,
-    business_name: Optional[str] = Form(None),
-    website_url: Optional[str] = Form(None),
-    phone: Optional[str] = Form(None),
-    clean_phone: Optional[str] = Form(None),
-    line_type: Optional[str] = Form(None),
-    city: Optional[str] = Form(None),
-    niche: Optional[str] = Form(None),
-    dm_name: Optional[str] = Form(None),
-    dm_title: Optional[str] = Form(None),
-    dm_email: Optional[str] = Form(None),
-    dm_linkedin: Optional[str] = Form(None),
-    generic_email: Optional[str] = Form(None),
-    status: Optional[str] = Form(None),
-    status_reason: Optional[str] = Form(None),
-    manual_notes: Optional[str] = Form(None),
-    whatsapp_url: Optional[str] = Form(None),
-    source: Optional[str] = Form(None)
+    source: Optional[str] = Form(None),
 ):
-    """Updates editable lead information in the SQLite database and refreshes the card or drawer in-place."""
+    """Updates editable lead information in SQLite and refreshes the card or drawer in-place."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
-    daily_size = get_daily_queue_size(cfg)
 
     existing = database.get_lead_by_id(lead_id, db_path=db_path)
     if not existing:
         raise HTTPException(status_code=404, detail="Lead not found")
 
     raw_form = await request.form()
-    if phone is None and "phone" in raw_form:
-        phone = raw_form.get("phone")
-    if clean_phone is None and "clean_phone" in raw_form:
-        clean_phone = raw_form.get("clean_phone")
-    if website_url is None and "website_url" in raw_form:
-        website_url = raw_form.get("website_url")
-    if line_type is None and "line_type" in raw_form:
-        line_type = raw_form.get("line_type")
-    if city is None and "city" in raw_form:
-        city = raw_form.get("city")
-    if niche is None and "niche" in raw_form:
-        niche = raw_form.get("niche")
-    if dm_name is None and "dm_name" in raw_form:
-        dm_name = raw_form.get("dm_name")
-    if dm_title is None and "dm_title" in raw_form:
-        dm_title = raw_form.get("dm_title")
-    if dm_email is None and "dm_email" in raw_form:
-        dm_email = raw_form.get("dm_email")
-    if dm_linkedin is None and "dm_linkedin" in raw_form:
-        dm_linkedin = raw_form.get("dm_linkedin")
-    if generic_email is None and "generic_email" in raw_form:
-        generic_email = raw_form.get("generic_email")
-    if status_reason is None and "status_reason" in raw_form:
-        status_reason = raw_form.get("status_reason")
-    if manual_notes is None and "manual_notes" in raw_form:
-        manual_notes = raw_form.get("manual_notes")
-    if whatsapp_url is None and "whatsapp_url" in raw_form:
-        whatsapp_url = raw_form.get("whatsapp_url")
+    fields_to_update: Dict[str, Any] = {}
+    if "business_name" in raw_form and str(raw_form.get("business_name") or "").strip():
+        fields_to_update["business_name"] = str(raw_form.get("business_name")).strip()
+    if "status" in raw_form and str(raw_form.get("status") or "").strip():
+        fields_to_update["status"] = str(raw_form.get("status")).strip()
+    if "phone" in raw_form:
+        p_val = str(raw_form.get("phone") or "").strip()
+        fields_to_update["phone"] = p_val or None
+        if not p_val:
+            fields_to_update["clean_phone"] = None
+    elif "clean_phone" in raw_form:
+        fields_to_update["clean_phone"] = str(raw_form.get("clean_phone") or "").strip() or None
 
-    fields_to_update = {}
-    if business_name is not None and business_name.strip():
-        fields_to_update["business_name"] = business_name.strip()
-    if website_url is not None:
-        fields_to_update["website_url"] = website_url.strip() if website_url.strip() else None
-    if phone is not None:
-        if phone.strip():
-            fields_to_update["phone"] = phone.strip()
-        else:
-            fields_to_update["phone"] = None
-            fields_to_update["clean_phone"] = None
-    elif clean_phone is not None:
-        if clean_phone.strip():
-            fields_to_update["clean_phone"] = clean_phone.strip()
-        else:
-            fields_to_update["clean_phone"] = None
-    if line_type is not None:
-        fields_to_update["line_type"] = line_type.strip() if line_type.strip() else None
-    if city is not None:
-        fields_to_update["city"] = city.strip() if city.strip() else None
-    if niche is not None:
-        fields_to_update["niche"] = niche.strip() if niche.strip() else None
-    if dm_name is not None:
-        fields_to_update["dm_name"] = dm_name.strip() if dm_name.strip() else None
-    if dm_title is not None:
-        fields_to_update["dm_title"] = dm_title.strip() if dm_title.strip() else None
-    if dm_email is not None:
-        fields_to_update["dm_email"] = dm_email.strip() if dm_email.strip() else None
-    if dm_linkedin is not None:
-        fields_to_update["dm_linkedin"] = dm_linkedin.strip() if dm_linkedin.strip() else None
-    if generic_email is not None:
-        fields_to_update["generic_email"] = generic_email.strip() if generic_email.strip() else None
-    if status is not None and status.strip():
-        fields_to_update["status"] = status.strip()
-    if status_reason is not None:
-        fields_to_update["status_reason"] = status_reason.strip() if status_reason.strip() else None
-    if manual_notes is not None:
-        fields_to_update["manual_notes"] = manual_notes.strip() if manual_notes.strip() else None
-    if whatsapp_url is not None:
-        fields_to_update["whatsapp_url"] = whatsapp_url.strip() if whatsapp_url.strip() else None
+    for field in ("website_url", "line_type", "city", "niche", "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "status_reason", "manual_notes", "whatsapp_url"):
+        if field in raw_form:
+            fields_to_update[field] = str(raw_form.get(field) or "").strip() or None
 
     updated = database.update_lead_fields(lead_id, fields_to_update, db_path=db_path)
     contact_fields = {"website_url", "phone", "clean_phone", "line_type", "dm_email", "generic_email", "whatsapp_url"}
-    if (contact_fields & set(fields_to_update.keys())) and (status is None or status.strip() == existing.get("status")):
+    req_status = str(raw_form.get("status") or "").strip() or None
+    if (contact_fields & set(fields_to_update.keys())) and (req_status is None or req_status == existing.get("status")):
         updated = _reclassify_after_contact_edit(updated, cfg, db_path)
 
-    unpacked_lead = unpack_audit(updated, include_pitches=True, include_history=(source != "drawer"), db_path=db_path)
-
-    if source == "drawer":
-        history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-        unpacked_lead = _attach_drawer_defaults(unpacked_lead, history)
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/lead_card.html",
-            context={
-                "lead": unpacked_lead,
-                "history": history,
-                "is_drawer": True,
-                "suppress_oob_tiles": True,
-                "is_contacted_page": ((unpacked_lead or {}).get("status") == "contacted"),
-                "status_saved": True,
-                "status_message": "✓ Contractor details updated in SQLite!"
-            }
-        )
-
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    raw_leads = queue_data.get("leads", [])
-    next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
-    stats = database.get_pipeline_stats(db_path=db_path)
-
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context={
-            "lead": unpacked_lead,
-            "lead_updated": True,
-            "status_message": "✓ Lead details updated and saved to SQLite!",
-            "queue_leads": next_leads,
-            "selected_lead": unpacked_lead,
-            "done_today": queue_data.get("done_today", 0),
-            "daily_queue_size": daily_size,
-            "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats
-        }
+    is_drawer_flag = (source == "drawer")
+    extra = (
+        {"status_saved": True, "status_message": "✓ Contractor details updated in SQLite!"}
+        if is_drawer_flag
+        else {"lead_updated": True, "status_message": "✓ Lead details updated and saved to SQLite!"}
     )
+    return _render_lead_card_response(request, updated, cfg=cfg, active_ws=active_ws, is_drawer=is_drawer_flag, suppress_oob_tiles=is_drawer_flag, extra_ctx=extra)
 
 
 @app.post("/api/leads/{lead_id}/toggle-whatsapp", response_class=HTMLResponse)
-async def toggle_whatsapp_channel(
-    request: Request,
-    lead_id: int,
-    source: Optional[str] = None
-):
-    """
-    Toggles WhatsApp as an available outreach channel for a lead.
-    If WhatsApp is not active: formats phone number into wa.me link and saves to SQLite.
-    If WhatsApp is already active: removes whatsapp_url (NULL) in SQLite.
-    Returns refreshed lead card or drawer in-place.
-    """
+async def toggle_whatsapp_channel(request: Request, lead_id: int, source: Optional[str] = None):
+    """Toggles WhatsApp availability for a lead and returns refreshed card or drawer."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
-    daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    audit_raw = lead.get("audit_json")
-    if audit_raw and isinstance(audit_raw, str):
-        try:
-            audit = json.loads(audit_raw)
-        except Exception:
-            audit = {}
-    elif isinstance(audit_raw, dict):
-        audit = dict(audit_raw)
-    else:
-        audit = {}
-
+    audit = _load_audit_dict(lead)
     current_wa = lead.get("whatsapp_url")
     if current_wa and current_wa.strip():
-        # Toggle OFF: remove WhatsApp channel and update audit metadata
-        audit["whatsapp_url"] = None
-        audit["is_whatsapp_active"] = False
-        audit["whatsapp_source"] = "removed"
+        audit.update({"whatsapp_url": None, "is_whatsapp_active": False, "whatsapp_source": "removed"})
         database.update_lead_fields(lead_id, {"whatsapp_url": None, "audit_json": json.dumps(audit)}, db_path=db_path)
         action_msg = "WhatsApp removed as channel"
     else:
-        # Toggle ON: construct direct WhatsApp link using phone digits
-        phone = lead.get("clean_phone") or lead.get("phone")
-        digits = re.sub(r"\D", "", str(phone)) if phone else ""
-        if len(digits) == 10:
-            digits = f"1{digits}"
-
+        digits = extract_phone_digits(lead) or ""
         if len(digits) < 10:
             action_msg = "Cannot enable WhatsApp: add a valid phone number first"
         else:
             new_wa = f"https://wa.me/{digits}"
-            audit["whatsapp_url"] = new_wa
-            audit["is_whatsapp_active"] = True
-            audit["whatsapp_source"] = "manual"
+            audit.update({"whatsapp_url": new_wa, "is_whatsapp_active": True, "whatsapp_source": "manual"})
             database.update_lead_fields(lead_id, {"whatsapp_url": new_wa, "audit_json": json.dumps(audit)}, db_path=db_path)
             action_msg = "WhatsApp added as channel"
 
-    updated_lead = database.get_lead_by_id(lead_id, db_path=db_path)
-    unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=(source != "drawer"), db_path=db_path)
-
-    if source == "drawer":
-        history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-        unpacked = _attach_drawer_defaults(unpacked, history)
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/lead_card.html",
-            context={
-                "lead": unpacked,
-                "history": history,
-                "is_drawer": True,
-                "suppress_oob_tiles": True,
-                "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
-                "status_saved": True,
-                "status_message": f"✓ {action_msg}"
-            }
-        )
-
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    raw_leads = queue_data.get("leads", [])
-    next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
-    stats = database.get_pipeline_stats(db_path=db_path)
-
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context={
-            "lead": unpacked,
-            "status_saved": True,
-            "status_message": f"✓ {action_msg}",
-            "queue_leads": next_leads,
-            "selected_lead": unpacked,
-            "done_today": queue_data.get("done_today", 0),
-            "daily_queue_size": daily_size,
-            "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats
-        }
+    is_drawer_flag = (source == "drawer")
+    return _render_lead_card_response(
+        request,
+        database.get_lead_by_id(lead_id, db_path=db_path),
+        cfg=cfg,
+        active_ws=active_ws,
+        is_drawer=is_drawer_flag,
+        suppress_oob_tiles=is_drawer_flag,
+        extra_ctx={"status_saved": True, "status_message": f"✓ {action_msg}"},
     )
 
 
@@ -3928,39 +2919,25 @@ async def post_add_channel(
     lead_id: int,
     channel_type: str = Form(...),
     channel_url: str = Form(...),
-    source: Optional[str] = Form(None)
+    source: Optional[str] = Form(None),
 ):
-    """Adds a custom digital channel (Facebook, Instagram, LinkedIn, Contact Form, etc.) to a lead."""
+    """Adds a digital channel (Facebook, Instagram, LinkedIn, Form, WhatsApp, custom) to a lead."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
-    daily_size = get_daily_queue_size(cfg)
 
     lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
-    clean_url = channel_url.strip()
-    if clean_url and not (clean_url.startswith("http://") or clean_url.startswith("https://")):
-        clean_url = f"https://{clean_url}"
-
-    fields_to_update = {}
+    clean_url = format_external_url(channel_url)
     ch = channel_type.lower()
-    if ch == "facebook":
-        fields_to_update["facebook_url"] = clean_url
-    elif ch == "instagram":
-        fields_to_update["instagram_url"] = clean_url
-    elif ch == "whatsapp":
-        fields_to_update["whatsapp_url"] = clean_url
-    elif ch == "form":
-        fields_to_update["form_url"] = clean_url
-    elif ch == "linkedin":
-        fields_to_update["dm_linkedin"] = clean_url
+    direct_col = {"facebook": "facebook_url", "instagram": "instagram_url", "whatsapp": "whatsapp_url", "form": "form_url", "linkedin": "dm_linkedin"}.get(ch)
+    fields_to_update: Dict[str, Any] = {}
+    if direct_col:
+        fields_to_update[direct_col] = clean_url
     else:
-        try:
-            audit = json.loads(lead.get("audit_json") or "{}")
-        except Exception:
-            audit = {}
+        audit = _load_audit_dict(lead)
         if ch == "twitter":
             audit["twitter_url"] = clean_url
         else:
@@ -3973,44 +2950,16 @@ async def post_add_channel(
     updated_lead = database.get_lead_by_id(lead_id, db_path=db_path)
     if ch in ("facebook", "instagram", "form", "whatsapp", "linkedin") and updated_lead.get("status") in ("missing_info", "outreach_ready"):
         updated_lead = _reclassify_after_contact_edit(updated_lead, cfg, db_path)
-    unpacked = unpack_audit(updated_lead, include_pitches=True, include_history=(source != "drawer"), db_path=db_path)
 
-    if source == "drawer":
-        history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-        unpacked = _attach_drawer_defaults(unpacked, history)
-        return templates.TemplateResponse(
-            request=request,
-            name="partials/lead_card.html",
-            context={
-                "lead": unpacked,
-                "history": history,
-                "is_drawer": True,
-                "suppress_oob_tiles": True,
-                "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
-                "status_saved": True,
-                "status_message": f"✓ {channel_type.title()} channel added successfully!"
-            }
-        )
-
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    raw_leads = queue_data.get("leads", [])
-    next_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path) for l in raw_leads]
-    stats = database.get_pipeline_stats(db_path=db_path)
-
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context={
-            "lead": unpacked,
-            "status_saved": True,
-            "status_message": f"✓ {channel_type.title()} channel added successfully!",
-            "queue_leads": next_leads,
-            "selected_lead": unpacked,
-            "done_today": queue_data.get("done_today", 0),
-            "daily_queue_size": daily_size,
-            "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats
-        }
+    is_drawer_flag = (source == "drawer")
+    return _render_lead_card_response(
+        request,
+        updated_lead,
+        cfg=cfg,
+        active_ws=active_ws,
+        is_drawer=is_drawer_flag,
+        suppress_oob_tiles=is_drawer_flag,
+        extra_ctx={"status_saved": True, "status_message": f"✓ {channel_type.title()} channel added successfully!"},
     )
 
 
@@ -4019,9 +2968,9 @@ async def delete_outreach_entry(
     request: Request,
     lead_id: int,
     log_id: int,
-    source: Optional[str] = Form("drawer")
+    source: Optional[str] = Form("drawer"),
 ):
-    """Deletes an erroneous outreach log entry and refreshes the lead drawer."""
+    """Deletes an erroneous outreach log entry and refreshes the lead card/drawer."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
@@ -4032,21 +2981,10 @@ async def delete_outreach_entry(
 
     _db_delete_outreach_log(log_id, db_path=db_path)
     history = database.get_lead_outreach_history(lead_id, db_path=db_path)
-
     status_message = "✓ Outreach entry removed"
     if lead.get("status") == "contacted":
         if not history:
-            audit_raw = lead.get("audit_json")
-            if audit_raw and isinstance(audit_raw, str):
-                try:
-                    audit_data = json.loads(audit_raw)
-                except Exception:
-                    audit_data = {}
-            elif isinstance(audit_raw, dict):
-                audit_data = dict(audit_raw)
-            else:
-                audit_data = {}
-
+            audit_data = _load_audit_dict(lead)
             if audit_data.get("audit_completed"):
                 for k in ("dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "facebook_url", "instagram_url", "whatsapp_url", "form_url", "line_type"):
                     audit_data[k] = lead.get(k)
@@ -4060,24 +2998,15 @@ async def delete_outreach_entry(
             latest_ch = history[0].get("channel", "unknown")
             database.update_lead_fields(lead_id, {"status_reason": f"Contacted via {latest_ch}"}, db_path=db_path)
             lead = database.get_lead_by_id(lead_id, db_path=db_path) or lead
-            status_message = "✓ Outreach entry removed"
 
-    is_drawer_ctx = (source == "drawer")
-    unpacked = unpack_audit(lead, include_pitches=True, include_history=False, db_path=db_path)
-    unpacked = _attach_drawer_defaults(unpacked, history)
-
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context={
-            "lead": unpacked,
-            "history": history,
-            "is_drawer": is_drawer_ctx,
-            "suppress_oob_tiles": True,
-            "is_contacted_page": ((unpacked or {}).get("status") == "contacted"),
-            "status_saved": True,
-            "status_message": status_message
-        }
+    return _render_lead_card_response(
+        request,
+        lead,
+        cfg=cfg,
+        active_ws=active_ws,
+        is_drawer=(source == "drawer"),
+        suppress_oob_tiles=True,
+        extra_ctx={"status_saved": True, "status_message": status_message},
     )
 
 
@@ -4086,11 +3015,10 @@ async def get_contacted_leads_view(
     request: Request,
     channel: Optional[str] = "all",
     search: Optional[str] = None,
-    view: Optional[str] = "table",
     country: Optional[str] = "ALL",
-    page: int = 1
+    page: int = 1,
 ):
-    """Renders the dedicated Contacted Leads view tracking all outreach interactions."""
+    """Renders the dedicated Contacted Leads Table View tracking all outreach interactions."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
     db_path = active_ws["db_path"]
@@ -4137,7 +3065,6 @@ async def get_contacted_leads_view(
             "total_count": total_count,
             "current_channel": channel or "all",
             "search": search or "",
-            "view_mode": "table",
             "page": page,
             "contacted_stats": contacted_stats,
             "channel_platforms": cfg.get("outreach_channels", {}).get("platforms", {}),
@@ -4367,75 +3294,28 @@ async def get_master_leads_view(
     request: Request,
     status: Optional[str] = "all",
     search: Optional[str] = None,
-    channel: Optional[str] = "all",
-    flaw_type: Optional[str] = None,
-    min_rating: Optional[float] = None,
-    deal_tier: Optional[str] = "all",
-    top10: Optional[str] = None,
-    top_n: Optional[str] = None,
-    industry: Optional[str] = "all",
     lane: Optional[str] = "all",
     diagnosis: Optional[str] = None,
     country: Optional[str] = "ALL",
-    view: Optional[str] = "table",
-    page: int = 1
+    page: int = 1,
 ):
-    """Renders the Master Leads Archive table view with omni-search, status filters and cards grid mode."""
+    """Renders the Master Leads Archive Table View with omni-search and status KPI filtering."""
     cfg = load_config()
     active_ws = resolve_request_workspace(request, cfg)
-    db_path = active_ws["db_path"]
-    shot_dir = active_ws["screenshot_dir"]
+    db_path, shot_dir = active_ws["db_path"], active_ws["screenshot_dir"]
     daily_size = get_daily_queue_size(cfg)
-    t30_industries = _get_30day_industries(cfg)
-    valid_industry_keys = {i["industry_key"] for i in t30_industries} | {"other"}
 
     limit = 50
     offset = max(0, (page - 1) * limit)
-    tier_norm = (deal_tier or "all").strip().lower()
-    active_deal_tier = tier_norm if tier_norm in VALID_DEAL_TIERS else "all"
-    top10_only = (
-        str(top10 or "").strip().lower() in {"1", "true", "yes"}
-        or str(top_n or "").strip().lower() in {"1", "true", "yes"}
-    )
-    ind_norm = (industry or "all").strip()
-    active_industry = ind_norm if ind_norm in valid_industry_keys else "all"
     active_lane = _normalize_v4_lane_param(lane)
     active_diagnosis = str(diagnosis or "").strip()
     active_country = _normalize_country_filter(country)
 
-    if top10_only or active_industry != "all" or active_lane != "all" or active_diagnosis or active_country != "ALL":
-        leads, total_count = _get_filtered_30day_leads_master(
-            db_path=db_path,
-            status=status,
-            search=search,
-            channel=channel,
-            flaw_type=flaw_type,
-            min_rating=min_rating,
-            deal_tier=active_deal_tier,
-            top10_only=top10_only,
-            industry_key=active_industry,
-            limit=limit,
-            offset=offset,
-            lane=active_lane,
-            diagnosis=active_diagnosis,
-            country=active_country,
-        )
-    else:
-        leads, total_count = _db_get_leads_master(
-            status=status,
-            search=search,
-            channel=channel,
-            flaw_type=flaw_type,
-            min_rating=min_rating,
-            deal_tier=active_deal_tier,
-            limit=limit,
-            offset=offset,
-            db_path=db_path
-        )
-    unpacked_leads = [
-        unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir)
-        for l in leads
-    ]
+    leads, total_count = _query_leads_master(
+        db_path=db_path, status=status, search=search, lane=active_lane,
+        diagnosis=active_diagnosis, country=active_country, limit=limit, offset=offset,
+    )
+    unpacked_leads = [unpack_audit(l, include_pitches=False, include_history=False, db_path=db_path, screenshot_dir=shot_dir) for l in leads]
     stats = database.get_pipeline_stats(db_path=db_path)
     queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
     v4_counts_data = _query_v4_lane_and_diagnosis_counts(db_path, country=active_country)
@@ -4449,18 +3329,10 @@ async def get_master_leads_view(
             "total_count": total_count,
             "current_status": status,
             "search": search or "",
-            "current_channel": channel or "all",
-            "flaw_type": flaw_type or "",
-            "min_rating": min_rating or "",
-            "current_deal_tier": active_deal_tier,
-            "top10_only": top10_only,
-            "current_industry": active_industry,
-            "test_30day_industries": t30_industries,
             "v4_lane_counts": v4_counts_data["lane_counts"],
             "active_lane": active_lane,
             "active_diagnosis": active_diagnosis,
             "current_country": active_country,
-            "view_mode": "table",
             "page": page,
             "stats": stats,
             "done_today": queue_data.get("done_today", 0),
@@ -4678,24 +3550,14 @@ async def post_lead_followup_event(
         ctx = _workspace_template_context(request, cfg, active_ws, ctx)
         return templates.TemplateResponse(request=request, name="followups.html", context=ctx)
 
-    updated = database.get_lead_by_id(lead_id, db_path=db_path) or lead
-    unpacked = unpack_audit(updated, include_pitches=True, include_history=True, db_path=db_path, screenshot_dir=active_ws["screenshot_dir"])
-    daily_size = get_daily_queue_size(cfg)
-    queue_data = database.get_daily_queue(daily_queue_size=daily_size, db_path=db_path)
-    stats = database.get_pipeline_stats(db_path=db_path)
-    return templates.TemplateResponse(
-        request=request,
-        name="partials/lead_card.html",
-        context={
-            "lead": unpacked,
-            "selected_lead": unpacked,
-            "status_saved": True,
-            "status_message": msg,
-            "done_today": queue_data.get("done_today", 0),
-            "daily_queue_size": daily_size,
-            "remaining_quota": queue_data.get("remaining_quota", 0),
-            "stats": stats,
-        },
+    return _render_lead_card_response(
+        request,
+        database.get_lead_by_id(lead_id, db_path=db_path) or lead,
+        cfg=cfg,
+        active_ws=active_ws,
+        is_drawer=False,
+        suppress_oob_tiles=True,
+        extra_ctx={"status_saved": True, "status_message": msg},
     )
 
 

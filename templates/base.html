@@ -412,36 +412,6 @@
       return false;
     }
 
-    function fallbackCopyText(text, btnElement) {
-      var textArea = document.createElement("textarea");
-      textArea.value = text;
-      textArea.style.position = "fixed";
-      textArea.style.left = "-999999px";
-      document.body.appendChild(textArea);
-      textArea.focus();
-      textArea.select();
-      try {
-        document.execCommand('copy');
-        showCopySuccess(btnElement);
-      } catch (err) {
-        console.error('Fallback copy error:', err);
-      }
-      document.body.removeChild(textArea);
-    }
-
-    function showCopySuccess(btnElement) {
-      if (!btnElement) return;
-      var originalHtml = btnElement.innerHTML;
-      btnElement.innerHTML = '<span>✓</span>';
-      btnElement.classList.add('copied');
-      btnElement.setAttribute('title', 'Copied to clipboard!');
-      setTimeout(function() {
-        btnElement.innerHTML = originalHtml;
-        btnElement.classList.remove('copied');
-        btnElement.setAttribute('title', 'Copy pitch to clipboard');
-      }, 1400);
-    }
-
     // Drawer Client Management
     function openDrawer() {
       const content = document.getElementById('lead-drawer-content');
@@ -835,7 +805,6 @@
         }
         if (path.indexOf('/email-modal') !== -1) {
           return (
-            path.indexOf('preset=v2_email') === -1 &&
             path.indexOf('preset=manual') === -1 &&
             path.indexOf('preset=ai_email') === -1 &&
             path.indexOf('preset=ai_followup_1') === -1 &&

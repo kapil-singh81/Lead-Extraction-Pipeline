@@ -179,7 +179,7 @@
   }
 
   document.addEventListener('htmx:afterSwap', function(evt) {
-    if (evt.detail && evt.detail.target && (evt.detail.target.id === 'queue-tiles-container' || evt.detail.target.id === 'queue-tiles-list')) {
+    if (evt.detail && evt.detail.target && evt.detail.target.id === 'queue-tiles-container') {
       const searchInput = document.getElementById('queue-search-input');
       filterQueueList(searchInput ? searchInput.value : '');
       const visible = getVisibleTiles();
@@ -230,12 +230,6 @@
         )
       );
     }
-
-    document.addEventListener('htmx:afterSwap', function(evt) {
-      if (evt.detail && evt.detail.target && evt.detail.target.id === 'queue-card-container') {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    });
 
     document.addEventListener('keydown', function(e) {
       const active = document.activeElement;

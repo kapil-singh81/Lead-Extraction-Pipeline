@@ -459,7 +459,7 @@ body {
 /* Content Area */
 .content-container {
   padding: 12px 20px;
-  max-width: 1600px;
+  max-width: 1440px;
   margin: 0 auto;
   width: 100%;
 }
@@ -1111,10 +1111,6 @@ html.dark .pitch-badge.reciprocity {
   align-items: start;
 }
 
-#followups-workspace .queue-split-layout {
-  grid-template-columns: 290px 1fr;
-}
-
 @media (max-width: 1024px) {
   .queue-split-layout {
     grid-template-columns: 1fr;
@@ -1589,7 +1585,7 @@ html.dark .table-lead-row:hover td {
 
 .drawer-panel {
   width: 100%;
-  max-width: min(1060px, 92vw);
+  max-width: min(860px, 90vw);
   height: 100%;
   background: var(--bg-card);
   box-shadow: -8px 0 30px rgba(0, 0, 0, 0.35);

@@ -162,8 +162,9 @@ def test_streamlined_pages_sidebar_settings_and_removed_legacy_ui(dash_env):
 
     r_leads = client.get("/leads?status=all")
     assert r_leads.status_code == 200 and "Apex Med Spa" in r_leads.text
-    for removed_lead_ui in ("Cards Grid", "Backup (", "Tier 2 Patch", "B:", "R:"):
+    for removed_lead_ui in ("Cards Grid", "Backup (", "Tier 2 Patch", "B:", "R:", "contacted-kpi-grid", "kpi-icon-wrap"):
         assert removed_lead_ui not in r_leads.text
+    assert "q-filter-pill v4-compact-control" in r_leads.text and "Outreach Ready (" in r_leads.text
     assert "Prime Rebuild" in r_leads.text
     assert client.get("/leads?lane=lane_quarantine_blocked").status_code == 200
 

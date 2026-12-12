@@ -7,35 +7,31 @@
 {% block content %}
 <div class="archive-page-wrapper">
   {% set active_st = (current_status or 'all') | lower %}
-  <!-- Top Clickable Status KPI Cards -->
-  <div class="contacted-kpi-grid" role="navigation" aria-label="Filter stored leads by status">
-    {% for st_key, icon_bg, icon_fg, icon_emoji, card_title in [
-      ('all', 'rgba(37, 99, 235, 0.12)', '#3b82f6', '📋', 'All Leads'),
-      ('outreach_ready', 'rgba(14, 165, 233, 0.12)', '#0ea5e9', '🎯', 'Outreach Ready'),
-      ('contacted', 'rgba(34, 197, 94, 0.12)', '#22c55e', '📞', 'Contacted'),
-      ('replied', 'rgba(168, 85, 247, 0.12)', '#a855f7', '💬', 'Replied'),
-      ('deferred', 'rgba(245, 158, 11, 0.12)', '#f59e0b', '⏳', 'Deferred'),
-      ('missing_info', 'rgba(234, 179, 8, 0.12)', '#eab308', '🔍', 'Missing Info'),
-      ('disqualified', 'rgba(239, 68, 68, 0.12)', '#ef4444', '❌', 'Disqualified'),
-      ('new', 'rgba(100, 116, 139, 0.14)', '#64748b', '✨', 'New')
-    ] %}
-    {% set st_target = 'all' if (active_st == st_key and st_key != 'all') else st_key %}
-    {% set st_count = (stats.total | default(0)) if st_key == 'all' else (stats.get(st_key, 0)) %}
-    <a href="/leads?status={{ st_target }}{% if search %}&search={{ search | urlencode }}{% endif %}"
-       class="contacted-kpi-card {% if active_st == st_key %}active{% endif %}"
-       {% if active_st == st_key %}aria-current="page"{% endif %}>
-      <div class="kpi-icon-wrap" style="background: {{ icon_bg }}; color: {{ icon_fg }};">{{ icon_emoji }}</div>
-      <div class="kpi-info">
-        <span class="kpi-label">{{ card_title }}</span>
-        <strong class="kpi-num">{{ st_count }}</strong>
-      </div>
-    </a>
-    {% endfor %}
-  </div>
-
-  <!-- Minimal Search Toolbar + Table View -->
+  <!-- Compact Status Filter Pills + Minimal Search Toolbar + Table View -->
   <div class="table-card">
     <div class="table-filter-bar">
+      <div class="queue-filter-pills-row" style="margin: 0;" role="navigation" aria-label="Filter stored leads by status">
+        {% for st_key, card_title in [
+          ('all', 'All'),
+          ('outreach_ready', 'Outreach Ready'),
+          ('contacted', 'Contacted'),
+          ('replied', 'Replied'),
+          ('deferred', 'Deferred'),
+          ('missing_info', 'Missing Info'),
+          ('disqualified', 'Disqualified'),
+          ('new', 'New')
+        ] %}
+        {% set st_target = 'all' if (active_st == st_key and st_key != 'all') else st_key %}
+        {% set st_count = (stats.total | default(0)) if st_key == 'all' else (stats.get(st_key, 0)) %}
+        <a href="/leads?status={{ st_target }}{% if search %}&search={{ search | urlencode }}{% endif %}"
+           class="q-filter-pill v4-compact-control {% if active_st == st_key %}active{% endif %}"
+           style="display: inline-flex; align-items: center; text-decoration: none;"
+           {% if active_st == st_key %}aria-current="page"{% endif %}>
+          {{ card_title }} ({{ st_count }})
+        </a>
+        {% endfor %}
+      </div>
+
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
         <form method="GET" action="/leads" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
           {% if active_st and active_st != 'all' %}
@@ -46,7 +42,7 @@
                  class="search-input"
                  placeholder="Search name, phone, domain, city, flaw..."
                  value="{{ search | default('') }}"
-                 style="min-width: 260px;">
+                 style="min-width: 240px;">
           <button type="submit" class="btn-action" style="background: var(--bg-subtle); border: 1px solid var(--border-color);">
             Filter
           </button>

@@ -94,35 +94,50 @@ def test_grounded_copy_validator_all_9_diagnoses_and_parser(base_cfg):
         "review_count": 20, "lead_lane": "lane_conversion_fix", "opportunity_diagnosis": "broken_booking_or_intake",
         "conversion_probe_json": json.dumps({"has_valid_booking_iframe": True, "after_hours_capture_present": True}),
     }, base_cfg)
+    clean_body = (
+        "**On iPhone**, clicking book on canyonridgedental.com drops visitors straight onto a login screen before open times appear. "
+        "Local patients comparing dental clinics on Safari rarely create an account just to check when an appointment is free, "
+        "so ready bookings drop out right at that step instead of calling your front desk. Making open times visible before asking "
+        "for details stops hesitant browsers from backing out to search. "
+        "I recorded a 60-second screen clip showing the exact step.\n\nWant me to send it?\n\nBest,\nKapil"
+    )
+    clean_dm = (
+        "- On iPhone, tapping book on canyonridgedental.com stops ready patients at a login screen before open appointment times load. "
+        "Local patients comparing clinics rarely create an account first, so high-intent bookings leave right at that step. "
+        "I recorded a 60-second clip showing that step and clean fix. Want me to send it over?"
+    )
     clean = {
-        "initial_email": {"subject": "Canyon Ridge Dental scheduling note", "body": "**Hi team**, clicking book hits a login gate.\n\n\nWant my 60-second screen recording?\n\nBest,\nKapil"},
-        "initial_dm_sms": "- Quick note on your website booking link asking visitors to log in first. Want the 60-second clip?",
-        "followup_1": "Following up on that quick clip for your scheduling flow. Worth sending?",
-        "followup_2": "Happy to send that short recording over anytime timing is right. Kapil",
+        "initial_email": {"subject": "Canyon Ridge Dental scheduling note", "body": clean_body},
+        "initial_dm_sms": clean_dm,
+        "followup_1": "Second note on your scheduling page: placing direct callback details beside that button keeps hesitant visitors on your page. Worth sharing that short clip?",
+        "followup_2": "Happy to send that short recording over anytime timing works better.\n\nBest,\nKapil",
     }
     ok = v4_outreach.validate_and_clean_v4_pitch(clean, ev, base_cfg)
     assert ok["valid"] is True and "**" not in ok["cleaned_pitch"]["initial_email"]["body"] and not ok["cleaned_pitch"]["initial_dm_sms"].startswith("-")
 
-    bad = {"initial_email": {"subject": "Re: Quick question", "body": "I hope this email finds you well [Name]! Visit https://example.com LCP iPhone " + ("word " * 120)}, "initial_dm_sms": "You have no online booking on your website.", "followup_1": "Your 20 reviews rock.", "followup_2": "There is no contact form."}
+    bad = {"initial_email": {"subject": "Re: Quick question", "body": "Hi team, I hope this email finds you well [Name]! Visit https://example.com LCP UX/UI " + ("word " * 95)}, "initial_dm_sms": "You have no online booking on your website.", "followup_1": "Following up on your 20 reviews.", "followup_2": "There is no contact form."}
     reasons = " | ".join(v4_outreach.validate_and_clean_v4_pitch(bad, ev, base_cfg)["reasons"])
-    for tag in ("banned_subject_prefix:re:", "banned_ai_phrase:", "unresolved_placeholder:", "raw_url_forbidden:", "word_limit_exceeded:", "contradiction_no_online_booking:", "contradiction_reviews_claim:", "contradiction_no_after_hours_capture:", "dev_jargon:", "banned_device_platform_noun:"):
+    for tag in ("banned_subject_prefix:re:", "banned_opening_greeting:initial_email.body", "banned_ai_phrase:", "unresolved_placeholder:", "raw_url_forbidden:", "word_limit_exceeded:", "word_limit_under:initial_dm_sms", "banned_followup_fluff:followup_1", "contradiction_no_online_booking:", "contradiction_reviews_claim:", "contradiction_no_after_hours_capture:", "dev_jargon:"):
         assert tag in reasons
 
     for diag in ("paid_ad_conversion_leak", "ota_commission_leak", "broken_booking_or_intake", "luxury_perception_gap", "missing_closing_proof", "ssl_trust_warning", "parked_or_dead_site", "directory_only_upgrade", "no_website_greenfield"):
         for mode in ("email_first", "whatsapp_first"):
             e = v4_outreach.extract_v4_evidence_packet(_sample_lead_for_diag(diag), base_cfg)
             p = v4_outreach.build_v4_fallback_pitch(e, channel_mode=mode, config=base_cfg)
-            assert p["initial_email"]["body"].rstrip().endswith(str(base_cfg["v4_outreach"]["sender_name"]).strip()) and len(p["initial_email"]["subject_options"]) == 3
+            sender = str(base_cfg["v4_outreach"]["sender_name"]).strip()
+            assert p["initial_email"]["body"].rstrip().endswith(sender) and len(p["initial_email"]["subject_options"]) == 3
+            assert not p["initial_dm_sms"].rstrip().endswith(sender)
             assert "in austin" not in (p["initial_email"]["subject"] + p["initial_email"]["body"]).lower()
             assert "http://" not in p["initial_email"]["body"].lower()
-            assert v4_outreach.validate_and_clean_v4_pitch(p, e, base_cfg)["valid"] is True
+            assert v4_outreach.validate_and_clean_v4_pitch(p, e, base_cfg, channel_mode=mode)["valid"] is True
 
     # Prompt & parser + Maps-ads evidence signal integration
     ads_ev = v4_outreach.extract_v4_evidence_packet({"business_name": "Lone Star HVAC", "city": "Dallas TX", "maps_sponsored": 1, "website_url": "https://lonestar.com", "review_count": 90, "lead_lane": "lane_conversion_fix", "opportunity_diagnosis": "paid_ad_conversion_leak"}, base_cfg)
     prompt = v4_outreach.build_v4_outreach_prompt(ads_ev, channel_mode="email_first", config=base_cfg)
     assert ads_ev["verified_facts"]["has_active_paid_ads"] is True and "has_active_paid_ads=True" in prompt and "DO NOT CLAIM" in prompt
-    parsed = v4_outreach.parse_v4_gemini_pitch_response(json.dumps({"subject": "Quick note on apexdental.com booking", "subject_options": ["Quick note on apexdental.com booking", "Alt 2", "Alt 3"], "initial_email_body": "Visitors hit a login wall on apexdental.com before seeing slots. Want a 60-second recording?\n\nBest,\nKapil", "initial_dm_sms": "Quick note on apexdental.com.", "followup_1": "One other detail on apexdental.com.", "followup_2": "Happy to send later."}), _sample_lead_for_diag("broken_booking_or_intake"), config=base_cfg)
-    assert parsed["approach_used"] == "v4_broken_booking_or_intake_teardown" and parsed["initial_email"]["body"].endswith("Kapil")
+    assert "80-90 words" in prompt and "50-60 words" in prompt
+    parsed = v4_outreach.parse_v4_gemini_pitch_response(json.dumps({"subject": "Quick note on apexdental.com booking", "subject_options": ["Quick note on apexdental.com booking", "Alt 2", "Alt 3"], "initial_email_body": clean_body, "initial_dm_sms": clean_dm, "followup_1": "Second detail on apexdental.com helps hesitant patients inquire.", "followup_2": "Keeping that clip saved for anytime timing fits.\n\nBest,\nKapil"}), _sample_lead_for_diag("broken_booking_or_intake"), config=base_cfg)
+    assert parsed["approach_used"] == "v4_broken_booking_or_intake_teardown" and parsed["initial_email"]["body"].endswith(str(base_cfg["v4_outreach"]["sender_name"]).strip())
     assert v4_outreach.parse_v4_gemini_pitch_response("not json", ev, base_cfg) is None
 
 
@@ -131,17 +146,29 @@ def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, mon
     # Model cascade: first model 503 -> second model returns clean JSON
     monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["fake-key-1", "fake-key-2"])
     seen_urls = []
+    valid_gemini_email = (
+        "On Safari, clicking book on apexdental.com sends ready guests right over to booking.com instead of keeping direct inquiries on your own site. "
+        "Paying third-party marketplace fees on patients already searching your clinic adds up quickly every single month, especially when a simple direct booking flow "
+        "lets visitors pick an appointment slot right on your page without bouncing out. I recorded a 60-second screen clip showing how direct capture fits cleanly on your homepage. "
+        "Want me to send it over?\n\nBest,\nKapil"
+    )
+    valid_gemini_dm = (
+        "On Safari, tapping book on apexdental.com routes ready guests over to booking.com instead of confirming directly on your site. "
+        "Paying third-party portal fees on local clinic visitors adds up quickly every month, so I recorded a 60-second screen clip "
+        "showing how direct booking capture fits right on your homepage. Want a look?"
+    )
 
     def fake_urlopen(req, timeout=30):
         seen_urls.append(req.full_url)
         if "gemini-3.5-flash-lite" in req.full_url:
             raise urllib.error.HTTPError(req.full_url, 503, "Overloaded", hdrs=None, fp=None)
         return FakeHTTPResponse(gemini_envelope({
-            "subject": "Quick note on apexdental.com direct bookings",
-            "subject_options": ["Quick note on apexdental.com direct bookings", "Opt 2", "Opt 3"],
-            "initial_email_body": "Hi team,\n\nClicking book on apexdental.com sends visitors to booking.com instead of booking directly. Want my 60-second recording?\n\nBest,\nKapil",
-            "initial_dm_sms": "Saw apexdental.com redirects to booking.com. Want the 60-second clip?",
-            "followup_1": "One other thing I noticed on apexdental.com: adding a simple callback form helps direct inquiries. Happy to share the clip?", "followup_2": "No rush at all — I will keep that recording saved in case timing works better later.",
+            "subject": "Booking button sends guests to booking.com",
+            "subject_options": ["Booking button sends guests to booking.com", "Direct bookings on apexdental.com", "60s booking teardown"],
+            "initial_email_body": valid_gemini_email,
+            "initial_dm_sms": valid_gemini_dm,
+            "followup_1": "Second thing noticed on apexdental.com: adding a simple callback request form captures after-hours inquiries directly. Happy to share that 60-second clip?",
+            "followup_2": "Keeping that recording saved on my end in case timing works better later on.\n\nBest,\nKapil",
         }))
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
@@ -157,7 +184,12 @@ def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, mon
         seen_hdrs.append(key)
         if key == "bad-key-override":
             raise urllib.error.HTTPError(req.full_url, 403, "Invalid", hdrs=None, fp=None)
-        return FakeHTTPResponse(gemini_envelope({"subject": "Note on apexdental.com", "subject_options": ["Note on apexdental.com", "B", "C"], "initial_email_body": "Hi team,\n\nNoticed a direct booking redirect on apexdental.com. Want a 60-second screen recording?\n\nBest,\nKapil", "initial_dm_sms": "Quick note on apexdental.com.", "followup_1": "One other detail on apexdental.com.", "followup_2": "Closing note."}))
+        return FakeHTTPResponse(gemini_envelope({
+            "subject": "Note on apexdental.com", "subject_options": ["Note on apexdental.com", "Direct booking check", "Quick clip note"],
+            "initial_email_body": valid_gemini_email, "initial_dm_sms": valid_gemini_dm,
+            "followup_1": "Second detail on apexdental.com keeps after-hours guests from drifting off.",
+            "followup_2": "Keeping that short clip saved if useful later.\n\nBest,\nKapil",
+        }))
 
     monkeypatch.setattr("urllib.request.urlopen", fake_key_ovr)
     res_ovr = v4_outreach.generate_ai_pitches_for_lead(lead, base_cfg, preferred_model="gemini-3.6-flash", api_key_override="bad-key-override", require_contact=False)
@@ -305,13 +337,56 @@ def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(tmp_pat
     assert [k for _, k in calls_seq] == ["bad-403", "rl-429", "good-key", "good-key"]
     v4_outreach.reset_gemini_key_cooldowns()
 
-    # #31: configured sender_name replaces hardcoded 'Kapil' + canonical cap check
+    # #31 & v4.11g: configured sender_name + strict idempotency + zero double sign-off
     custom_cfg = {**base_cfg, "v4_outreach": {**base_cfg["v4_outreach"], "sender_name": "Rohan"}}
     assert email_sender.append_email_signature("Quick body here.", config=custom_cfg) == "Quick body here.\n\nBest\nRohan"
-    assert email_sender.append_email_signature("Quick body here.\n\nBest,\nKapil", config=custom_cfg) == "Quick body here.\n\nBest\nRohan"
+    for already_signed in (
+        "Quick body here.\n\nBest,\nRohan",
+        "Quick body here.\n\nThanks,\nRohan",
+        "Quick body here.\n\n- Rohan",
+        "Quick body here.\n\nRohan",
+        "Quick body here.\n\nBest,\nKapil",
+    ):
+        assert email_sender.append_email_signature(already_signed, config=custom_cfg) == already_signed
     assert email_sender.get_daily_send_cap(base_cfg) == 40
     assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 39}, config=base_cfg) is not None
     assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 40}, config=base_cfg) is None
+
+    # v4.11g: greeting/self-intro rejection, 80-90 / 50-60 bounds, WhatsApp sign-off stripping, and double-sign-off collapse
+    for bad_open in ("Hello there, opening jaipurglow.in...", "Hey team, opening jaipurglow.in...", "Dear team, opening...", "Good morning, opening...", "This is Kapil calling about...", "My name is Rohan and...", "I'm reaching out about..."):
+        r_open = v4_outreach.validate_and_clean_v4_pitch({
+            "initial_email": {"subject": "First screen on jaipurglow.in", "subject_options": ["First screen on jaipurglow.in", "Concept for Jaipur Glow", "iPhone view note"], "body": f"{bad_open} " + ("word " * 76) + "\n\nBest,\nRohan"},
+            "initial_dm_sms": "Hi team, " + ("word " * 52),
+            "followup_1": "Just checking in on that homepage note.",
+            "followup_2": "Happy to send anytime.",
+        }, ev_low, custom_cfg, channel_mode="whatsapp_first")
+        joined_open = " | ".join(r_open["reasons"])
+        assert "banned_opening_greeting:initial_email.body" in joined_open
+        assert "banned_opening_greeting:initial_dm_sms" in joined_open
+        assert "banned_followup_fluff:followup_1" in joined_open
+
+    r_bounds = v4_outreach.validate_and_clean_v4_pitch({
+        "initial_email": {"subject": "First screen on jaipurglow.in", "body": "Opening jaipurglow.in on Safari looks dated right above your main call button."},
+        "initial_dm_sms": "Opening jaipurglow.in on Safari feels outdated for new visitors.",
+        "followup_1": "Second detail on jaipurglow.in.", "followup_2": "Calm close.",
+    }, ev_low, custom_cfg)
+    assert "word_limit_under:initial_email.body:" in " | ".join(r_bounds["reasons"])
+    assert "word_limit_under:initial_dm_sms:" in " | ".join(r_bounds["reasons"])
+
+    deduped = v4_outreach.parse_v4_gemini_pitch_response(json.dumps({
+        "subject": "First screen on jaipurglow.in",
+        "subject_options": ["First screen on jaipurglow.in", "Homepage concept for Jaipur Glow", "iPhone view note"],
+        "initial_email_body": "Opening jaipurglow.in on iPhone, first-time visitors see an outdated hero before any services.\n\nBest,\nKapil\n\nBest,\nRohan",
+        "initial_dm_sms": "Opening jaipurglow.in on iPhone, visitors pause on an older top screen. Want a mockup?\n\nBest,\nRohan",
+        "followup_1": "Second detail on jaipurglow.in keeps mobile buyers moving cleanly.\n\nThanks,\nKapil\n\nBest,\nRohan",
+        "followup_2": "Keeping that concept saved for your team.\n\nRohan\n\nBest,\nRohan",
+    }), ev_low, config=custom_cfg)
+    assert deduped is not None
+    assert deduped["initial_email"]["body"].endswith("\n\nBest,\nRohan") and deduped["initial_email"]["body"].count("Best,") == 1
+    assert deduped["followup_1"].endswith("\n\nBest,\nRohan") and deduped["followup_1"].lower().count("rohan") == 1
+    assert deduped["followup_2"].endswith("\n\nBest,\nRohan") and deduped["followup_2"].lower().count("rohan") == 1
+    assert "Best" not in deduped["initial_dm_sms"] and "Rohan" not in deduped["initial_dm_sms"]
+    assert email_sender.append_email_signature(deduped["initial_email"]["body"], config=custom_cfg).count("Rohan") == 1
 
     # Timeout failover skips remaining keys on a stalled model & fast-first outreach priority order
     assert base_cfg["v4_outreach"]["models"][0] == "gemini-3.5-flash-lite" and base_cfg["v4_outreach"]["timeout_sec"] == 10

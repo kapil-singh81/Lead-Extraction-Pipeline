@@ -28,7 +28,20 @@ from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 _SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,80}$")
 _KEY_ERROR_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED"})
 _DEFAULT_MODELS: Tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
-_DEFAULT_LIMITS: Dict[str, int] = {"max_subject_chars": 55, "max_initial_email_words": 115, "max_dm_words": 60, "max_followup_words": 65}
+_EMAIL_MIN_WORDS = 80
+_EMAIL_MAX_WORDS = 90
+_DM_MIN_WORDS = 50
+_DM_MAX_WORDS = 60
+_FOLLOWUP_MAX_WORDS = 65
+_EXTRA_JARGON_TOKENS: Tuple[str, ...] = ("DOM", "LCP", "TTFB", "CLS", "INP", "UX", "UI", "UX/UI", "SEO", "conversion optimization", "digital presence")
+_DEFAULT_LIMITS: Dict[str, int] = {
+    "max_subject_chars": 55,
+    "min_initial_email_words": _EMAIL_MIN_WORDS,
+    "max_initial_email_words": _EMAIL_MAX_WORDS,
+    "min_dm_words": _DM_MIN_WORDS,
+    "max_dm_words": _DM_MAX_WORDS,
+    "max_followup_words": _FOLLOWUP_MAX_WORDS,
+}
 _DEFAULT_PLAYBOOK: Dict[str, str] = {
     "cta_style": "concept",
     "day1_focus": "Website presentation or inquiry path can convert local visitors more clearly.",
@@ -155,6 +168,12 @@ def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             merged[k] = copy.deepcopy(v) if isinstance(v, (dict, list)) else v
     if isinstance(config, dict) and "v4_auditor" in config:
         merged["jargon_tokens"] = _merge_jargon(config, merged)
+    limits = merged["limits"]
+    limits["min_initial_email_words"] = max(_EMAIL_MIN_WORDS, int(limits.get("min_initial_email_words") or _EMAIL_MIN_WORDS))
+    limits["max_initial_email_words"] = min(_EMAIL_MAX_WORDS, int(limits.get("max_initial_email_words") or _EMAIL_MAX_WORDS))
+    limits["min_dm_words"] = max(_DM_MIN_WORDS, int(limits.get("min_dm_words") or _DM_MIN_WORDS))
+    limits["max_dm_words"] = min(_DM_MAX_WORDS, int(limits.get("max_dm_words") or _DM_MAX_WORDS))
+    limits["max_followup_words"] = min(_FOLLOWUP_MAX_WORDS, int(limits.get("max_followup_words") or _FOLLOWUP_MAX_WORDS))
     return merged
 
 
@@ -302,7 +321,49 @@ def _compile_token_pattern(token: str) -> Optional[re.Pattern]:
     return re.compile(f"{r'(?<!\w)' if re.match(r'^\w', tok) else ''}{re.escape(tok)}{r'(?!\w)' if re.search(r'\w$', tok) else ''}", flags=re.IGNORECASE)
 
 
-def _extract_pitch_slots(raw_pitch: Dict[str, Any]) -> Tuple[str, str, List[str], str, str, str]:
+_TRAILING_CLOSING_BLOCK_RE = re.compile(
+    r"(?:\n+|\A)\s*(?:"
+    r"(?:best(?:\s+(?:regards|wishes))?|warm\s+regards|kind\s+regards|regards|thanks(?:\s+again)?|thank\s+you|cheers|sincerely)\s*,?\s*(?:\n+\s*[A-Za-z][A-Za-z .'-]{0,58})?"
+    r"|[-–—]\s*[A-Za-z][A-Za-z .'-]{0,58}"
+    r")\s*\Z",
+    flags=re.IGNORECASE,
+)
+
+
+def _peel_trailing_closings(text: str, sender_name: str = "") -> Tuple[str, bool]:
+    core = (text or "").rstrip()
+    had_closing = False
+    sender = str(sender_name or "").strip()
+    sender_tail_re = re.compile(rf"(?:\n+|\A)\s*{re.escape(sender)}\s*\Z", flags=re.IGNORECASE) if sender else None
+    while core:
+        nxt = _TRAILING_CLOSING_BLOCK_RE.sub("", core).rstrip()
+        if nxt == core and sender_tail_re is not None:
+            nxt = sender_tail_re.sub("", core).rstrip()
+        if nxt == core:
+            break
+        had_closing = True
+        core = nxt
+    return core, had_closing
+
+
+def _normalize_email_closing(text: str, sender_name: str, ensure_closing: bool = False) -> str:
+    """Collapses doubled email closings to at most one clean 'Best,\\n<sender_name>' sign-off."""
+    core, had_closing = _peel_trailing_closings(text, sender_name=sender_name)
+    sender = str(sender_name or "").strip()
+    if not core:
+        return ""
+    if (had_closing or ensure_closing) and sender:
+        return f"{core}\n\nBest,\n{sender}"
+    return core
+
+
+def _strip_dm_closing(text: str, sender_name: str = "") -> str:
+    """Strips formal email closings/signatures from WhatsApp and DM messages."""
+    core, _ = _peel_trailing_closings(text, sender_name=sender_name)
+    return core or (text or "").strip()
+
+
+def _extract_pitch_slots(raw_pitch: Dict[str, Any], sender_name: str = "") -> Tuple[str, str, List[str], str, str, str]:
     """Extracts and cleans email/DM/followup fields cleanly across canonical nested or flat JSON keys."""
     raw_email = raw_pitch.get("initial_email")
     email_dict = raw_email if isinstance(raw_email, dict) else {}
@@ -311,13 +372,21 @@ def _extract_pitch_slots(raw_pitch: Dict[str, Any]) -> Tuple[str, str, List[str]
     raw_opts = email_dict.get("subject_options") if email_dict.get("subject_options") is not None else raw_pitch.get("subject_options")
     cleaned_opts = list(dict.fromkeys(c for o in (raw_opts if isinstance(raw_opts, list) else []) if (c := _clean_outreach_text(o))))
     return (
-        _clean_outreach_text(raw_subj), _clean_outreach_text(raw_body), cleaned_opts[:3],
-        _clean_outreach_text(raw_pitch.get("initial_dm_sms")),
-        _clean_outreach_text(raw_pitch.get("followup_1")),
-        _clean_outreach_text(raw_pitch.get("followup_2")),
+        _clean_outreach_text(raw_subj),
+        _normalize_email_closing(_clean_outreach_text(raw_body), sender_name, ensure_closing=False),
+        cleaned_opts[:3],
+        _strip_dm_closing(_clean_outreach_text(raw_pitch.get("initial_dm_sms")), sender_name),
+        _normalize_email_closing(_clean_outreach_text(raw_pitch.get("followup_1")), sender_name, ensure_closing=False),
+        _normalize_email_closing(_clean_outreach_text(raw_pitch.get("followup_2")), sender_name, ensure_closing=False),
     )
 
 
+_OPENING_GREETING_RE = re.compile(
+    r"^\s*(?:hi(?:\s+(?:there|team))?(?:[,!:\s]|\Z)|hello\b|hey\b|dear\b|good\s+(?:morning|afternoon|evening)\b|"
+    r"this\s+is\b|my\s+name\s+is\b|i['’]m\b|i\s+am\b)",
+    flags=re.IGNORECASE,
+)
+_FOLLOWUP_FLUFF_RE = re.compile(r"\b(?:just\s+checking\s+in|circling\s+back|bumping\s+this|following\s+up)\b", flags=re.IGNORECASE)
 _NO_BOOKING_CLAIM_RE = re.compile(r"\b(?:no\s+(?:online\s+booking|booking\s+option|booking\s+system)|can'?t\s+book\s+online|cannot\s+book\s+online|don'?t\s+have\s+online\s+booking|do\s+not\s+have\s+online\s+booking|(?:lack(?:s|ing)?|without|missing)\s+online\s+booking)\b", flags=re.IGNORECASE)
 _NO_AFTER_HOURS_CLAIM_RE = re.compile(r"\b(?:no\s+way\s+to\s+reach\s+you\s+after\s+hours|no\s+after[-\s]hours\s+(?:capture|form|booking|option)|(?:no|missing)\s+(?:contact|inquiry)\s+form)\b", flags=re.IGNORECASE)
 _REVIEWS_COUNT_CLAIM_RE = re.compile(r"\b\d+\+?\s+(?:(?:five[-\s]?star|5[-\s]?star|google)\s+)*reviews?\b", flags=re.IGNORECASE)
@@ -331,6 +400,11 @@ _URL_SCHEME_RE = re.compile(r"https?://\S+", flags=re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"\{\{[^}]+\}\}|\[[A-Za-z][A-Za-z0-9 _/-]{1,40}\]")
 
 
+def _resolve_outreach_sender(ev: Dict[str, Any], cfg: Dict[str, Any], raw_config: Optional[Dict[str, Any]] = None) -> str:
+    explicit = str(((raw_config or {}).get("v4_outreach") or {}).get("sender_name") or "").strip() if isinstance(raw_config, dict) else ""
+    return explicit or str(ev.get("sender_name") or cfg.get("sender_name") or "Kapil").strip() or "Kapil"
+
+
 def validate_and_clean_v4_pitch(
     pitch_dict: Dict[str, Any], evidence_packet: Dict[str, Any],
     config: Optional[Dict[str, Any]] = None, channel_mode: Optional[str] = None,
@@ -338,7 +412,8 @@ def validate_and_clean_v4_pitch(
     """Cleans benign formatting and deterministically validates outreach slots against v4 rules."""
     cfg, ev, raw_pitch = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {}), (pitch_dict if isinstance(pitch_dict, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
-    subject, email_body, subj_opts, dm_text, followup_1, followup_2 = _extract_pitch_slots(raw_pitch)
+    sender = _resolve_outreach_sender(ev, cfg, config)
+    subject, email_body, subj_opts, dm_text, followup_1, followup_2 = _extract_pitch_slots(raw_pitch, sender_name=sender)
     cleaned_pitch: Dict[str, Any] = {
         "initial_email": {"subject": subject, "body": email_body, **({"subject_options": subj_opts} if subj_opts else {})},
         "initial_dm_sms": dm_text, "followup_1": followup_1, "followup_2": followup_2,
@@ -364,9 +439,24 @@ def validate_and_clean_v4_pitch(
         if len(s_val) > max_subj_chars:
             reasons.append(f"subject_too_long:{s_name}:{len(s_val)}>{max_subj_chars}" if s_name != "initial_email.subject" else f"subject_too_long:{len(s_val)}>{max_subj_chars}")
 
-    for name, val, cap_k, def_cap in (("initial_email.body", email_body, "max_initial_email_words", 115), ("initial_dm_sms", dm_text, "max_dm_words", 60), ("followup_1", followup_1, "max_followup_words", 65), ("followup_2", followup_2, "max_followup_words", 65)):
-        if (wc := _word_count(val)) > (cap := int(limits.get(cap_k, def_cap))):
-            reasons.append(f"word_limit_exceeded:{name}:{wc}>{cap}")
+    word_windows = (
+        ("initial_email.body", email_body, int(limits.get("min_initial_email_words", _EMAIL_MIN_WORDS)), int(limits.get("max_initial_email_words", _EMAIL_MAX_WORDS))),
+        ("initial_dm_sms", dm_text, int(limits.get("min_dm_words", _DM_MIN_WORDS)), int(limits.get("max_dm_words", _DM_MAX_WORDS))),
+        ("followup_1", followup_1, 0, int(limits.get("max_followup_words", _FOLLOWUP_MAX_WORDS))),
+        ("followup_2", followup_2, 0, int(limits.get("max_followup_words", _FOLLOWUP_MAX_WORDS))),
+    )
+    for name, val, min_cap, max_cap in word_windows:
+        if not val:
+            continue
+        wc = _word_count(val)
+        if min_cap > 0 and wc < min_cap:
+            reasons.append(f"word_limit_under:{name}:{wc}<{min_cap}")
+        elif wc > max_cap:
+            reasons.append(f"word_limit_exceeded:{name}:{wc}>{max_cap}")
+        if _OPENING_GREETING_RE.search(val):
+            reasons.append(f"banned_opening_greeting:{name}")
+        if name in ("followup_1", "followup_2") and _FOLLOWUP_FLUFF_RE.search(val):
+            reasons.append(f"banned_followup_fluff:{name}")
 
     eff_channel_mode = str(
         channel_mode or raw_pitch.get("channel_mode") or ev.get("channel_mode")
@@ -378,8 +468,8 @@ def validate_and_clean_v4_pitch(
         elif eff_channel_mode == "whatsapp_first" and _WHATSAPP_EMAIL_REF_RE.search(dm_text):
             reasons.append("whatsapp_mentions_email:initial_dm_sms")
 
-    jargon_pats = [(t, p) for t in (cfg.get("jargon_tokens") or []) if (p := _compile_token_pattern(t))]
-    device_pats = [(n, p) for n in (cfg.get("banned_device_platform_nouns") or []) if (p := _compile_token_pattern(n))]
+    all_jargon = list(dict.fromkeys(list(cfg.get("jargon_tokens") or []) + list(_EXTRA_JARGON_TOKENS)))
+    jargon_pats = [(t, p) for t in all_jargon if (p := _compile_token_pattern(t))]
     ai_phrases = [str(p).strip() for p in (cfg.get("banned_ai_phrases") or []) if str(p).strip()]
     contradictions = {str(c).strip() for c in (ev.get("forbidden_contradictions") or []) if str(c).strip()}
     check_items = list(slots) + [se for se in subj_entries if se[0] != "initial_email.subject"]
@@ -391,7 +481,6 @@ def validate_and_clean_v4_pitch(
         if _UNIT_METRIC_RE.search(val):
             reasons.append(f"dev_jargon_unit:{name}")
         reasons.extend(f"banned_ai_phrase:{name}:{ph}" for ph in ai_phrases if ph.lower() in low)
-        reasons.extend(f"banned_device_platform_noun:{name}:{n}" for n, pat in device_pats if pat.search(val))
         if _URL_SCHEME_RE.search(val):
             reasons.append(f"raw_url_forbidden:{name}")
         if _PLACEHOLDER_RE.search(val):
@@ -413,7 +502,8 @@ def _strip_banned_terms(raw_val: Any, cfg: Dict[str, Any], max_words: int = 16) 
     text = _clean_outreach_text(raw_val)
     if not text or _URL_SCHEME_RE.search(text) or _PLACEHOLDER_RE.search(text) or _UNIT_METRIC_RE.search(text) or _REVIEWS_COUNT_CLAIM_RE.search(text):
         return ""
-    if any((p := _compile_token_pattern(tok)) is not None and p.search(text) for tok in list(cfg.get("jargon_tokens") or []) + list(cfg.get("banned_device_platform_nouns") or [])):
+    all_jargon = list(dict.fromkeys(list(cfg.get("jargon_tokens") or []) + list(_EXTRA_JARGON_TOKENS)))
+    if any((p := _compile_token_pattern(tok)) is not None and p.search(text) for tok in all_jargon):
         return ""
     if any(str(ph or "").strip().lower() in text.lower() for ph in (cfg.get("banned_ai_phrases") or []) if str(ph or "").strip()):
         return ""
@@ -429,11 +519,43 @@ def _truncate_words(text: str, max_words: int, sender_name: Optional[str] = None
         return (text or "").strip()
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     sig_name = str(sender_name or "").strip()
-    if len(lines) >= 3 and re.fullmatch(r"best,?", lines[-2], flags=re.IGNORECASE) and (lines[-1] == sig_name if sig_name else len(lines[-1]) <= 60):
+    if len(lines) >= 3 and re.fullmatch(r"best,?", lines[-2], flags=re.IGNORECASE) and (lines[-1].lower() == sig_name.lower() if sig_name else len(lines[-1]) <= 60):
         trimmed = " ".join(re.findall(r"\S+", "\n\n".join(lines[:-2]))[: max(1, max_words - 2)]).rstrip(" ,;:-")
-        return f"{trimmed}{'.' if trimmed and trimmed[-1] not in '.!?' else ''}\n\nBest,\n{lines[-1]}"
+        return f"{trimmed}{'.' if trimmed and trimmed[-1] not in '.!?' else ''}\n\nBest,\n{sig_name or lines[-1]}"
     trimmed = " ".join(words[:max_words]).rstrip(" ,;:-")
     return trimmed + ("." if trimmed and trimmed[-1] not in ".!?" else "")
+
+
+def _fit_word_window(
+    core: str, min_words: int, max_words: int, pad_clauses: Tuple[str, ...],
+    cta_line: str = "", sender_name: Optional[str] = None,
+) -> str:
+    """Packs complete supporting sentences into [min_words, max_words] before final CTA/sign-off."""
+    parts = [core.strip()]
+    sig_block = f"\n\nBest,\n{sender_name}" if sender_name else ""
+    assemble = lambda body_parts: (
+        " ".join(p for p in body_parts if p).strip()
+        + (f"\n\n{cta_line.strip()}" if cta_line.strip() else "")
+        + sig_block
+    )
+    out = assemble(parts)
+    for clause in pad_clauses:
+        if _word_count(out) >= min_words:
+            break
+        cand = assemble(parts + [clause])
+        if _word_count(cand) <= max_words:
+            parts.append(clause)
+            out = cand
+    if _word_count(out) < min_words:
+        for clause in (
+            "Local buyers comparing options on a phone rarely wait once friction shows up.",
+            "Tightening that first impression helps more ready visitors follow through right away.",
+        ):
+            if _word_count(out) >= min_words:
+                break
+            parts.append(clause)
+            out = assemble(parts)
+    return _truncate_words(out, max_words, sender_name=sender_name)
 
 
 def _fit_subject_options(options: List[str], short_fallbacks: List[str], cfg: Dict[str, Any]) -> List[str]:
@@ -485,17 +607,107 @@ def _pick_secondary_detail(ev: Dict[str, Any], cfg: Dict[str, Any], diagnosis: s
     return _SECONDARY_DEFAULTS.get(diagnosis, "making your main call to action clear and effortless for visitors ready to reach out")
 
 
+_EMAIL_PAD_CLAUSES: Tuple[str, ...] = (
+    "When visitors compare two or three nearby businesses on a phone, small delays in clarity push ready buyers back to search.",
+    "Fixing that first-screen moment stops ready prospects from backing out right before they call or inquire.",
+    "Everything else stays intact — it just makes the path to reach your team obvious from the very first tap.",
+)
+_DM_PAD_CLAUSES: Tuple[str, ...] = (
+    "Takes under a minute to watch right on your phone.",
+    "Worth dropping the link here if helpful?",
+)
+
 _FALLBACK_SPECS: Dict[str, Tuple[str, Tuple[str, str, str], Tuple[str, str, str], str, str, str, str]] = {
-    "paid_ad_conversion_leak": ("fault_detail", ("{biz} landing page conversion note", "Quick note on {site_ref} ad traffic", "{biz}: quick 60-second teardown"), ("Landing page conversion note", "Quick note on your ad traffic", "60-second site teardown"), "Noticed {biz_loc} is running active ads to {site_ref}, where {fault_detail}. {reputation_clause}losing ready buyers before they inquire cuts right into ad return.", "I recorded a 60-second screen recording showing the exact drop-off point. Want me to send it over?", "Hi {biz} team, noticed your ads point to {site_ref} where {fault_detail}. I recorded a 60-second screen recording showing the exact friction spot. Want me to send it here?", "Quick note for {biz}: your ads send clicks to {site_ref} where {fault_detail}. Want the 60-second screen recording showing the drop-off?"),
-    "ota_commission_leak": ("ota_label", ("{biz} direct booking note", "Quick note on {site_ref} bookings", "Direct bookings on {site_ref}"), ("Direct booking conversion note", "Quick note on your bookings", "60-second booking teardown"), "Looking at {site_ref} for {biz_loc}, the main booking button sends visitors to {ota_label} instead of taking inquiries directly on your own site. {reputation_clause}paying portal fees on repeat or direct traffic adds up fast.", "I put together a 60-second screen recording showing how direct booking capture fits right onto your page. Want a look?", "Hi {biz} team, saw that clicking book on {site_ref} sends guests over to {ota_label}. I made a 60-second screen recording showing how you can capture those bookings directly without portal fees. Want me to share it?", "Quick note on {site_ref}: your booking button routes guests to {ota_label}. Want a 60-second screen recording on capturing more bookings directly?"),
-    "broken_booking_or_intake": ("blocker_desc", ("{biz} booking flow note", "Quick note on {site_ref} inquiries", "Scheduling friction on {site_ref}"), ("Quick booking flow note", "Quick note on site inquiries", "60-second booking teardown"), "Checked {site_ref} for {biz_loc} and noticed {blocker_desc}. {reputation_clause}prospects who try to book right away often back out at that exact step.", "I recorded a 60-second screen recording showing what happens and the simple fix. Want me to send it over?", "Hi {biz} team, checked {site_ref} and noticed {blocker_desc}. I recorded a 60-second screen recording showing the exact friction spot and clean fix. Want me to send it over?", "Quick note on {site_ref}: {blocker_desc}. I recorded a 60-second screen recording of the exact spot. Want to send it?"),
-    "luxury_perception_gap": ("visual_obs_or_issue", ("Homepage concept for {biz}", "First impression idea for {biz}", "{biz}: quick homepage mockup"), ("Homepage concept for your team", "Quick homepage design idea", "Quick website concept note"), "{rep_start}{opening_issue}. First-time buyers often judge quality from that initial screen before picking up the phone.", "I mocked up a quick homepage concept showing a cleaner, higher-converting direction for your brand. Worth sending over?", "Hi {biz} team, {rep_dm}{opening_issue}. I put together a quick homepage concept showing a sharper look that fits your brand. Want me to send it here?", "Noticed {site_ref} feels dated compared to the caliber of {biz}. I put together a quick homepage concept for your team. Want to see it?"),
-    "missing_closing_proof": ("missing_or_proof", ("Quick trust-proof idea for {biz}", "Homepage concept for {site_ref}", "{biz}: missing buyer proof note"), ("Quick trust-proof idea", "Quick homepage concept", "Conversion idea for your site"), "Looking through {site_ref} for {biz_loc}, high-intent buyers comparing options don't immediately see {proof_focus} near your main call to action. {reputation_clause}surfacing that proof early helps turn hesitant visitors into inquiries.", "I sketched a quick homepage concept showing how that proof and clearer flow fit together. Want me to send it over?", "Hi {biz} team, looked at {site_ref} and noticed buyers don't easily see {proof_focus} near your main action. I mocked up a quick homepage concept showing how it could look. Want me to share it?", "Looked at {site_ref}: buyers don't see {proof_focus} before clicking away. Want a quick homepage concept showing how that could look?"),
-    "ssl_trust_warning": ("const_ssl", ("Security warning on {site_ref}", "Heads up on {site_ref}", "{biz} website warning note"), ("Security warning on your site", "Heads up on your website", "Quick website fix note"), "When prospective clients try to open {site_ref} for {biz_loc}, a browser security warning interrupts them before the page loads. {reputation_clause}most first-time visitors leave immediately when that alert appears.", "I recorded a 60-second screen recording showing what visitors see and how to clear it cleanly. Want me to send it over?", "Hi {biz} team, quick heads up — opening {site_ref} currently triggers a security warning before your page loads. I recorded a 60-second screen recording showing what appears and how to resolve it. Want me to send it?", "Heads up for {biz}: opening {site_ref} shows a security warning before the site loads. Want the 60-second screen recording showing how to fix it?"),
-    "parked_or_dead_site": ("const_parked", ("Heads up on {site_ref}", "{biz} website link issue", "Quick note on {site_ref}"), ("Heads up on your domain", "Quick website link issue", "Quick note on your website"), "Tried visiting {site_ref} for {biz_loc} and noticed the domain currently lands on an inactive page instead of a live business site. {reputation_clause}prospects checking your services end up hitting a dead end.", "I recorded a 60-second screen recording showing what loads right now along with a quick replacement idea. Want me to share it?", "Hi {biz} team, quick heads up — {site_ref} currently opens to a parked page instead of a working site. I recorded a 60-second clip showing what appears and how to get a clean site live. Want me to send it?", "Heads up for {biz}: {site_ref} is landing on an inactive page instead of a working site. Want a 60-second screen recording on fixing it?"),
-    "directory_only_upgrade": ("const_dir", ("Website concept for {biz}", "{biz}: dedicated site idea", "Own site concept for {biz}"), ("Website concept for your team", "Dedicated website idea", "Quick homepage concept"), "Clicking the listed link for {biz_loc} currently sends prospects to a third-party profile instead of a dedicated website for your business. {reputation_clause}having your own clean site keeps attention on your work rather than neighboring listings.", "I put together a quick homepage concept showing what a dedicated site for your brand could look like. Want me to share it?", "Hi {biz} team, noticed your main link goes to a third-party profile rather than your own website. I mocked up a quick homepage concept built specifically for {biz}. Want me to send a preview here?", "Noticed {biz} routes visitors to a third-party profile instead of a dedicated site. Want to see a quick homepage concept I made for your brand?"),
-    "no_website_greenfield": ("const_nosite", ("Homepage concept for {biz}", "Website idea for {biz}", "First website preview for {biz}"), ("Homepage concept for your team", "Quick website concept", "First website preview"), "{biz_loc} already stands out locally, yet prospects comparing options can't open a dedicated website for your business yet. {reputation_clause}having one clear homepage helps ready buyers trust your team and reach out right away.", "I mocked up a quick homepage concept tailored to your services with zero commitment. Want me to send it over?", "Hi {biz} team, {biz_loc} has a strong local reputation without a dedicated website yet. I put together a quick homepage concept tailored to your services. Want me to share it here?", "{biz_loc} stands out locally without a dedicated website yet. I built a quick homepage concept for your team. Want to see it?"),
-    "_default": ("obs_or_flow", ("{default_subj_lead}", "Conversion note for {site_ref}", "Quick idea for {biz}"), ("Quick website idea", "Conversion note for your site", "Quick homepage concept"), "Taking a look at {biz_loc}, {obs_clause}. {reputation_clause}cleaning up that first step makes it much easier for high-intent visitors to reach out.", "{default_email_cta}", "Hi {biz} team, noticed {obs_clause}. I put together a {cta_noun} for {biz}. Want me to send it here?", "Quick note on {site_ref}: {obs_clause}. Want the {cta_noun}?"),
+    "paid_ad_conversion_leak": (
+        "fault_detail",
+        ("{biz} landing page drop-off", "Paid traffic leak on {site_ref}", "60s clip for {biz}"),
+        ("Landing page drop-off note", "Quick note on your paid traffic", "60-second site teardown"),
+        "On Chrome, clicking your ad to {site_ref} drops {biz_loc} visitors into a spot where {fault_detail}. {reputation_clause}losing paid clicks before people even see how to reach your team cuts straight into ad return. Simplifying that first screen gives every paid click a clear path to turn into a real inquiry.",
+        "I recorded a 60-second clip showing the exact drop-off point. Want me to send it over?",
+        "On Chrome, clicking your ad to {site_ref} lands visitors where {fault_detail}. Losing paid clicks before prospects reach your team adds up fast, so I recorded a 60-second clip pointing straight to the drop-off. Want me to send it here?",
+        "On Chrome, clicking {site_ref} from your ad shows {fault_detail}. Losing paid clicks right there cuts into ad return. I recorded a 60-second clip pointing out the exact drop-off — want me to send it over?",
+    ),
+    "ota_commission_leak": (
+        "ota_label",
+        ("Booking button sends guests to {ota_label}", "Direct bookings on {site_ref}", "{biz}: 60s booking teardown"),
+        ("Direct booking teardown", "Quick note on direct bookings", "60-second booking teardown"),
+        "On Safari, tapping book on {site_ref} sends {biz_loc} visitors out to {ota_label} instead of letting them confirm directly on your site. {reputation_clause}handing repeat and direct searchers over to a third-party portal quietly chips away at margin every month when a direct inquiry path keeps them with you.",
+        "I recorded a 60-second clip showing how direct capture fits right on your page. Worth a look?",
+        "On Safari, tapping book on {site_ref} sends {biz} guests straight over to {ota_label} instead of capturing them on your own site. Paying portal fees on ready traffic adds up, so I recorded a 60-second clip on fixing it. Want a look?",
+        "On Safari, tapping book on {site_ref} pushes guests to {ota_label} instead of keeping them direct. Paying portal fees on your own traffic adds up. I recorded a 60-second clip on capturing bookings directly — want to see it?",
+    ),
+    "broken_booking_or_intake": (
+        "blocker_desc",
+        ("Clicking book on {site_ref}", "Scheduling friction on {site_ref}", "{biz}: booking step teardown"),
+        ("Booking flow friction note", "Quick scheduling flow note", "60-second booking teardown"),
+        "Opening {site_ref} on iPhone, visitors trying to schedule with {biz_loc} run straight into friction: {blocker_desc}. {reputation_clause}prospects who are ready to book right now rarely push through an unexpected roadblock when another local option is one tap away on search.",
+        "I recorded a 60-second screen clip showing what happens at that step and how to clear it. Send it over?",
+        "Opening {site_ref} on iPhone, visitors trying to book with {biz} run into a snag: {blocker_desc}. Ready prospects usually bounce instead of pushing through an extra step. I recorded a 60-second clip showing the exact spot — want it here?",
+        "Opening {site_ref} on iPhone, prospects trying to book run into a wall: {blocker_desc}. People ready to schedule usually leave fast. I recorded a 60-second screen clip of that exact step and the quick fix — want it?",
+    ),
+    "luxury_perception_gap": (
+        "visual_obs_or_issue",
+        ("First screen on {site_ref}", "Homepage concept for {biz}", "iPhone view of {site_ref}"),
+        ("Homepage concept for your team", "First-screen design idea", "Quick website concept note"),
+        "Opening {site_ref} on iPhone, {opening_issue}. {reputation_clause}first-time buyers size up caliber in the first three seconds from that top screen, long before reading service details or calling your front desk for pricing or availability.",
+        "I put together a quick homepage concept showing a sharper direction that fits {biz}. Want me to send it?",
+        "Opening {site_ref} on iPhone, {opening_issue}. Prospects judge quality in seconds from that initial screen before reaching out, so I mocked up a quick homepage concept tailored to {biz}. Want me to share it right here?",
+        "Opening {site_ref} on iPhone, {opening_issue}. First-time buyers judge caliber from that initial screen before ever calling, so I put together a quick homepage concept showing a cleaner look for {biz}. Worth sending over?",
+    ),
+    "missing_closing_proof": (
+        "missing_or_proof",
+        ("Missing buyer proof on {site_ref}", "Trust signals on {site_ref}", "Homepage concept for {biz}"),
+        ("Quick trust-proof idea", "Quick homepage concept", "Conversion idea for your site"),
+        "Scrolling {site_ref} on Safari, high-intent {biz_loc} buyers comparing local options don't immediately see {proof_focus} beside your main action button. {reputation_clause}placing that proof right where decisions happen gives hesitant visitors the confidence to inquire rather than keep comparing.",
+        "I sketched a quick homepage concept showing how that proof and clearer flow fit cleanly together. Want to see it?",
+        "Scrolling {site_ref} on Safari, visitors comparing {biz} don't see {proof_focus} near your main button. Placing clear proof right beside that first step helps hesitant prospects reach out, so I mocked up a quick homepage concept. Want a look?",
+        "Scrolling {site_ref} on Safari, visitors on {site_ref} don't see {proof_focus} beside your main call to action. Adding that proof right there turns browsers into inquiries. I put together a quick homepage concept — want to see it?",
+    ),
+    "ssl_trust_warning": (
+        "const_ssl",
+        ("Browser warning on {site_ref}", "Security alert blocks {site_ref}", "{biz}: visitor alert clip"),
+        ("Security warning on your site", "Heads up on your website", "Quick website fix note"),
+        "Opening {site_ref} in Chrome for {biz_loc} triggers a full-screen browser security alert before your page ever appears. {reputation_clause}almost every first-time prospect backs right out at that warning instead of clicking through advanced settings to reach you.",
+        "I recorded a 60-second screen clip showing what visitors currently see and how to clear it cleanly. Want it?",
+        "Opening {site_ref} in Chrome triggers a browser security alert before your site loads for {biz}. Nearly every first-time prospect backs away at that warning screen, so I recorded a 60-second clip showing what appears. Want me to send it here?",
+        "Opening {site_ref} in Chrome shows a security warning before your {biz} page even loads. First-time prospects rarely click past a browser alert, so I recorded a 60-second clip showing how to clear it cleanly. Want me to send it?",
+    ),
+    "parked_or_dead_site": (
+        "const_parked",
+        ("Domain error on {site_ref}", "{biz} website link dead-end", "Heads up on {site_ref}"),
+        ("Heads up on your domain", "Quick website link issue", "Quick note on your website"),
+        "Clicking {site_ref} on Google Maps for {biz_loc} lands prospects on an inactive parked page instead of a working business website. {reputation_clause}interested buyers checking your services or hours hit a dead end and move directly to the next listing.",
+        "I recorded a 60-second clip showing what loads right now alongside a simple replacement direction. Send it over?",
+        "Clicking {site_ref} on Google Maps lands {biz} prospects on an inactive parked screen instead of a live website. Ready searchers hit a dead end and call the next listing instead, so I recorded a 60-second clip on getting it fixed. Want a look?",
+        "Clicking {site_ref} on Google Maps sends {biz} prospects to an inactive parked screen instead of your services. Buyers move straight to the next listing when a link fails, so I recorded a 60-second clip showing what loads. Want to see it?",
+    ),
+    "directory_only_upgrade": (
+        "const_dir",
+        ("Google Maps sends buyers away", "Own site concept for {biz}", "Profile vs own site for {biz}"),
+        ("Dedicated website concept", "Quick homepage concept", "Website idea for your team"),
+        "Tapping website on Google Maps sends {biz_loc} searchers to a third-party directory packed with competing businesses instead of a page you own. {reputation_clause}giving ready buyers your own focused homepage keeps attention squarely on your team and services.",
+        "I mocked up a quick homepage concept showing what a clean dedicated site for {biz} could look like. Want to see it?",
+        "Tapping website on Google Maps sends {biz} searchers to a third-party listing right beside competing businesses. Having your own clean page keeps high-intent buyers focused solely on your team, so I mocked up a quick homepage concept. Want a look?",
+        "Tapping website on Google Maps drops {biz} searchers onto a third-party directory next to competitors. Your own dedicated site keeps ready prospects focused strictly on you, so I mocked up a quick homepage concept. Want me to send it over?",
+    ),
+    "no_website_greenfield": (
+        "const_nosite",
+        ("No site button on Google Maps", "First homepage idea for {biz}", "{biz}: simple website mockup"),
+        ("Homepage concept for your team", "Quick website concept", "First website preview"),
+        "Finding {biz_loc} on Google Maps leaves prospects with no website button to preview services, hours, or an inquiry form. {reputation_clause}even a clean one-page homepage helps hesitant local searchers trust your team quickly and reach out after hours.",
+        "I built a quick homepage concept tailored to {biz} with zero obligation so you can picture it. Want a look?",
+        "Finding {biz_loc} on Google Maps shows no website link for prospects wanting to check services before calling. Having a clear one-page homepage captures ready inquiries anytime, so I put together a quick concept for your team. Want to see it here?",
+        "Finding {biz_loc} on Google Maps leaves ready prospects with no website to review services or submit an inquiry after hours. I put together a quick homepage concept tailored to {biz} so you can picture it right away. Want a look?",
+    ),
+    "_default": (
+        "obs_or_flow",
+        ("iPhone view of {site_ref}", "Conversion note on {site_ref}", "{default_subj_lead}"),
+        ("Quick website idea", "Conversion note for your site", "Quick homepage concept"),
+        "Opening {site_ref} on iPhone for {biz_loc}, {obs_clause}. {reputation_clause}cleaning up that first-screen flow removes guesswork for high-intent buyers and turns more local visits into direct inquiries.",
+        "{default_email_cta}",
+        "Opening {site_ref} on iPhone for {biz}, {obs_clause}. Tightening that first-screen step makes it far easier for ready buyers to reach out, so I put together a {cta_noun} showing the exact change. Want me to share it here?",
+        "Opening {site_ref} on iPhone for {biz}, {obs_clause}. Tightening that initial flow helps ready visitors convert without extra back-and-forth, so I put together a {cta_noun} for your team. Want me to send it over?",
+    ),
 }
 
 
@@ -507,7 +719,7 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
     loc = re.sub(r"\s+", " ", str(ev.get("city") or "")).strip()
     biz_loc = f"{biz} in {loc}" if loc and not any(tok and re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", biz, flags=re.IGNORECASE) for tok in (loc, loc.split(",")[0].strip())) else biz
     site_ref = _extract_domain(ev.get("website_domain") or ev.get("website_url") or "") or "your website"
-    sender = str(ev.get("sender_name") or cfg.get("sender_name") or "Kapil").strip() or "Kapil"
+    sender = _resolve_outreach_sender(ev, cfg, config)
 
     diagnosis = str(ev.get("opportunity_diagnosis") or "").strip()
     cta_style = _resolve_cta_style(ev, cfg, diagnosis)
@@ -528,36 +740,47 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
     )
 
     visual_obs = top_fault or vision_clarity
-    opening_issue = f"{site_ref} has a dated first impression ({_lc(visual_obs)})" if visual_obs else f"{site_ref} feels noticeably older than the high-end service {biz_loc} delivers"
+    opening_issue = f"{site_ref} shows an outdated first impression ({_lc(visual_obs)})" if visual_obs else f"{site_ref} feels noticeably older than the high-end service {biz_loc} delivers"
     obs, cta_noun = (top_fault or missing_proof or vision_clarity), ("60-second screen recording" if cta_style == "teardown" else "quick homepage concept")
     ctx = {
         "biz": biz, "biz_loc": biz_loc, "site_ref": site_ref, "reputation_clause": reputation_clause,
-        "rep_start": reputation_clause or f"{biz_loc} clearly brings strong craftsmanship, so ",
-        "rep_dm": _lc(reputation_clause) if reputation_clause else f"{biz_loc} clearly brings strong craftsmanship, so ",
         "fault_detail": _lc(top_fault) if top_fault else "visitors hit extra friction before seeing a clear inquiry path",
         "ota_label": _extract_domain(facts.get("ota_domain")) or "a third-party booking portal",
         "blocker_desc": blocker_desc, "opening_issue": opening_issue, "visual_obs_or_issue": visual_obs or opening_issue,
         "proof_focus": missing_proof.lower() if missing_proof else "clear client trust proof", "missing_or_proof": missing_proof or "clear client trust proof",
-        "obs_clause": f"on {site_ref}, {_lc(obs)}" if obs else f"on {site_ref}, there's a clear opportunity to simplify the path for ready buyers",
+        "obs_clause": f"that {_lc(obs)}" if obs else "there is a clear opportunity to simplify the path for ready buyers",
         "obs_or_flow": obs or "initial flow", "const_ssl": "security warning", "const_parked": "parked domain", "const_dir": "third-party listing", "const_nosite": "no dedicated website", "cta_noun": cta_noun,
         "default_subj_lead": f"Homepage concept for {biz}" if cta_style == "concept" else f"Quick teardown for {biz}",
         "default_email_cta": "I recorded a 60-second screen recording showing the exact spot and how to tighten it. Want me to send it?" if cta_style == "teardown" else "I put together a quick homepage concept showing a cleaner layout for your visitors. Want me to send it over?",
     }
 
-    primary_key, subj_cands, subj_fbs, email_op_t, email_cta_t, dm_wa_t, dm_sms_t = _FALLBACK_SPECS.get(diagnosis, _FALLBACK_SPECS["_default"])
+    primary_key, subj_cands, subj_fbs, email_core_t, email_cta_t, dm_wa_t, dm_sms_t = _FALLBACK_SPECS.get(diagnosis, _FALLBACK_SPECS["_default"])
     subject_options = _fit_subject_options([s.format(**ctx) for s in subj_cands], list(subj_fbs), cfg)
-    email_body = f"Hi team,\n\n{email_op_t.format(**ctx).strip()}\n\n{email_cta_t.format(**ctx).strip()}\n\nBest,\n{sender}"
-    dm_text = (dm_wa_t if str(channel_mode or "").strip().lower() == "whatsapp_first" else dm_sms_t).format(**ctx)
+    email_body = _fit_word_window(
+        email_core_t.format(**ctx),
+        int(limits.get("min_initial_email_words", _EMAIL_MIN_WORDS)),
+        int(limits.get("max_initial_email_words", _EMAIL_MAX_WORDS)),
+        _EMAIL_PAD_CLAUSES,
+        cta_line=email_cta_t.format(**ctx),
+        sender_name=sender,
+    )
+    dm_raw = (dm_wa_t if str(channel_mode or "").strip().lower() == "whatsapp_first" else dm_sms_t).format(**ctx)
+    dm_text = _fit_word_window(
+        dm_raw,
+        int(limits.get("min_dm_words", _DM_MIN_WORDS)),
+        int(limits.get("max_dm_words", _DM_MAX_WORDS)),
+        _DM_PAD_CLAUSES,
+    )
     secondary = _pick_secondary_detail(ev, cfg, diagnosis, primary_used=str(ctx.get(primary_key) or ""))
-    followup_1 = f"One other detail I spotted for {biz} — {secondary} would also help convert visitors comparing local options. Still happy to share that {cta_noun} if useful?"
-    followup_2 = f"No rush on my end — I'll keep that {'short recording' if cta_style == 'teardown' else 'homepage concept'} saved for {biz} in case timing works better later on. Wishing your team a great week ahead.\n\n{sender}"
-    max_fu = int(limits.get("max_followup_words", 65))
+    followup_1 = f"Second detail spotted on {site_ref if site_ref != 'your website' else biz}: {secondary} would also help convert visitors comparing local options. Still happy to share that {cta_noun} if useful?"
+    followup_2 = f"Keeping that {'short recording' if cta_style == 'teardown' else 'homepage concept'} saved for {biz} in case timing works better later on. Wishing your team a great week ahead.\n\nBest,\n{sender}"
+    max_fu = int(limits.get("max_followup_words", _FOLLOWUP_MAX_WORDS))
     return {
         "approach_used": f"v4_{diagnosis or 'general'}_{cta_style}",
-        "initial_email": {"subject": subject_options[0], "subject_options": subject_options, "body": _truncate_words(email_body, int(limits.get("max_initial_email_words", 115)), sender_name=sender)},
-        "initial_dm_sms": _truncate_words(dm_text, int(limits.get("max_dm_words", 60))),
+        "initial_email": {"subject": subject_options[0], "subject_options": subject_options, "body": email_body},
+        "initial_dm_sms": dm_text,
         "followup_1": _truncate_words(followup_1, max_fu),
-        "followup_2": _truncate_words(followup_2, max_fu),
+        "followup_2": _truncate_words(followup_2, max_fu, sender_name=sender),
     }
 
 
@@ -586,7 +809,7 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
     cfg, ev = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
     biz, city = (str(ev.get("business_name") or "").strip() or "Business"), str(ev.get("city") or "").strip()
-    sender = str(ev.get("sender_name") or cfg.get("sender_name") or "Kapil").strip() or "Kapil"
+    sender = _resolve_outreach_sender(ev, cfg, config)
     playbook = ev.get("playbook") if isinstance(ev.get("playbook"), dict) else {}
     cta_style = str(playbook.get("cta_style") or "concept")
     cta_offer = str(playbook.get("cta_offer") or (cfg.get("cta_offers") or {}).get(cta_style) or "")
@@ -616,32 +839,39 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
         "reviews_claim": "DO NOT CLAIM or invent any review count or rating number (review proof is below threshold or suppressed).",
     }
     guard_lines = [f"- {contradiction_map[c]}" for c in (ev.get("forbidden_contradictions") or []) if c in contradiction_map] or ["- Only state facts explicitly verified in the context above; never invent numbers."]
-    dm_guidance = "channel_mode is whatsapp_first: write initial_dm_sms as a warm, natural 1-to-1 WhatsApp message that stands completely on its own and NEVER mentions an email." if str(channel_mode).strip().lower() == "whatsapp_first" else "channel_mode is email_first: write initial_dm_sms as a crisp, direct SMS/DM opener."
-    max_subj, max_email, max_dm, max_fu = int(limits.get("max_subject_chars", 55)), int(limits.get("max_initial_email_words", 115)), int(limits.get("max_dm_words", 60)), int(limits.get("max_followup_words", 65))
+    dm_guidance = (
+        "WhatsApp/DM (whatsapp_first): 50-60 words, conversational 1-to-1 message. NO greetings/self-intros, NO email addresses, NO email/inbox words, NO closing/signature."
+        if str(channel_mode).strip().lower() == "whatsapp_first"
+        else "WhatsApp/DM (email_first): 50-60 words, direct standalone opener. NO greetings/self-intros, NO email addresses, NO closing/signature."
+    )
+    max_subj = int(limits.get("max_subject_chars", 55))
+    min_email, max_email = int(limits.get("min_initial_email_words", _EMAIL_MIN_WORDS)), int(limits.get("max_initial_email_words", _EMAIL_MAX_WORDS))
+    min_dm, max_dm = int(limits.get("min_dm_words", _DM_MIN_WORDS)), int(limits.get("max_dm_words", _DM_MAX_WORDS))
+    max_fu = int(limits.get("max_followup_words", _FOLLOWUP_MAX_WORDS))
     return (
-        f"You are writing initial B2B web-conversion outreach on behalf of {sender}.\n\n"
+        f"Write B2B web-conversion outreach on behalf of {sender}.\n\n"
         "Verified Lead Context:\n" + "\n".join(ctx_lines) + "\n\nActive Playbook:\n" + "\n".join(playbook_lines)
-        + "\n\nVerified Findings:\n" + "\n".join(findings_lines) + "\n\nDO NOT CLAIM (Strict Contradiction Guards):\n" + "\n".join(guard_lines)
-        + "\n\nCopy & Formatting Rules:\n"
-        "- Plain everyday business English ONLY. NEVER use developer/engineering jargon (DOM, TTFB, LCP, CLS, INP, viewport, HTML, CSS, JavaScript, px, ms, kb, mb, SEO score).\n"
-        "- NEVER mention hardware, OS, browser, or platform nouns (iPhone, Safari, Google Maps, Android, Chrome, MacBook).\n"
-        "- NEVER use AI cliché openers ('Hope this email finds you well', 'stumbled across', 'game-changer', 'elevate your online presence', 'boost your revenue', 'unlock your potential').\n"
-        "- NEVER include http:// or https:// URLs or bracketed placeholders like [Name]; use plain-text domain only when needed.\n"
-        "- NEVER quote fixed prices, dollar/rupee amounts, hourly/monthly rates, or upfront pricing estimates.\n"
-        f"- Subject rules: transparent and honest (NEVER start with Re:, Fwd:, Fw:, Urgent:), strictly <= {max_subj} characters. Provide 3 distinct subject_options matching the 3 honest styles: (1) visual_hook, (2) internal_note, (3) direct_curiosity.\n"
-        f"- Length limits: initial_email_body <= {max_email} words; initial_dm_sms <= {max_dm} words; followup_1 <= {max_fu} words; followup_2 <= {max_fu} words.\n"
-        f"- {dm_guidance}\n- followup_1 MUST introduce a SECOND verified detail from the findings (never 'just bumping this' or 'following up').\n"
-        f"- followup_2 MUST be a calm 2-3 sentence zero-pressure closing loop.\n- Sign off emails cleanly as {sender}.\n\n"
-        'Return STRICT JSON ONLY (no markdown fences, no commentary) matching these exact keys:\n'
-        f'{{\n  "subject": "<transparent subject <= {max_subj} chars>",\n  "subject_options": ["<option 1>", "<option 2>", "<option 3>"],\n'
-        f'  "initial_email_body": "<body <= {max_email} words signed {sender}>",\n  "initial_dm_sms": "<message <= {max_dm} words>",\n'
-        f'  "followup_1": "<follow-up 1 <= {max_fu} words>",\n  "followup_2": "<follow-up 2 <= {max_fu} words>"\n}}'
+        + "\n\nVerified Findings:\n" + "\n".join(findings_lines) + "\n\nDO NOT CLAIM:\n" + "\n".join(guard_lines)
+        + "\n\nRules:\n"
+        "- Opening Hook: ZERO greetings or self-intros (NEVER start with Hi, Hello, Hey, Dear, Good morning/afternoon, This is..., My name is..., I'm...). First 3-4 words (30-40 chars) of EVERY message must be a real, concrete 'Picture It' observation (using recognizable proper nouns like iPhone, Safari, Google Maps, Chrome, or the exact visible customer friction) to earn the open in inbox preview.\n"
+        f"- Word Windows: initial_email_body STRICTLY {min_email}-{max_email} words; initial_dm_sms STRICTLY {min_dm}-{max_dm} words; followup_1 & followup_2 45-{max_fu} words each.\n"
+        f"- Subjects: 3 distinct concrete 'Picture It' hooks <= {max_subj} chars each matching styles (1) visual_hook, (2) internal_note, (3) direct_curiosity. NEVER start with Re:, Fwd:, Fw:, Urgent:, or hype.\n"
+        "- Plain English Only: customer-screen impact only. Ban dev/marketing jargon (DOM, LCP, TTFB, CLS, INP, UX/UI, SEO, conversion optimization, digital presence, px, ms, kb, mb), AI slop phrases, parenthetical business names, city repetition, http(s):// URLs, placeholders like [Name], pricing/quotes, and invented claims.\n"
+        f"- {dm_guidance}\n"
+        "- Follow-ups: followup_1 introduces a SECOND verified finding (never 'just checking in', 'circling back', 'bumping this', 'following up'); followup_2 is a calm zero-pressure close.\n"
+        f"- Sign-off: end email slots with AT MOST ONE clean 'Best,\\n{sender}'. Never add any closing/signature to initial_dm_sms.\n\n"
+        "Return STRICT JSON ONLY:\n"
+        f'{{\n  "subject": "<hook <= {max_subj} chars>",\n  "subject_options": ["<opt 1>", "<opt 2>", "<opt 3>"],\n'
+        f'  "initial_email_body": "<{min_email}-{max_email} words ending once with Best,\\n{sender}>",\n'
+        f'  "initial_dm_sms": "<{min_dm}-{max_dm} words, zero signature>",\n'
+        f'  "followup_1": "<45-{max_fu} words>",\n  "followup_2": "<45-{max_fu} words>"\n}}'
     )
 
 
 def parse_v4_gemini_pitch_response(raw_text: Any, evidence_packet: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Parses Gemini JSON response into canonical outreach schema, or returns None."""
     ev, cfg = (evidence_packet if isinstance(evidence_packet, dict) else {}), get_v4_outreach_cfg(config)
+    sender = _resolve_outreach_sender(ev, cfg, config)
     parsed: Any = raw_text if isinstance(raw_text, dict) else None
     if parsed is None and isinstance(raw_text, str) and (text := raw_text.strip()):
         if text.startswith("```"):
@@ -656,7 +886,8 @@ def parse_v4_gemini_pitch_response(raw_text: Any, evidence_packet: Dict[str, Any
                     return None
     if not isinstance(parsed, dict) or not parsed:
         return None
-    subject, body, subject_options, dm_sms, followup_1, followup_2 = _extract_pitch_slots(parsed)
+    subject, body, subject_options, dm_sms, followup_1, followup_2 = _extract_pitch_slots(parsed, sender_name=sender)
+    body = _normalize_email_closing(body, sender, ensure_closing=True)
     if not (subject and body and dm_sms and followup_1 and followup_2):
         return None
     if len(list(dict.fromkeys(o.strip().lower() for o in subject_options if str(o or "").strip()))) < 3:

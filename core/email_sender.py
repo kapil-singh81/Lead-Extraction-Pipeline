@@ -51,7 +51,13 @@ _HEADER_INJECTION_CHARS = ("\r", "\n", "\x00")
 _SMTP_ROTATOR_LOCK = threading.Lock()
 _SMTP_RR_INDEX = 0
 DEFAULT_EMAIL_SIGNATURE = "Best"
-_EXISTING_SIG_RE = re.compile(r"(?:^|\r?\n)best\s*,?\s*(?:\r?\n+\s*[A-Za-z][A-Za-z .'-]{0,58})?\s*\Z", re.IGNORECASE)
+_EXISTING_SIG_RE = re.compile(
+    r"(?:^|\r?\n)\s*(?:"
+    r"(?:best(?:\s+(?:regards|wishes))?|warm\s+regards|kind\s+regards|regards|thanks(?:\s+again)?|thank\s+you|cheers|sincerely)\s*,?\s*(?:\r?\n+\s*[A-Za-z][A-Za-z .'-]{0,58})?"
+    r"|[-–—]\s*[A-Za-z][A-Za-z .'-]{0,58}"
+    r")\s*\Z",
+    re.IGNORECASE,
+)
 
 
 def get_daily_send_cap(config: Optional[Dict[str, Any]] = None) -> int:
@@ -70,8 +76,8 @@ def get_daily_send_cap(config: Optional[Dict[str, Any]] = None) -> int:
     return max(1, int(_BASE_EMAIL_SENDER_CFG.get("max_daily_sends_per_account", 40) or 40))
 
 
-def resolve_email_signature(config: Optional[Dict[str, Any]] = None, account: Optional[Dict[str, Any]] = None) -> str:
-    """Resolves email sign-off using configured v4_outreach.sender_name or neutral fallback."""
+def _resolve_sender_name(config: Optional[Dict[str, Any]] = None, account: Optional[Dict[str, Any]] = None) -> str:
+    """Resolves configured sender_name from v4_outreach, account, or live config."""
     sender_name = ""
     if isinstance(config, dict) and isinstance(config.get("v4_outreach"), dict):
         sender_name = str(config["v4_outreach"].get("sender_name") or "").strip()
@@ -86,6 +92,12 @@ def resolve_email_signature(config: Optional[Dict[str, Any]] = None, account: Op
             sender_name = ""
     if not sender_name and isinstance(account, dict):
         sender_name = str(account.get("from_name") or "").strip()
+    return sender_name
+
+
+def resolve_email_signature(config: Optional[Dict[str, Any]] = None, account: Optional[Dict[str, Any]] = None) -> str:
+    """Resolves email sign-off using configured v4_outreach.sender_name or neutral fallback."""
+    sender_name = _resolve_sender_name(config=config, account=account)
     return f"Best\n{sender_name}" if sender_name else DEFAULT_EMAIL_SIGNATURE
 
 
@@ -352,15 +364,19 @@ def append_email_signature(
     body: str, signature: Optional[str] = None,
     config: Optional[Dict[str, Any]] = None, account: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Idempotently appends the resolved email signature to email bodies."""
+    """Idempotently appends the resolved email signature without doubling any existing sign-off."""
     text = str(body or "").rstrip()
     sig = str(resolve_email_signature(config=config, account=account) if signature is None else signature or "").strip()
+    if not text:
+        return sig
     if not sig:
         return text
-    if _EXISTING_SIG_RE.search(text):
-        cleaned = _EXISTING_SIG_RE.sub("", text).rstrip()
-        return f"{cleaned}\n\n{sig}" if cleaned else sig
-    return f"{text}\n\n{sig}" if text else sig
+    if _EXISTING_SIG_RE.search(text) or text.lower().endswith(sig.lower()):
+        return text
+    sender_name = _resolve_sender_name(config=config, account=account)
+    if sender_name and re.search(rf"(?:^|\r?\n)\s*{re.escape(sender_name)}\s*\Z", text, flags=re.IGNORECASE):
+        return text
+    return f"{text}\n\n{sig}"
 
 
 def _record_followup_safe(lead_id: Optional[int], followup_event: str, config: Optional[Dict[str, Any]], db_path: Optional[str]) -> None:

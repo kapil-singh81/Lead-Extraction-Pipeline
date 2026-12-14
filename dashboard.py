@@ -983,6 +983,7 @@ def _build_erase_page_context(
     erase_error: Optional[str] = None,
     erase_result: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    load_local_env()
     ws_cfg = workspaces.get_workspaces_cfg(cfg)
     env_name = str(ws_cfg.get("erase_password_env") or "DB_ERASE_PASSWORD").strip()
     pw_configured = bool(os.environ.get(env_name, "").strip())

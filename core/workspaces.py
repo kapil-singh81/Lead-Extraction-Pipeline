@@ -592,6 +592,11 @@ def merge_workspace_into_normal(source_workspace_id: str, config: Optional[Dict[
 
 def verify_erase_password(submitted_password: str, config: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
     """Fail-closed constant-time password check against env var configured in workspaces."""
+    try:
+        from core import email_sender
+        email_sender.load_local_env()
+    except Exception:
+        pass
     env_name = str(get_workspaces_cfg(config).get("erase_password_env") or "DB_ERASE_PASSWORD").strip()
     if not (expected := str(os.environ.get(env_name, "") or "").strip()):
         return False, "erase_password_not_configured"

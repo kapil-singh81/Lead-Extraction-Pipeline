@@ -78,9 +78,13 @@ def test_sandbox_lifecycle_merge_and_fail_closed_erase(tmp_path, isolated_cfg, m
     assert summary["merged_count"] == 1 and summary["skipped_duplicates"] == 1 and summary["screenshots_copied"] == 1
     assert (Path(normal_ws["screenshot_dir"]) / "lead_2.jpg").read_bytes() == b"existing-shot"
 
-    # Fail-closed erase checks
+    # Fail-closed erase checks & .env template coverage
+    assert "DB_ERASE_PASSWORD=" in (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     monkeypatch.delenv("DB_ERASE_PASSWORD", raising=False)
     assert workspaces.erase_workspace_database("normal", "any", "ERASE normal", cfg)["error"] == "erase_password_not_configured"
+    with patch("core.email_sender.load_local_env") as m_reload:
+        workspaces.verify_erase_password("any", cfg)
+        assert m_reload.called
     monkeypatch.setenv("DB_ERASE_PASSWORD", "super-secret-pass")
     assert workspaces.erase_workspace_database("normal", "wrong", "ERASE normal", cfg)["error"] == "invalid_password"
     assert workspaces.erase_workspace_database("normal", "super-secret-pass", "ERASE wrong", cfg)["error"] == "confirmation_mismatch"

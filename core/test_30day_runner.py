@@ -9,15 +9,10 @@ import json
 import logging
 import os
 import sqlite3
-import subprocess
-import sys
-import threading
-import urllib.parse
-import webbrowser
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core import database, email_sender, pipeline_core, v4_preflight, workspaces
+from core import database, email_sender, pipeline_core, qa_runner, v4_preflight, workspaces
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _US_STATE_ABBRS = {
@@ -202,25 +197,7 @@ def format_numbered_industries(cfg: Dict[str, Any], country_filter: str = "ALL")
 
 def launch_30day_dashboard_background(workspace_id: str, config: Optional[Dict[str, Any]] = None) -> Any:
     """Starts the unified dashboard non-blocking for test_30day after Industry 1 completes."""
-    cfg = config if isinstance(config, dict) else (database.get_default_config() or {})
-    ws = workspaces.resolve_workspace(workspace_id, cfg)
-    mu_cfg = cfg.get("multi_user") if isinstance(cfg.get("multi_user"), dict) else {}
-    host = str(mu_cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
-    port = int(mu_cfg.get("port") or 8000)
-    browser_host = "127.0.0.1" if host == "0.0.0.0" else host
-    env = {
-        **os.environ,
-        "LEAD_PIPELINE_WORKSPACE": ws["id"],
-        "LEAD_PIPELINE_DB_PATH": ws["db_path"],
-        "LEAD_PIPELINE_DB": ws["db_path"],
-        "LEAD_PIPELINE_SCREENSHOTS_DIR": ws["screenshot_dir"],
-    }
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "dashboard:app", "--host", host, "--port", str(port)], cwd=PROJECT_ROOT, env=env)
-    url = f"http://{browser_host}:{port}/?ws={urllib.parse.quote(ws['id'], safe='')}"
-    timer = threading.Timer(1.2, lambda: webbrowser.open(url))
-    timer.daemon = True
-    timer.start()
-    return proc
+    return qa_runner.launch_dashboard_for_workspace(workspace_id, config=config, wait=False)
 
 
 def run_30day_batch(

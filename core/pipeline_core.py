@@ -114,8 +114,6 @@ def build_job_effective_config(job_spec: JobSpec, base_config: Dict[str, Any]) -
     for reg_key, reg_spec in (workspaces.get_industries_registry(effective_cfg) or {}).items():
         if isinstance(reg_spec, dict):
             _sync_industry_weights(effective_cfg, reg_key, reg_spec)
-    if job_spec.industry_key and isinstance(industry_spec, dict):
-        _sync_industry_weights(effective_cfg, job_spec.industry_key, industry_spec)
     return effective_cfg, ws
 
 

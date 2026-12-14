@@ -34,13 +34,14 @@ def build_qa_menu_options(config: Optional[Dict[str, Any]] = None) -> List[Dict[
 def launch_dashboard_for_workspace(
     workspace_id: str, config: Optional[Dict[str, Any]] = None,
     host: Optional[str] = None, port: Optional[int] = None, open_browser: bool = True,
-) -> int:
-    """Starts uvicorn dashboard scoped to workspace_id and waits until stopped."""
+    wait: bool = True,
+) -> Any:
+    """Starts uvicorn dashboard scoped to workspace_id; blocks until stopped when wait=True or returns Popen when wait=False."""
     cfg = _resolve_qa_config(config)
     ws = workspaces.resolve_workspace(workspace_id, cfg)
     mu_cfg = cfg.get("multi_user") if isinstance(cfg.get("multi_user"), dict) else {}
-    resolved_host = str(host or mu_cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
-    resolved_port = int(port or mu_cfg.get("port") or 8000)
+    resolved_host = str(host or os.environ.get("DASHBOARD_HOST") or mu_cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
+    resolved_port = int(port or os.environ.get("DASHBOARD_PORT") or mu_cfg.get("port") or 8000)
     browser_host = "127.0.0.1" if resolved_host == "0.0.0.0" else resolved_host
     env = {
         **os.environ,
@@ -57,6 +58,8 @@ def launch_dashboard_for_workspace(
         timer = threading.Timer(1.2, lambda: webbrowser.open(url))
         timer.daemon = True
         timer.start()
+    if not wait:
+        return proc
     try:
         return int(proc.wait() or 0)
     except KeyboardInterrupt:

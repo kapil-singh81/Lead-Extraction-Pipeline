@@ -206,11 +206,6 @@ def parse_json_ld(html_content: str) -> Dict[str, Any]:
     return result
 
 
-def extract_decision_maker(html_content: str) -> Tuple[Optional[str], Optional[str]]:
-    data = parse_json_ld(html_content)
-    return data.get("dm_name"), data.get("dm_title")
-
-
 def discover_key_subpages(base_url: str, links: List[Dict[str, str]]) -> Dict[str, str]:
     """Categorizes internal same-domain Contact, Gallery, About, and Reviews subpages."""
     base_domain = _extract_host(base_url)

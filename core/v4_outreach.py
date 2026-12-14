@@ -426,14 +426,15 @@ def _strip_banned_terms(raw_val: Any, cfg: Dict[str, Any], max_words: int = 16) 
     return text.rstrip(".!?").strip()
 
 
-def _truncate_words(text: str, max_words: int) -> str:
+def _truncate_words(text: str, max_words: int, sender_name: Optional[str] = None) -> str:
     words = re.findall(r"\S+", (text or "").strip())
     if len(words) <= max_words:
         return (text or "").strip()
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-    if len(lines) >= 2 and lines[-1] == "Kapil":
-        trimmed = " ".join(re.findall(r"\S+", "\n\n".join(lines[:-1]))[: max(1, max_words - 2)]).rstrip(" ,;:-")
-        return f"{trimmed}{'.' if trimmed and trimmed[-1] not in '.!?' else ''}\n\nBest,\nKapil"
+    sig_name = str(sender_name or "").strip()
+    if len(lines) >= 3 and re.fullmatch(r"best,?", lines[-2], flags=re.IGNORECASE) and (lines[-1] == sig_name if sig_name else len(lines[-1]) <= 60):
+        trimmed = " ".join(re.findall(r"\S+", "\n\n".join(lines[:-2]))[: max(1, max_words - 2)]).rstrip(" ,;:-")
+        return f"{trimmed}{'.' if trimmed and trimmed[-1] not in '.!?' else ''}\n\nBest,\n{lines[-1]}"
     trimmed = " ".join(words[:max_words]).rstrip(" ,;:-")
     return trimmed + ("." if trimmed and trimmed[-1] not in ".!?" else "")
 
@@ -556,7 +557,7 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
     max_fu = int(limits.get("max_followup_words", 65))
     return {
         "approach_used": f"v4_{diagnosis or 'general'}_{cta_style}",
-        "initial_email": {"subject": subject_options[0], "subject_options": subject_options, "body": _truncate_words(email_body, int(limits.get("max_initial_email_words", 115)))},
+        "initial_email": {"subject": subject_options[0], "subject_options": subject_options, "body": _truncate_words(email_body, int(limits.get("max_initial_email_words", 115)), sender_name=sender)},
         "initial_dm_sms": _truncate_words(dm_text, int(limits.get("max_dm_words", 60))),
         "followup_1": _truncate_words(followup_1, max_fu),
         "followup_2": _truncate_words(followup_2, max_fu),

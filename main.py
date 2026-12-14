@@ -2,14 +2,10 @@ import argparse
 import json
 import logging
 import os
-import subprocess
 import sys
-import threading
-import urllib.parse
-import webbrowser
 from typing import Any, Callable, Dict, Optional
 
-from core import database, pipeline_core, workspaces
+from core import database, pipeline_core, qa_runner, workspaces
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -85,38 +81,7 @@ def run_normal_extraction(
 
 def launch_normal_dashboard(config: Optional[Dict[str, Any]] = None, workspace_id: str = "normal") -> int:
     """Starts the Unified Dashboard scoped to the normal workspace and opens it in the browser."""
-    cfg = config if isinstance(config, dict) else (database.get_default_config() or {})
-    ws = workspaces.resolve_workspace(workspace_id, cfg)
-    mu_cfg = cfg.get("multi_user") if isinstance(cfg.get("multi_user"), dict) else {}
-    host = str(os.environ.get("DASHBOARD_HOST") or mu_cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
-    port = int(os.environ.get("DASHBOARD_PORT") or mu_cfg.get("port") or 8000)
-    browser_host = "127.0.0.1" if host == "0.0.0.0" else host
-    env = {
-        **os.environ,
-        "LEAD_PIPELINE_WORKSPACE": ws["id"],
-        "LEAD_PIPELINE_DB_PATH": ws["db_path"],
-        "LEAD_PIPELINE_DB": ws["db_path"],
-        "LEAD_PIPELINE_SCREENSHOTS_DIR": ws["screenshot_dir"],
-    }
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "dashboard:app", "--host", host, "--port", str(port)], cwd=PROJECT_ROOT, env=env)
-    url = f"http://{browser_host}:{port}/?ws={urllib.parse.quote(ws['id'], safe='')}"
-    timer = threading.Timer(1.2, lambda: webbrowser.open(url))
-    timer.daemon = True
-    timer.start()
-    try:
-        return int(proc.wait() or 0)
-    except KeyboardInterrupt:
-        try:
-            proc.terminate()
-            proc.wait(timeout=5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        return 0
-    finally:
-        timer.cancel()
+    return int(qa_runner.launch_dashboard_for_workspace(workspace_id, config=config, wait=True) or 0)
 
 
 def main() -> None:

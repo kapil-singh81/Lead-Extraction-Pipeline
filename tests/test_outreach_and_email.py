@@ -61,7 +61,7 @@ def test_gemini_key_loading_dedup_and_local_env(tmp_path, monkeypatch):
 
 
 def test_outreach_eligibility_gate_and_evidence_packet(base_cfg):
-    assert base_cfg["v4_outreach"]["sender_name"] == "Kapil"
+    assert str(base_cfg["v4_outreach"]["sender_name"]).strip().lower() == "kapil"
     for bad in ("geo_or_waf_blocked", "bot_blocked", "blank_capture"):
         r = v4_outreach.check_v4_outreach_eligibility({"lead_lane": "lane_quarantine_blocked", "audit_confidence": bad, "country_code": "US", "dm_email": "o@b.com"}, base_cfg)
         assert r["allowed"] is False and r["can_override"] is False and r["reason"] == "quarantined_audit_blocked"
@@ -112,7 +112,7 @@ def test_grounded_copy_validator_all_9_diagnoses_and_parser(base_cfg):
         for mode in ("email_first", "whatsapp_first"):
             e = v4_outreach.extract_v4_evidence_packet(_sample_lead_for_diag(diag), base_cfg)
             p = v4_outreach.build_v4_fallback_pitch(e, channel_mode=mode, config=base_cfg)
-            assert p["initial_email"]["body"].rstrip().endswith("Kapil") and len(p["initial_email"]["subject_options"]) == 3
+            assert p["initial_email"]["body"].rstrip().endswith(str(base_cfg["v4_outreach"]["sender_name"]).strip()) and len(p["initial_email"]["subject_options"]) == 3
             assert "in austin" not in (p["initial_email"]["subject"] + p["initial_email"]["body"]).lower()
             assert "http://" not in p["initial_email"]["body"].lower()
             assert v4_outreach.validate_and_clean_v4_pitch(p, e, base_cfg)["valid"] is True
@@ -134,7 +134,7 @@ def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, mon
 
     def fake_urlopen(req, timeout=30):
         seen_urls.append(req.full_url)
-        if "gemini-4-hydrogen" in req.full_url:
+        if "gemini-3.5-flash-lite" in req.full_url:
             raise urllib.error.HTTPError(req.full_url, 503, "Overloaded", hdrs=None, fp=None)
         return FakeHTTPResponse(gemini_envelope({
             "subject": "Quick note on apexdental.com direct bookings",
@@ -147,7 +147,7 @@ def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, mon
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     lead = _sample_lead_for_diag("ota_commission_leak")
     res = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
-    assert res["blocked"] is False and res["source"] == "gemini_v4" and res["model_used"] == "gemini-3.8-flash" and len(seen_urls) == 3
+    assert res["blocked"] is False and res["source"] == "gemini_v4" and res["model_used"] == "gemini-flash-lite-latest" and len(seen_urls) == 3
 
     # Key-override invalid 403 falls back cleanly to pool key
     seen_hdrs = []
@@ -312,3 +312,24 @@ def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(base_cf
     assert email_sender.get_daily_send_cap(base_cfg) == 40
     assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 39}, config=base_cfg) is not None
     assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 40}, config=base_cfg) is None
+
+    # Timeout failover skips remaining keys on a stalled model & fast-first outreach priority order
+    assert base_cfg["v4_outreach"]["models"][0] == "gemini-3.5-flash-lite" and base_cfg["v4_outreach"]["timeout_sec"] == 12
+    v4_outreach.reset_gemini_key_cooldowns()
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["k1", "k2"])
+    monkeypatch.setattr(v4_outreach, "_RR_OFFSET", 0)
+    timeout_calls = []
+
+    def fake_timeout_urlopen(req, timeout=12):
+        model = req.full_url.split("/models/")[1].split(":")[0]
+        key = req.get_header("X-goog-api-key")
+        timeout_calls.append((model, key))
+        if model == "gemini-3.8-flash":
+            raise TimeoutError("The read operation timed out")
+        return FakeHTTPResponse(gemini_envelope({"ok": True}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_timeout_urlopen)
+    tout_res, tout_model = v4_outreach.request_gemini_json([{"text": "hi"}], ["gemini-3.8-flash", "gemini-3.5-flash-lite"], config=base_cfg)
+    assert tout_res and tout_model == "gemini-3.5-flash-lite"
+    assert timeout_calls == [("gemini-3.8-flash", "k1"), ("gemini-3.5-flash-lite", "k1")]
+    v4_outreach.reset_gemini_key_cooldowns()

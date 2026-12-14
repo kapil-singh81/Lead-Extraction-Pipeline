@@ -878,6 +878,9 @@
         }, remaining);
       };
 
+      var AI_PITCH_REQUEST_TIMEOUT_MS = 45000;
+      window.__aiPitchLockWatchdog = null;
+
       function lockLeadPageForAiPitch(triggerElt) {
         window.__aiPitchLockActive = true;
         document.body.classList.add('ai-pitch-locked');
@@ -887,9 +890,23 @@
           triggerElt.setAttribute('aria-busy', 'true');
         }
         toggleInlineLockNotices(triggerElt, true);
+        if (window.__aiPitchLockWatchdog) {
+          clearTimeout(window.__aiPitchLockWatchdog);
+        }
+        window.__aiPitchLockWatchdog = setTimeout(function() {
+          window.__aiPitchLockWatchdog = null;
+          if (window.__aiPitchLockActive) {
+            activeXhrs.clear();
+            unlockLeadPageForAiPitch();
+          }
+        }, AI_PITCH_REQUEST_TIMEOUT_MS + 2000);
       }
 
       function unlockLeadPageForAiPitch() {
+        if (window.__aiPitchLockWatchdog) {
+          clearTimeout(window.__aiPitchLockWatchdog);
+          window.__aiPitchLockWatchdog = null;
+        }
         window.__aiPitchLockActive = false;
         document.body.classList.remove('ai-pitch-locked');
         toggleInlineLockNotices(null, false);
@@ -944,6 +961,7 @@
         if (!isExplicitAi) {
           if (isAiPitchPath(path) && !window.__aiPitchLockActive && Date.now() >= window.__aiPitchCooldownUntil) {
             if (detail.xhr) {
+              detail.xhr.timeout = AI_PITCH_REQUEST_TIMEOUT_MS;
               activeXhrs.add(detail.xhr);
             }
             lockLeadPageForAiPitch(elt);
@@ -955,6 +973,7 @@
           return;
         }
         if (detail.xhr) {
+          detail.xhr.timeout = AI_PITCH_REQUEST_TIMEOUT_MS;
           activeXhrs.add(detail.xhr);
         }
         lockLeadPageForAiPitch(elt);
@@ -976,7 +995,7 @@
         }
       }
 
-      ['htmx:afterRequest', 'htmx:sendError', 'htmx:sendAbort', 'htmx:timeout', 'htmx:onLoadError', 'htmx:swapError'].forEach(function(evName) {
+      ['htmx:afterRequest', 'htmx:responseError', 'htmx:sendError', 'htmx:sendAbort', 'htmx:timeout', 'htmx:onLoadError', 'htmx:swapError'].forEach(function(evName) {
         document.addEventListener(evName, handleAiRequestEnd);
       });
     })();

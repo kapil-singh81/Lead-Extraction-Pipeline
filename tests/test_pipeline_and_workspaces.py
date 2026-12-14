@@ -472,6 +472,20 @@ def test_v411e_preflight_runners_launcher_prompts_host_and_nanpa(tmp_path, isola
     )
     assert qa_saved_res["action"] == "scrape_saved" and seen_saved[0].workspace_id == "sandbox:saved_qa_target" and os.path.exists(saved_qa_db)
 
+    # Option 3 with ZERO saved sandboxes skips the menu prompt and goes straight to query input
+    empty_sdir = tmp_path / "empty_sandboxes"
+    empty_sdir.mkdir()
+    empty_cfg = {**cfg, "workspaces": {**cfg["workspaces"], "sandbox_dir": str(empty_sdir)}}
+    printed_empty, seen_empty = [], []
+    ans_direct = iter(["roofer", "Austin TX", "US", "8", "y", "auto", "y"])
+    qa_direct_res = qa_runner.run_qa_interactive(
+        config=empty_cfg, input_fn=lambda _p: next(ans_direct), print_fn=printed_empty.append,
+        job_runner=lambda s, c: seen_empty.append(s) or {"status": "completed"},
+        dashboard_launcher=lambda w, c: 0,
+    )
+    assert qa_direct_res["action"] == "scrape_temp" and seen_empty[0].city == "Austin TX"
+    assert not any("Select an option" in m or "REAL-WORLD TESTING" in m for m in printed_empty)
+
     # #13: main.py auto-launches dashboard on completion when interactive, skips on --dry-run / --no-dashboard
     cfg_file = tmp_path / "main_cfg.json"
     cfg_file.write_text(json.dumps(cfg), encoding="utf-8")

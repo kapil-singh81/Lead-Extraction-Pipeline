@@ -170,26 +170,27 @@ def run_qa_interactive(
     options = build_qa_menu_options(cfg)
     option_map = {opt["key"].lower(): opt for opt in options}
 
-    print_fn("\n--- REAL-WORLD TESTING (QA SANDBOX) ---")
-    for opt in options:
-        print_fn(f"  {opt['key']}) {opt['label']}")
-    print_fn("  q) Back / Quit\n")
-
-    choice = _safe_input(input_fn, "Select an option: ").lower()
-    if not choice or choice in {"q", "quit", "exit"}:
-        return {"action": "quit"}
-    selected = option_map.get(choice)
-    if selected is None:
-        print_fn(f"[ERROR] Invalid QA selection: '{choice}'")
-        return {"action": "invalid", "choice": choice}
-
     target_saved_ws_id: Optional[str] = None
-    if selected["action"] == "open_saved":
-        saved_mode = _safe_input(input_fn, f"Saved DB '{selected['workspace_id']}': [O]pen dashboard or [S]crape new leads into it? [O/s]: ").lower()
-        if saved_mode not in {"s", "scrape"}:
-            exit_code = (dashboard_launcher or launch_dashboard_for_workspace)(selected["workspace_id"], cfg)
-            return {"action": "open_saved", "workspace_id": selected["workspace_id"], "exit_code": int(exit_code or 0)}
-        target_saved_ws_id = selected["workspace_id"]
+    if len(options) > 1 or (options and options[0]["action"] != "scrape_temp"):
+        print_fn("\n--- REAL-WORLD TESTING (QA SANDBOX) ---")
+        for opt in options:
+            print_fn(f"  {opt['key']}) {opt['label']}")
+        print_fn("  q) Back / Quit\n")
+
+        choice = _safe_input(input_fn, "Select an option: ").lower()
+        if not choice or choice in {"q", "quit", "exit"}:
+            return {"action": "quit"}
+        selected = option_map.get(choice)
+        if selected is None:
+            print_fn(f"[ERROR] Invalid QA selection: '{choice}'")
+            return {"action": "invalid", "choice": choice}
+
+        if selected["action"] == "open_saved":
+            saved_mode = _safe_input(input_fn, f"Saved DB '{selected['workspace_id']}': [O]pen dashboard or [S]crape new leads into it? [O/s]: ").lower()
+            if saved_mode not in {"s", "scrape"}:
+                exit_code = (dashboard_launcher or launch_dashboard_for_workspace)(selected["workspace_id"], cfg)
+                return {"action": "open_saved", "workspace_id": selected["workspace_id"], "exit_code": int(exit_code or 0)}
+            target_saved_ws_id = selected["workspace_id"]
 
     registry = workspaces.get_industries_registry(cfg)
     raw_query = _safe_input(input_fn, "Enter search query (or industry key from config): ")

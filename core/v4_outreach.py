@@ -27,7 +27,7 @@ from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 
 _SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,80}$")
 _KEY_ERROR_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED"})
-_DEFAULT_MODELS: Tuple[str, ...] = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+_DEFAULT_MODELS: Tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
 _DEFAULT_LIMITS: Dict[str, int] = {"max_subject_chars": 55, "max_initial_email_words": 115, "max_dm_words": 60, "max_followup_words": 65}
 _DEFAULT_PLAYBOOK: Dict[str, str] = {
     "cta_style": "concept",
@@ -768,6 +768,10 @@ def request_gemini_json(
                 continue
             except Exception as exc:
                 last_error = _sanitize_secret_text(str(exc), keys)
+                if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower():
+                    _mark_key_cooldown(api_key, rl_cooldown, "timeout", model=model)
+                    logging.warning("%s request timed out on %s; failing over to next model.", caller_label, model)
+                    break
                 continue
 
             try:
@@ -793,7 +797,7 @@ def _request_gemini_v4_outreach(prompt: str, config: Dict[str, Any], model_overr
     outreach_cfg = get_v4_outreach_cfg(config or {})
     return request_gemini_json(
         parts=[{"text": prompt}], models=outreach_cfg.get("models") or list(_DEFAULT_MODELS), config=config or {},
-        timeout_sec=float(outreach_cfg.get("timeout_sec", 30) or 30), temperature=0.4, model_override=model_override,
+        timeout_sec=float(outreach_cfg.get("timeout_sec", 12) or 12), temperature=0.4, model_override=model_override,
         api_key_override=api_key_override, caller_label="v4 outreach",
     )
 

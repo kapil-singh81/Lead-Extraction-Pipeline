@@ -70,11 +70,14 @@ def extract_phone_digits(lead: Dict[str, Any]) -> Optional[str]:
     return digits if len(digits) >= 10 else None
 
 
+_DEFAULT_AI_PITCH_MODELS = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
+
+
 def resolve_ai_pitch_models(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     """Returns deduplicated list of configured Gemini models in priority order."""
     ai_cfg = (cfg or {}).get("v3_ai_pitches") or {}
     v4_cfg = (cfg or {}).get("v4_outreach") or {}
-    raw_models = ai_cfg.get("models") or v4_cfg.get("models") or ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    raw_models = ai_cfg.get("models") or v4_cfg.get("models") or list(_DEFAULT_AI_PITCH_MODELS)
     out: List[str] = []
     seen = set()
     for item in raw_models:
@@ -82,7 +85,7 @@ def resolve_ai_pitch_models(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
         if m and m not in seen:
             seen.add(m)
             out.append(m)
-    return out or ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    return out or list(_DEFAULT_AI_PITCH_MODELS)
 
 
 def describe_gemini_api_keys(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:

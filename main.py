@@ -5,7 +5,7 @@ import os
 import sys
 from typing import Any, Callable, Dict, Optional
 
-from core import database, pipeline_core, qa_runner, workspaces
+from core import database, email_sender, pipeline_core, qa_runner, workspaces
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,6 +41,7 @@ def run_normal_extraction(
     dry_run: bool = False, job_runner: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
     """Builds a config-driven Normal extraction JobSpec and delegates execution to pipeline_core."""
+    email_sender.load_local_env()
     cfg = config if isinstance(config, dict) else database.get_default_config()
     orch_cfg = workspaces.get_orchestrator_cfg("normal", cfg)
     workspace_id = str(orch_cfg.get("workspace_id") or "normal")

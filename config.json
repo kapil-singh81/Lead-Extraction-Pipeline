@@ -867,7 +867,7 @@
       "gemini-3.8-flash",
       "gemini-3.6-flash"
     ],
-    "timeout_sec": 12,
+    "timeout_sec": 10,
     "min_reviews_for_claim": 30,
     "limits": {
       "max_subject_chars": 55,

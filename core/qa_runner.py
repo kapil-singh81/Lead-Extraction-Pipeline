@@ -11,12 +11,30 @@ import urllib.parse
 import webbrowser
 from typing import Any, Callable, Dict, List, Optional
 
-from core import database, pipeline_core, workspaces
+from core import database, email_sender, pipeline_core, workspaces
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
+def _stop_stale_dashboard_servers() -> int:
+    """Terminates orphaned uvicorn dashboard:app servers before starting a fresh workspace server."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return 0
+    if sys.platform == "win32":
+        ps = (
+            "Get-CimInstance Win32_Process | Where-Object { "
+            "$_.CommandLine -match 'uvicorn' -and $_.CommandLine -match 'dashboard:app' "
+            "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=5)
+        except Exception:
+            pass
+    return 0
+
+
 def _resolve_qa_config(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    email_sender.load_local_env()
     return config if isinstance(config, dict) else database.get_default_config()
 
 
@@ -50,7 +68,10 @@ def launch_dashboard_for_workspace(
         "LEAD_PIPELINE_DB": ws["db_path"],
         "LEAD_PIPELINE_SCREENSHOTS_DIR": ws["screenshot_dir"],
     }
+    _stop_stale_dashboard_servers()
     cmd = [sys.executable, "-m", "uvicorn", "dashboard:app", "--host", resolved_host, "--port", str(resolved_port)]
+    if str(os.environ.get("DASHBOARD_RELOAD", "1")).strip().lower() not in {"0", "false", "no", "off"}:
+        cmd.extend(["--reload", "--reload-exclude", "data/*", "--reload-exclude", "*.db*", "--reload-exclude", "venv/*", "--reload-exclude", "tests/*"])
     proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env)
     timer: Optional[threading.Timer] = None
     if open_browser:

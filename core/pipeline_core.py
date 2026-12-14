@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple, TypeVar
 
-from core import auditor, c1_scraper, database, v4_classifier, v4_outreach, visual_auditor, workspaces
+from core import auditor, c1_scraper, database, email_sender, v4_classifier, v4_outreach, visual_auditor, workspaces
 
 T = TypeVar("T")
 _TERMINAL_STATUSES = "('contacted', 'replied', 'mockup_sent', 'call_booked', 'closed_won', 'closed_lost')"
@@ -358,6 +358,8 @@ def _stage_outreach_prep(job_spec: JobSpec, effective_cfg: Dict[str, Any], ws: D
 
 def run_extraction_job(job_spec: JobSpec, config: Dict[str, Any], hooks: Optional[Dict[str, Callable[..., Any]]] = None) -> Dict[str, Any]:
     """Executes the unified v4 pipeline stages: Scrape -> Audit -> Vision -> Cutoff -> Outreach Prep."""
+    if not job_spec.dry_run:
+        email_sender.load_local_env()
     effective_cfg, ws = build_job_effective_config(job_spec, config)
     base_result: Dict[str, Any] = {
         "status": "dry_run" if job_spec.dry_run else "completed", "workspace_id": ws["id"],

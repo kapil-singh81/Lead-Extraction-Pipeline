@@ -36,10 +36,9 @@ def _load_default_visual_audit() -> Dict[str, Any]:
         "jargon_tokens": ["dom", "ttfb", "lcp", "cls", "inp", "viewport", "html", "css", "javascript", "px", "ms", "kb", "mb", "payload"],
     }
     try:
-        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
-            raw = ((json.load(f) or {}).get("v4_auditor") or {}).get("visual_audit")
-            if isinstance(raw, dict):
-                return raw
+        raw = ((database.get_default_config() or {}).get("v4_auditor") or {}).get("visual_audit")
+        if isinstance(raw, dict):
+            return raw
     except Exception:
         pass
     return fallback
@@ -49,8 +48,8 @@ DEFAULT_V4_VISUAL_AUDIT: Dict[str, Any] = _load_default_visual_audit()
 
 
 def get_v4_visual_audit_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Safely merges config['v4_auditor']['visual_audit'] over DEFAULT_V4_VISUAL_AUDIT."""
-    merged = dict(DEFAULT_V4_VISUAL_AUDIT)
+    """Safely merges config['v4_auditor']['visual_audit'] over live config.json defaults."""
+    merged = _load_default_visual_audit()
     raw_va = ((config or {}).get("v4_auditor") or {}).get("visual_audit") if isinstance((config or {}).get("v4_auditor"), dict) else None
     if isinstance(raw_va, dict):
         merged.update({k: v for k, v in raw_va.items() if v is not None})

@@ -22,7 +22,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor_gate0
+from core import auditor_gate0, database, email_sender
 from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 
 _SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,80}$")
@@ -45,8 +45,7 @@ def _merge_jargon(root: Dict[str, Any], outreach_dict: Dict[str, Any]) -> List[s
 
 def _load_root_v4_outreach_cfg() -> Dict[str, Any]:
     try:
-        with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
-            root = json.load(f) or {}
+        root = database.get_default_config() or {}
         if isinstance(raw := root.get("v4_outreach"), dict):
             out = copy.deepcopy(raw)
             out["jargon_tokens"] = _merge_jargon(root, out)
@@ -54,9 +53,6 @@ def _load_root_v4_outreach_cfg() -> Dict[str, Any]:
     except Exception:
         pass
     return {}
-
-
-_BASE_V4_OUTREACH_CFG: Dict[str, Any] = _load_root_v4_outreach_cfg()
 
 
 class GeminiAPIError(Exception):
@@ -77,6 +73,7 @@ def _sanitize_secret_text(text: str, secrets: Optional[List[str]] = None) -> str
 
 def load_gemini_api_keys(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     """Loads deduplicated Gemini API keys from GEMINI_API_KEYS, GEMINI_API_KEY, and *_1..N env vars."""
+    email_sender.load_local_env()
     oc = (cfg or {}).get("v4_outreach") or {}
     keys_env, single_env = str(oc.get("api_keys_env") or "GEMINI_API_KEYS").strip(), str(oc.get("api_key_env") or "GEMINI_API_KEY").strip()
     candidates = [t.strip() for t in os.environ.get(keys_env, "").split(",") if t.strip()]
@@ -136,8 +133,8 @@ def _parse_gemini_http_error(http_err: urllib.error.HTTPError, model: str, api_k
 
 
 def get_v4_outreach_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Deep-merges config['v4_outreach'] onto config.json defaults safely."""
-    merged: Dict[str, Any] = copy.deepcopy(_BASE_V4_OUTREACH_CFG)
+    """Deep-merges config['v4_outreach'] onto live config.json defaults safely."""
+    merged: Dict[str, Any] = _load_root_v4_outreach_cfg()
     merged.setdefault("sender_name", "Kapil")
     merged.setdefault("models", list(_DEFAULT_MODELS))
     merged.setdefault("min_reviews_for_claim", 30)
@@ -721,6 +718,7 @@ def request_gemini_json(
     parts: List[Dict[str, Any]], models: List[str], config: Optional[Dict[str, Any]] = None,
     timeout_sec: float = 30.0, temperature: float = 0.4, model_override: Optional[str] = None,
     api_key_override: Optional[str] = None, response_parser: Optional[Callable[[str], Any]] = None, caller_label: str = "v4",
+    max_total_sec: Optional[float] = None,
 ) -> Tuple[Optional[Any], Optional[str]]:
     """Shared Gemini REST generateContent helper with key rotation and model cascading."""
     loaded_keys, override_key = load_gemini_api_keys(config or {}), str(api_key_override or "").strip()
@@ -743,9 +741,16 @@ def request_gemini_json(
     dead_cooldown = float(outreach_cfg.get("key_invalid_cooldown_sec", _KEY_DEAD_COOLDOWN_SEC) or _KEY_DEAD_COOLDOWN_SEC)
     dead_keys: Set[str] = set()
     last_error: Optional[str] = None
+    budget_sec = float(max_total_sec) if max_total_sec is not None else max(float(timeout_sec or 30.0) * 2.5, 25.0)
+    deadline = time.monotonic() + budget_sec
     for model in resolved_models:
+        if time.monotonic() >= deadline:
+            last_error = f"Wall-clock budget ({budget_sec:.0f}s) exceeded"
+            break
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for api_key in rotated_keys:
+            if time.monotonic() >= deadline:
+                break
             if api_key in dead_keys or _is_key_in_cooldown(api_key, model=model):
                 continue
             req = urllib.request.Request(url, data=payload_bytes, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
@@ -795,10 +800,12 @@ def request_gemini_json(
 
 def _request_gemini_v4_outreach(prompt: str, config: Dict[str, Any], model_override: Optional[str] = None, api_key_override: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
     outreach_cfg = get_v4_outreach_cfg(config or {})
+    per_req = float(outreach_cfg.get("timeout_sec", 10) or 10)
     return request_gemini_json(
         parts=[{"text": prompt}], models=outreach_cfg.get("models") or list(_DEFAULT_MODELS), config=config or {},
-        timeout_sec=float(outreach_cfg.get("timeout_sec", 12) or 12), temperature=0.4, model_override=model_override,
+        timeout_sec=per_req, temperature=0.4, model_override=model_override,
         api_key_override=api_key_override, caller_label="v4 outreach",
+        max_total_sec=float(outreach_cfg.get("max_total_sec", max(per_req * 2.5, 25.0))),
     )
 
 

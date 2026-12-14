@@ -239,7 +239,7 @@ def test_smtp_account_loading_validation_send_and_safety(tmp_path, fresh_db, bas
     assert r_cap["blocked"] is True and r_cap["block_reason"] == "daily_cap_reached"
 
 
-def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(base_cfg, monkeypatch):
+def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(tmp_path, base_cfg, monkeypatch):
     # #29: upfront pricing guard, non-'reviews' rating brag, subject_options validation & 3-style parse, whatsapp_first email-mention guard
     ev_low = v4_outreach.extract_v4_evidence_packet({
         "business_name": "Jaipur Glow", "city": "Jaipur", "country_code": "IN",
@@ -314,13 +314,13 @@ def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(base_cf
     assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 40}, config=base_cfg) is None
 
     # Timeout failover skips remaining keys on a stalled model & fast-first outreach priority order
-    assert base_cfg["v4_outreach"]["models"][0] == "gemini-3.5-flash-lite" and base_cfg["v4_outreach"]["timeout_sec"] == 12
+    assert base_cfg["v4_outreach"]["models"][0] == "gemini-3.5-flash-lite" and base_cfg["v4_outreach"]["timeout_sec"] == 10
     v4_outreach.reset_gemini_key_cooldowns()
     monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["k1", "k2"])
     monkeypatch.setattr(v4_outreach, "_RR_OFFSET", 0)
     timeout_calls = []
 
-    def fake_timeout_urlopen(req, timeout=12):
+    def fake_timeout_urlopen(req, timeout=10):
         model = req.full_url.split("/models/")[1].split(":")[0]
         key = req.get_header("X-goog-api-key")
         timeout_calls.append((model, key))
@@ -333,3 +333,14 @@ def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(base_cf
     assert tout_res and tout_model == "gemini-3.5-flash-lite"
     assert timeout_calls == [("gemini-3.8-flash", "k1"), ("gemini-3.5-flash-lite", "k1")]
     v4_outreach.reset_gemini_key_cooldowns()
+
+    # .env reload replaces previously loaded or empty env vars on mtime/force change
+    env_file = tmp_path / ".env"
+    env_file.write_text('GEMINI_API_KEYS="key-a,key-b"\nEXISTING_KEY=overwritten\n', encoding="utf-8")
+    monkeypatch.setenv("EXISTING_KEY", "keep-original")
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
+    assert email_sender.load_local_env(env_file, force_reload=True) >= 1
+    assert os.environ["GEMINI_API_KEYS"] == "key-a,key-b" and os.environ["EXISTING_KEY"] == "keep-original"
+    env_file.write_text('GEMINI_API_KEYS="key-c,key-d"\n', encoding="utf-8")
+    assert email_sender.load_local_env(env_file, force_reload=True) == 1
+    assert os.environ["GEMINI_API_KEYS"] == "key-c,key-d"

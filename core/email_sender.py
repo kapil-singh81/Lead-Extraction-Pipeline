@@ -100,14 +100,24 @@ def reset_smtp_rotator_state() -> None:
         _SMTP_RR_INDEX = 0
 
 
-def load_local_env(env_path: Optional[Union[str, Path]] = None) -> int:
-    """Stdlib .env loader using os.environ.setdefault(); skips repo .env under pytest unless explicit."""
+_ENV_CACHE_KEY: Optional[Tuple[str, int]] = None
+_ENV_LOADED_KEYS: set = set()
+
+
+def load_local_env(env_path: Optional[Union[str, Path]] = None, *, force_reload: bool = False) -> int:
+    """Stdlib .env loader hot-reloading changed .env files; skips repo .env under pytest unless explicit."""
+    global _ENV_CACHE_KEY
     if env_path is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return 0
     target = Path(env_path) if env_path is not None else Path(__file__).resolve().parent.parent / ".env"
     if not target.is_file():
         return 0
     try:
+        resolved_str = str(target.resolve())
+        mtime_ns = target.stat().st_mtime_ns
+        env_changed = force_reload or (env_path is not None) or (_ENV_CACHE_KEY != (resolved_str, mtime_ns))
+        if not env_changed:
+            return 0
         lines = target.read_text(encoding="utf-8").splitlines()
     except OSError:
         return 0
@@ -129,8 +139,13 @@ def load_local_env(env_path: Optional[Union[str, Path]] = None) -> int:
             val = val[1:-1]
         elif "#" in val:
             val = re.split(r"\s+#", val, maxsplit=1)[0].strip()
-        os.environ.setdefault(key, val)
+        cur = os.environ.get(key)
+        if cur is None or not cur.strip() or (env_changed and key in _ENV_LOADED_KEYS):
+            os.environ[key] = val
+            _ENV_LOADED_KEYS.add(key)
         loaded += 1
+    if env_path is None:
+        _ENV_CACHE_KEY = (resolved_str, mtime_ns)
     return loaded
 
 

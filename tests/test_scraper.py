@@ -50,6 +50,14 @@ class _MockLocator:
             return await res if hasattr(res, "__await__") else res
         return True
 
+    async def wait_for(self, **kwargs):
+        return None
+
+    def locator(self, sel):
+        if self._items and hasattr(self._items[0], "locator"):
+            return self._items[0].locator(sel)
+        return _MockLocator([])
+
     async def scroll_into_view_if_needed(self, **kwargs):
         return None
 
@@ -449,3 +457,64 @@ def test_scraper_100_lead_checkpoint_auto_threshold_and_tier1_phone_dedup(tmp_pa
     saved = asyncio.run(c1_scraper.scrape_single_query(mock_page, "clinic Jaipur", cfg_t1, stats_out=stats_out))
     assert saved == 0 and stats_out["dup_skips"] == 1 and stats_out["organic_checked"] == 1
     assert clicked_urls == []
+
+
+def test_v411h_scoped_detail_pane_short_phone_and_skip_reason(tmp_path, fresh_db, base_cfg, caplog):
+    # Short local fragments must not be padded into bogus +91 / +1 10-digit strings
+    assert c1_scraper.clean_phone_number("23456789", default_prefix="+91") is None
+    assert c1_scraper.clean_phone_number("+9123456789", default_prefix="+91") is None
+
+    # Tight title check prevents 6-8 char prefix collisions like 'Apex Dental Studio' vs 'Apex Dental Clinic'
+    assert not c1_scraper._detail_title_matches("Apex Dental Studio", "Apex Dental Clinic")
+    assert c1_scraper._detail_title_matches("Apex Dental Clinic", "Apex Dental Clinic")
+
+    def _make_pane(h1_text, website_href, phone_tel):
+        h1_el = MagicMock(inner_text=AsyncMock(return_value=h1_text))
+        auth_el = MagicMock(get_attribute=AsyncMock(return_value=website_href))
+        phone_el = MagicMock(get_attribute=AsyncMock(return_value=f"phone:tel:{phone_tel}" if phone_tel else ""))
+        pane = MagicMock(inner_text=AsyncMock(return_value=f"{h1_text}\n4.8(25)"))
+        pane.locator.side_effect = lambda sel: (
+            _MockLocator([h1_el]) if "h1" in sel
+            else (_MockLocator([auth_el]) if "authority" in sel
+                  else (_MockLocator([phone_el]) if "phone:tel:" in sel else _MockLocator([])))
+        )
+        return pane
+
+    stale_pane = _make_pane("Apex Dental Studio", "https://stale.example", "+919800000001")
+    target_pane = _make_pane("Apex Dental Clinic", "https://clinic.example", "+919811009999")
+    stale_page_auth = MagicMock(get_attribute=AsyncMock(return_value="https://pagewide-stale.example"))
+    card = MagicMock(locator=MagicMock(return_value=_MockLocator([MagicMock(click=AsyncMock())])))
+    mock_page = MagicMock(wait_for_function=AsyncMock(), wait_for_timeout=AsyncMock(), keyboard=MagicMock(press=AsyncMock()))
+    mock_page.locator.side_effect = lambda sel: (
+        _MockLocator([stale_pane, target_pane]) if sel == "div[role='main'][aria-label]"
+        else (_MockLocator([stale_page_auth]) if "authority" in sel else _MockLocator([]))
+    )
+    selectors = base_cfg["scraper_c1"]["selectors"]
+    _, _, w_url, c_dom, ph = asyncio.run(
+        c1_scraper._extract_detail_pane_for_card(mock_page, card, "Apex Dental Clinic", selectors, {}, [], 4.8, 25, None, None, None, {})
+    )
+    assert (w_url, c_dom, ph) == ("https://clinic.example", "clinic.example", "+919811009999")
+
+    # Post-hydration stale/mismatched pane must NOT inherit prior domain or phone
+    stale_only_page = MagicMock(wait_for_function=AsyncMock(side_effect=RuntimeError("timeout")), wait_for_timeout=AsyncMock(), keyboard=MagicMock(press=AsyncMock()))
+    stale_only_page.locator.side_effect = lambda sel: (
+        _MockLocator([stale_pane]) if sel == "div[role='main'][aria-label]"
+        else (_MockLocator([stale_page_auth]) if "authority" in sel else _MockLocator([]))
+    )
+    _, _, w2, d2, p2 = asyncio.run(
+        c1_scraper._extract_detail_pane_for_card(stale_only_page, card, "Apex Dental Clinic", selectors, {"detail_pane_timeout_ms": 100}, [], 0.0, 0, None, None, None, {})
+    )
+    assert (w2, d2, p2) == (None, None, None)
+
+    # Detail-pane skip log prints exact matched reason
+    database.insert_lead({"place_id": "0x11:0x11", "business_name": "Existing Smile", "city": "Jaipur", "clean_domain": "clinic.example"}, db_path=fresh_db)
+    card_dup = _make_feed_card(name="Apex Dental Clinic", maps_url="https://www.google.com/maps/place/A/data=!1s0x22:0x22", inner_text="Apex Dental Clinic\n4.8(25)", website_href="", phone_text="")
+    card_dup.locator = MagicMock(side_effect=card_dup.locator.side_effect)
+    caplog.set_level("INFO")
+    with patch("core.c1_scraper._extract_detail_pane_for_card", new=AsyncMock(return_value=(4.8, 25, "https://clinic.example", "clinic.example", "+919811009999"))):
+        _, saved = asyncio.run(c1_scraper._process_feed_card(
+            mock_page, card_dup, "dentist Jaipur", base_cfg, selectors, base_cfg["scraper_c1"], [], "dentist", "Jaipur", "IN",
+            fresh_db, None, set(), {}, set(), set(), [], card_metrics={},
+        ))
+    assert saved is False
+    assert "Skipping duplicate lead from detail pane: 'Apex Dental Clinic' (matched: domain)" in caplog.text

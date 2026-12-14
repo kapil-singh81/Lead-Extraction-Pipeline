@@ -314,3 +314,34 @@ def test_operations_closed_deal_suppression_reply_sync_and_unified_cap(fresh_db,
     with database.get_connection(fresh_db) as conn:
         rep_logs = conn.execute("SELECT outcome, stage_snapshot FROM outreach_log WHERE lead_id = ?", (rep_id,)).fetchall()
     assert len(rep_logs) == 1 and rep_logs[0]["outcome"] == "replied"
+
+
+def test_v411h_short_phone_tail_guard_and_distinct_place_id_fuzzy_skip(tmp_path):
+    db_file = str(tmp_path / "v411h_dedup.db")
+    database.init_db(db_file)
+    for bad_short in ("23456789", "0123456789", "+9123456789", "+91981101234", "+121455501", "+1234567890"):
+        assert database.normalize_phone_country_tail(bad_short) is None
+        assert database.phone_dedup_candidates(bad_short) == []
+
+    database.insert_lead({
+        "place_id": "0x390d:0xaaa1", "business_name": "Apex Dental Clinic North",
+        "city": "Jaipur", "clean_domain": "apexnorth.example", "clean_phone": "+919811012345",
+    }, db_path=db_file)
+    # Short fragments must never collide against valid DB numbers
+    assert not database.lead_exists(clean_phone="+9123456789", db_path=db_file)
+    # Distinct explicit 0x...:0x... Google Maps place_ids skip fuzzy name collision in same city
+    assert database.find_lead_match_reason(
+        place_id="0x390d:0xaaa2", business_name="Apex Dental Clinic South", city="Jaipur",
+        clean_domain="apexsouth.example", clean_phone="+919811099999", db_path=db_file,
+    ) is None
+    # Exact domain / phone dedup STILL catches distinct place_ids and returns exact match reason
+    assert database.find_lead_match_reason(
+        place_id="0x390d:0xaaa2", business_name="Branch Two", city="Jaipur",
+        clean_domain="https://www.apexnorth.example/", db_path=db_file,
+    ) == "domain"
+    assert database.find_lead_match_reason(
+        place_id="0x390d:0xaaa2", business_name="Branch Two", city="Jaipur",
+        clean_phone="098110 12345", db_path=db_file,
+    ) == "phone"
+    assert database.find_lead_match_reason(place_id="0x390d:0xaaa1", db_path=db_file) == "place_id"
+    assert database.find_lead_match_reason(business_name="Apex Dental Clinic North", city="Jaipur", db_path=db_file) == "fuzzy_name"

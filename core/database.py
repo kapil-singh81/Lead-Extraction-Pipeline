@@ -258,26 +258,42 @@ def normalize_domain_key(raw_domain: Optional[str]) -> str:
     return host.split(":")[0].removeprefix("www.").strip(".")
 
 
+_MAPS_PLACE_ID_RE = re.compile(r"^0x[0-9a-f]+:0x[0-9a-f]+$", flags=re.IGNORECASE)
+
+
+def _distinct_explicit_place_ids(incoming_pid: str, candidate_pid: Optional[str]) -> bool:
+    """Returns True when both IDs are explicit Google Maps 0x...:0x... IDs that differ."""
+    cand = str(candidate_pid or "").strip()
+    return bool(
+        incoming_pid and cand
+        and _MAPS_PLACE_ID_RE.match(incoming_pid)
+        and _MAPS_PLACE_ID_RE.match(cand)
+        and incoming_pid.lower() != cand.lower()
+    )
+
+
 def normalize_phone_country_tail(raw_phone: Optional[str]) -> Optional[Tuple[str, str]]:
     """Returns (country_tag, tail_digits) for US (+1/10d) and India (+91/0/10d) dedup matching."""
     raw_s = str(raw_phone or "").strip()
     digits = re.sub(r"\D", "", raw_s)
     if len(digits) < 10:
         return None
-    if raw_s.startswith("+1") or (not raw_s.startswith("+") and len(digits) == 11 and digits.startswith("1")):
-        return ("US", digits[-10:])
-    if raw_s.startswith("+91") or (
-        not raw_s.startswith("+")
-        and (
+    if raw_s.startswith("+1"):
+        return ("US", digits[-10:]) if len(digits) >= 11 else None
+    if raw_s.startswith("+91"):
+        return ("IN", digits[-10:]) if len(digits) >= 12 else None
+    if not raw_s.startswith("+"):
+        if len(digits) == 11 and digits.startswith("1"):
+            return ("US", digits[-10:])
+        if (
             (len(digits) == 12 and digits.startswith("91"))
             or (len(digits) == 11 and digits.startswith("0"))
             or (len(digits) == 13 and digits.startswith("091"))
             or (len(digits) == 14 and digits.startswith("0091"))
-        )
-    ):
-        return ("IN", digits[-10:])
-    if len(digits) == 10 and not raw_s.startswith("+"):
-        return ("ANY", digits)
+        ):
+            return ("IN", digits[-10:])
+        if len(digits) == 10:
+            return ("ANY", digits) if not digits.startswith("0") else None
     return ("RAW", digits)
 
 
@@ -305,38 +321,67 @@ def _find_matching_lead_row(
     cursor: sqlite3.Cursor, *, place_id: Optional[str] = None, clean_domain: Optional[str] = None,
     clean_phone: Optional[str] = None, business_name: Optional[str] = None, city: Optional[str] = None,
     fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None, select_cols: str = "id",
+    reason_out: Optional[List[str]] = None,
 ) -> Optional[sqlite3.Row]:
     """Finds an existing lead row by place_id -> domain -> phone -> fuzzy business_name + city."""
-    if norm_pid := str(place_id or "").strip():
+    def _hit(row: Optional[sqlite3.Row], reason: str) -> Optional[sqlite3.Row]:
+        if row is not None and reason_out is not None:
+            reason_out.append(reason)
+        return row
+
+    norm_pid = str(place_id or "").strip()
+    if norm_pid:
         if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE place_id = ? LIMIT 1", (norm_pid,)).fetchone():
-            return row
+            return _hit(row, "place_id")
         if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE TRIM(place_id) = ? LIMIT 1", (norm_pid,)).fetchone():
-            return row
+            return _hit(row, "place_id")
     if norm_dom := normalize_domain_key(clean_domain):
         raw_excl = excluded_domains if excluded_domains is not None else get_default_config().get("app", {}).get("excluded_domains", [])
         excluded = {d for d in (normalize_domain_key(x) for x in (raw_excl or [])) if d}
         if not any(norm_dom == ex or norm_dom.endswith(f".{ex}") for ex in excluded):
             if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE LOWER(clean_domain) = ? LIMIT 1", (norm_dom,)).fetchone():
-                return row
+                return _hit(row, "domain")
             for row in cursor.execute(f"SELECT {select_cols}, clean_domain FROM leads WHERE clean_domain IS NOT NULL AND LOWER(clean_domain) LIKE ?", (f"%{norm_dom}%",)).fetchall():
                 if normalize_domain_key(row["clean_domain"]) == norm_dom:
-                    return row
+                    return _hit(row, "domain")
     if cands := phone_dedup_candidates(clean_phone):
         placeholders = ", ".join(["?"] * len(cands))
         if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IN ({placeholders}) LIMIT 1", cands).fetchone():
-            return row
+            return _hit(row, "phone")
         norm_sql = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(clean_phone), ' ', ''), '-', ''), '(', ''), ')', ''), '.', '')"
         if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IS NOT NULL AND {norm_sql} IN ({placeholders}) LIMIT 1", cands).fetchone():
-            return row
+            return _hit(row, "phone")
     if business_name and city and len(norm_cand := normalize_business_name(business_name)) >= 4:
-        rows = cursor.execute(f"SELECT {select_cols}, business_name FROM leads WHERE city = ? COLLATE NOCASE", (city,)).fetchall()
+        rows = cursor.execute(f"SELECT {select_cols}, business_name, place_id FROM leads WHERE city = ? COLLATE NOCASE", (city,)).fetchall()
         for row in rows:
+            if _distinct_explicit_place_ids(norm_pid, row["place_id"]):
+                continue
             if normalize_business_name(row["business_name"]) == norm_cand:
-                return row
+                return _hit(row, "fuzzy_name")
         for row in rows:
+            if _distinct_explicit_place_ids(norm_pid, row["place_id"]):
+                continue
             if difflib.SequenceMatcher(None, norm_cand, normalize_business_name(row["business_name"])).ratio() >= fuzzy_threshold:
-                return row
+                return _hit(row, "fuzzy_name")
     return None
+
+
+def find_lead_match_reason(
+    place_id: Optional[str] = None, clean_domain: Optional[str] = None, clean_phone: Optional[str] = None,
+    business_name: Optional[str] = None, city: Optional[str] = None, db_path: Optional[str] = None,
+    fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None,
+) -> Optional[str]:
+    """Returns matched dedup field ('place_id'|'domain'|'phone'|'fuzzy_name') or None."""
+    if not (place_id or clean_domain or clean_phone or business_name):
+        return None
+    reason_out: List[str] = []
+    with _connect(db_path) as conn:
+        row = _find_matching_lead_row(
+            conn.cursor(), place_id=place_id, clean_domain=clean_domain, clean_phone=clean_phone,
+            business_name=business_name, city=city, fuzzy_threshold=fuzzy_threshold,
+            excluded_domains=excluded_domains, select_cols="id", reason_out=reason_out,
+        )
+    return (reason_out[0] if reason_out else "unknown") if row is not None else None
 
 
 def lead_exists(
@@ -344,14 +389,11 @@ def lead_exists(
     business_name: Optional[str] = None, city: Optional[str] = None, db_path: Optional[str] = None,
     fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None,
 ) -> bool:
-    if not (place_id or clean_domain or clean_phone or business_name):
-        return False
-    with _connect(db_path) as conn:
-        return _find_matching_lead_row(
-            conn.cursor(), place_id=place_id, clean_domain=clean_domain, clean_phone=clean_phone,
-            business_name=business_name, city=city, fuzzy_threshold=fuzzy_threshold,
-            excluded_domains=excluded_domains, select_cols="id",
-        ) is not None
+    return find_lead_match_reason(
+        place_id=place_id, clean_domain=clean_domain, clean_phone=clean_phone,
+        business_name=business_name, city=city, db_path=db_path,
+        fuzzy_threshold=fuzzy_threshold, excluded_domains=excluded_domains,
+    ) is not None
 
 
 def insert_lead(lead_data: Dict[str, Any], db_path: Optional[str] = None) -> int:

@@ -214,23 +214,28 @@ def classify_social_or_website_url(raw_url: Optional[str], excluded_domains=None
 
 
 def clean_phone_number(raw_phone, default_prefix="+1"):
-    """Normalizes phone string into E.164-like digits with leading plus."""
+    """Normalizes phone string into E.164-like digits with leading plus, rejecting short fragments."""
     if not raw_phone:
         return None
     cleaned = re.sub(r"[^\d+]", "", raw_phone.strip())
-    if len(cleaned) < 7:
+    digits = re.sub(r"\D", "", cleaned)
+    if len(digits) < 10:
         return None
     prefix = default_prefix if default_prefix.startswith("+") else f"+{default_prefix}"
     cc = prefix.lstrip("+")
-    if prefix != "+1" and not cleaned.startswith("+") and len(cleaned) == 11 and cleaned.startswith("0"):
-        cleaned = cleaned[1:]
-    if not cleaned.startswith("+"):
-        if (len(cleaned) == 11 and cleaned.startswith("1") and prefix == "+1") or (
-            prefix != "+1" and cleaned.startswith(cc) and len(cleaned) == len(cc) + 10
-        ):
-            return f"+{cleaned}"
-        return f"{prefix}{cleaned}"
-    return cleaned
+    if cleaned.startswith("+"):
+        if (cleaned.startswith("+1") and len(digits) < 11) or (cleaned.startswith("+91") and len(digits) < 12):
+            return None
+        return f"+{digits}"
+    if prefix != "+1" and len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) < 10:
+        return None
+    if (len(digits) == 11 and digits.startswith("1") and prefix == "+1") or (
+        prefix != "+1" and digits.startswith(cc) and len(digits) == len(cc) + 10
+    ):
+        return f"+{digits}"
+    return f"{prefix}{digits}"
 
 
 def parse_niche_and_city(query: str, default_country: str = "US") -> Tuple[str, str]:
@@ -331,12 +336,13 @@ async def _probe_mobile_review_count(page: Page, maps_url: Optional[str], config
 
 
 async def _extract_detail_pane_phone(page: Page, selectors: dict, detail_pane=None) -> Optional[str]:
-    phone_btn = page.locator(selectors.get("detail_pane_phone", "[data-item-id^='phone:tel:']")).first
+    target = detail_pane if detail_pane is not None else page
+    phone_btn = target.locator(selectors.get("detail_pane_phone", "[data-item-id^='phone:tel:']")).first
     if await phone_btn.count() > 0:
         data_id = (await phone_btn.get_attribute("data-item-id")) or ""
         if "phone:tel:" in data_id:
             return data_id.split("phone:tel:")[-1].strip()
-    p_loc = page.locator(selectors.get("detail_pane_phone_aria", "button[aria-label*='Phone:' i]")).first
+    p_loc = target.locator(selectors.get("detail_pane_phone_aria", "button[aria-label*='Phone:' i]")).first
     if await p_loc.count() > 0:
         if m := re.search(r"(\+?[0-9\s\-\(\)]{8,18}[0-9])", (await p_loc.get_attribute("aria-label")) or ""):
             return m.group(1).strip()
@@ -369,9 +375,11 @@ def _dedup_or_save_lead(
     target_country: str, maps_url: Optional[str], rating: float, review_count: int,
     clean_domain: Optional[str], website_url: Optional[str], phone: Optional[str],
     clean_phone: Optional[str], lead_origin: str, query: str, maps_sponsored: int,
-    social_links: Dict[str, Optional[str]], db_path: str,
+    social_links: Dict[str, Optional[str]], db_path: str, match_reason_out: Optional[List[str]] = None,
 ) -> bool:
-    if database.lead_exists(place_id=place_id, clean_domain=clean_domain, clean_phone=clean_phone, business_name=business_name, city=city, db_path=db_path):
+    if reason := database.find_lead_match_reason(place_id=place_id, clean_domain=clean_domain, clean_phone=clean_phone, business_name=business_name, city=city, db_path=db_path):
+        if match_reason_out is not None:
+            match_reason_out.append(reason)
         if maps_sponsored:
             database.merge_scraped_lead_signals(place_id=place_id, clean_domain=clean_domain, business_name=business_name, city=city, maps_sponsored=1, db_path=db_path)
         return False
@@ -558,15 +566,55 @@ def generate_geo_tiles(
     return list(dict.fromkeys(tiles))
 
 
-_DETAIL_PANE_TITLE_JS = """({oldName, exp, sel}) => {
-    for (const el of document.querySelectorAll(sel)) {
+_DETAIL_PANE_TITLE_JS = """({oldName, exp, sel, paneSel}) => {
+    const clean = s => (s || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const minLen = exp.length < 6 ? exp.length : Math.min(12, Math.max(6, Math.floor(exp.length / 2)));
+    const matches = c => c.length >= 2 && (
+        !exp || c === exp || (
+            exp.length >= 6 && c.length >= 4 && (
+                c.includes(exp) || (exp.includes(c) && c.length >= minLen)
+            )
+        )
+    );
+    const roots = Array.from(document.querySelectorAll(paneSel));
+    const candidates = roots.length ? roots.flatMap(r => Array.from(r.querySelectorAll(sel))) : Array.from(document.querySelectorAll(sel));
+    for (const el of candidates) {
         const txt = (el.textContent || '').trim();
-        if (!txt || txt === oldName) continue;
-        const c = txt.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-        if (c.length >= 2 && (!exp || c.includes(exp) || exp.includes(c.slice(0, 6)))) return true;
+        if (!txt || (oldName && txt === oldName)) continue;
+        if (matches(clean(txt))) return true;
     }
     return false;
 }"""
+
+
+def _detail_title_matches(pane_title: str, business_name: str, old_name: str = "") -> bool:
+    """Checks strict alphanumeric match between pane heading and clicked business name."""
+    raw_h1 = (pane_title or "").strip()
+    ch = re.sub(r"[^a-zA-Z0-9]", "", raw_h1).lower()
+    exp = re.sub(r"[^a-zA-Z0-9]", "", business_name or "").lower()
+    if len(ch) < 2:
+        return False
+    if not exp:
+        return bool(old_name and raw_h1 != old_name)
+    if ch == exp:
+        return True
+    if len(exp) < 6 or len(ch) < 4:
+        return False
+    min_len = min(12, max(6, len(exp) // 2))
+    return (exp in ch) or (ch in exp and len(ch) >= min_len)
+
+
+async def _find_verified_detail_pane(page: Page, business_name: str, title_sel: str, old_name: str = ""):
+    """Finds the div[role='main'][aria-label] containing a title_sel heading matching business_name."""
+    panes = page.locator("div[role='main'][aria-label]")
+    for i in range(await panes.count()):
+        pane = panes.nth(i)
+        h1_loc = pane.locator(title_sel)
+        for j in range(await h1_loc.count()):
+            h1_txt = (await h1_loc.nth(j).inner_text()).strip()
+            if _detail_title_matches(h1_txt, business_name, old_name=old_name):
+                return pane, h1_txt
+    return None, None
 
 
 async def _extract_detail_pane_for_card(
@@ -591,57 +639,58 @@ async def _extract_detail_pane_for_card(
 
     await _click_card()
     try:
+        pane_sel = "div[role='main'][aria-label]"
         title_sel = selectors.get("detail_pane_title", "h1.DUwDvf")
-        title_loc = page.locator(title_sel)
+        pane_title_loc = page.locator(f"{pane_sel} {title_sel}")
+        title_loc = pane_title_loc if await pane_title_loc.count() > 0 else page.locator(title_sel)
         current_h1 = (await title_loc.first.inner_text()).strip() if await title_loc.count() > 0 else ""
-        clean_exp = re.sub(r"[^a-zA-Z0-9]", "", business_name).lower()[:8]
+        clean_exp = re.sub(r"[^a-zA-Z0-9]", "", business_name).lower()
         pane_timeout = max(3500, int(scraper_cfg.get("detail_pane_timeout_ms", 4000)))
-
-        def _matches(h1: str) -> bool:
-            ch = re.sub(r"[^a-zA-Z0-9]", "", h1 or "").lower()
-            return len(ch) >= 2 and ((h1.strip() != current_h1) if not clean_exp else (clean_exp in ch or (len(ch) >= 4 and ch[:6] in clean_exp)))
 
         pane_matched = False
         try:
-            await page.wait_for_function(_DETAIL_PANE_TITLE_JS, {"oldName": current_h1, "exp": clean_exp, "sel": title_sel}, timeout=pane_timeout)
+            await page.wait_for_function(_DETAIL_PANE_TITLE_JS, {"oldName": current_h1, "exp": clean_exp, "sel": title_sel, "paneSel": pane_sel}, timeout=pane_timeout)
             pane_matched = True
         except Exception:
             for wait_ms in (700, 1400):
                 await page.wait_for_timeout(wait_ms)
-                for i in range(await title_loc.count()):
-                    if _matches((await title_loc.nth(i).inner_text()).strip()):
-                        pane_matched = True
-                        break
-                if pane_matched:
+                verified_pane, _ = await _find_verified_detail_pane(page, business_name, title_sel, old_name=current_h1)
+                if verified_pane is not None:
+                    pane_matched = True
                     break
                 if wait_ms == 700:
                     await _click_card()
 
-        if pane_matched:
+        detail_pane, _ = await _find_verified_detail_pane(page, business_name, title_sel, old_name=current_h1) if pane_matched else (None, None)
+        if detail_pane is not None:
             auth_sel = selectors.get("detail_pane_website", "a[data-item-id='authority']")
             phone_sel = selectors.get("detail_pane_phone", "[data-item-id^='phone:tel:']")
             try:
-                await page.wait_for_selector(f"{auth_sel}, {phone_sel}", timeout=800)
+                await detail_pane.locator(f"{auth_sel}, {phone_sel}").first.wait_for(state="attached", timeout=800)
             except Exception:
-                pass
-            detail_pane = page.locator("div[role='main'][aria-label]").first
-            if (rating == 0 or review_count == 0) and await detail_pane.count() > 0:
-                if rating == 0:
-                    rating = await _extract_rating_from_scope(detail_pane, "span[role='img'][aria-label*='stars'], span[aria-label*='stars']")
-                if review_count == 0:
-                    review_count = extract_review_count_from_text(await detail_pane.inner_text())
-            if not website_url:
-                website_url, clean_domain = await _extract_links_from_locator(page.locator(auth_sel), excluded_domains, social_links, check_all=True)
-            if await detail_pane.count() > 0:
                 try:
-                    for anc in (await detail_pane.locator("a[href]").all())[:25]:
-                        a_href = await anc.get_attribute("href")
-                        if a_href and "google.com/maps" not in a_href:
-                            cls_a = classify_social_or_website_url(a_href, excluded_domains=excluded_domains)
-                            if cls_a["social_channel"] and not social_links.get(cls_a["social_channel"]):
-                                social_links[cls_a["social_channel"]] = cls_a["social_url"]
+                    await page.wait_for_timeout(150)
                 except Exception:
                     pass
+            # Re-verify detail pane title after hydration so a swapped/stale pane cannot leak prior data
+            detail_pane, _ = await _find_verified_detail_pane(page, business_name, title_sel)
+
+        if detail_pane is not None:
+            if rating == 0:
+                rating = await _extract_rating_from_scope(detail_pane, "span[role='img'][aria-label*='stars'], span[aria-label*='stars']")
+            if review_count == 0:
+                review_count = extract_review_count_from_text(await detail_pane.inner_text())
+            if not website_url:
+                website_url, clean_domain = await _extract_links_from_locator(detail_pane.locator(auth_sel), excluded_domains, social_links, check_all=True)
+            try:
+                for anc in (await detail_pane.locator("a[href]").all())[:25]:
+                    a_href = await anc.get_attribute("href")
+                    if a_href and "google.com/maps" not in a_href:
+                        cls_a = classify_social_or_website_url(a_href, excluded_domains=excluded_domains)
+                        if cls_a["social_channel"] and not social_links.get(cls_a["social_channel"]):
+                            social_links[cls_a["social_channel"]] = cls_a["social_url"]
+            except Exception:
+                pass
             if not phone:
                 phone = await _extract_detail_pane_phone(page, selectors, detail_pane=detail_pane)
         await page.keyboard.press("Escape")
@@ -752,15 +801,16 @@ async def _process_feed_card(
     place_id = get_or_derive_place_id(maps_url, business_name, city, clean_phone)
     is_sp_final = 1 if (is_sp_match or place_id in sponsored_place_ids or (raw_place_id and raw_place_id in sponsored_place_ids) or (norm_name and norm_name in sponsored_names)) else 0
 
+    skip_reason: List[str] = []
     if not _dedup_or_save_lead(
         run_id=run_id, place_id=place_id, business_name=business_name, niche=niche, city=city,
         target_country=target_country, maps_url=maps_url, rating=rating, review_count=review_count,
         clean_domain=clean_domain, website_url=website_url, phone=phone, clean_phone=clean_phone,
         lead_origin=scraper_cfg.get("lead_origin", "c1_google_maps"), query=query,
-        maps_sponsored=is_sp_final, social_links=social_links, db_path=db_path,
+        maps_sponsored=is_sp_final, social_links=social_links, db_path=db_path, match_reason_out=skip_reason,
     ):
         _record_metric("dup_skips")
-        logging.info(f"Skipping duplicate lead from detail pane: '{business_name}'")
+        logging.info(f"Skipping duplicate lead from detail pane: '{business_name}' (matched: {skip_reason[0] if skip_reason else 'unknown'})")
         return True, False
 
     logging.info(f"[+] Saved: '{business_name}' | Site: {clean_domain or social_links.get('instagram_url') or social_links.get('facebook_url')} | Phone: {clean_phone}")

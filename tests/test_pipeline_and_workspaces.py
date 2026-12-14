@@ -2,7 +2,6 @@
 
 import ast
 import asyncio
-import copy
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -11,12 +10,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import main
-from core import auditor, database, pipeline_core, qa_runner, test_30day_runner, v4_classifier, v4_preflight, workspaces
+from core import auditor, database, pipeline_core, qa_runner, test_30day_runner, v4_preflight, workspaces
 from scripts import config_and_health
 from tests.conftest import REPO_ROOT
 
@@ -321,3 +320,76 @@ def test_run_bat_crlf_requirements_and_shifted_args(tmp_path):
         harness.write_bytes(f'@echo off\r\nsetlocal EnableExtensions EnableDelayedExpansion\r\ngoto prep_shifted_args\r\n{prep}:dispatch_shifted_cmd\r\n"{sys.executable}" -c "import sys,json;open(r\'{out_txt}\',\'w\').write(json.dumps(sys.argv[1:]))" %REST_ARGS%\r\n'.encode("utf-8"))
         subprocess.run(["cmd.exe", "/c", str(harness), "start", "--query", "commercial roofer", "--location", "Dallas TX"], check=True)
         assert out_txt.read_text(encoding="utf-8") == '["--query", "commercial roofer", "--location", "Dallas TX"]'
+
+
+def test_temp_sandbox_atexit_stale_sweep_and_merge_dedup_rewrite(tmp_path, isolated_cfg):
+    cfg = isolated_cfg
+    normal_ws = workspaces.resolve_workspace("normal", cfg)
+    t30_ws = workspaces.resolve_workspace("test_30day", cfg)
+    database.init_db(normal_ws["db_path"])
+    database.init_db(t30_ws["db_path"])
+
+    # #36: atexit cleanup removes unsaved temp sandbox, cancelled on save_temp_sandbox
+    t_unsaved = workspaces.create_temp_sandbox(cfg, tag="atexit_drop")
+    Path(t_unsaved["screenshot_dir"], "shot.jpg").write_bytes(b"tmp")
+    workspaces.register_temp_sandbox_cleanup(t_unsaved["id"], cfg)
+
+    t_to_save = workspaces.create_temp_sandbox(cfg, tag="atexit_save")
+    workspaces.register_temp_sandbox_cleanup(t_to_save["id"], cfg)
+    saved_ws = workspaces.save_temp_sandbox(t_to_save["id"], "kept_after_exit", cfg)
+    assert t_to_save["id"] not in workspaces._REGISTERED_TEMP_SANDBOXES
+
+    workspaces._cleanup_registered_temp_sandboxes()
+    assert not os.path.exists(t_unsaved["db_path"]) and not os.path.exists(t_unsaved["screenshot_dir"])
+    assert os.path.exists(saved_ws["db_path"])
+
+    # #36: sweep_stale_temp_sandboxes cleans aged _temp_* only; leaves fresh, saved, normal, and test_30day intact
+    t_stale = workspaces.create_temp_sandbox(cfg, tag="stale")
+    stale_shot = Path(t_stale["screenshot_dir"], "s.jpg")
+    stale_shot.write_bytes(b"old")
+    t_fresh = workspaces.create_temp_sandbox(cfg, tag="fresh")
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=24)).timestamp()
+    for p in (t_stale["db_path"], f"{t_stale['db_path']}-wal", f"{t_stale['db_path']}-shm"):
+        if os.path.exists(p):
+            os.utime(p, (old_ts, old_ts))
+
+    sweep = workspaces.sweep_stale_temp_sandboxes(cfg, max_age_hours=12.0)
+    assert os.path.realpath(t_stale["db_path"]) in sweep["deleted_dbs"]
+    assert not os.path.exists(t_stale["db_path"]) and not os.path.exists(t_stale["screenshot_dir"])
+    assert os.path.exists(t_fresh["db_path"]) and os.path.exists(saved_ws["db_path"])
+    assert os.path.exists(normal_ws["db_path"]) and os.path.exists(t30_ws["db_path"])
+    workspaces.cleanup_temp_sandbox(t_fresh["id"], cfg)
+
+    # #37: domain-only & US/India phone-only dedup + screenshot path rewrite (including audit_json)
+    database.insert_lead({"place_id": "n_us", "business_name": "Austin Dental", "website_url": "https://www.austindental.com/home", "clean_phone": "+15125550100"}, db_path=normal_ws["db_path"])
+    database.insert_lead({"place_id": "n_in", "business_name": "Jaipur Glow", "clean_phone": "+919811099887"}, db_path=normal_ws["db_path"])
+
+    src_ws = workspaces.create_temp_sandbox(cfg, tag="merge_v4")
+    # Domain-only dup (different business name & URL format)
+    database.insert_lead({"place_id": "m_dom", "business_name": "Totally Renamed Dental", "website_url": "http://austindental.com/"}, db_path=src_ws["db_path"])
+    # US phone-only dup (different business name & phone formatting)
+    database.insert_lead({"place_id": "m_us_ph", "business_name": "Other Name US", "clean_phone": "(512) 555-0100"}, db_path=src_ws["db_path"])
+    # India phone-only dup (leading 0 vs +91)
+    database.insert_lead({"place_id": "m_in_ph", "business_name": "Other Name IN", "clean_phone": "09811099887"}, db_path=src_ws["db_path"])
+
+    # Non-duplicate with same 10 digits as US number but explicit +91, plus mobile+desktop screenshots in columns & audit_json
+    mob_src = Path(src_ws["screenshot_dir"]) / "lead_99.jpg"
+    desk_src = Path(src_ws["screenshot_dir"]) / "lead_99_desktop.jpg"
+    mob_src.write_bytes(b"mob")
+    desk_src.write_bytes(b"desk")
+    database.insert_lead({
+        "place_id": "m_keep", "business_name": "Mumbai Spa", "website_url": "https://mumbaispa.in",
+        "clean_phone": "+915125550100", "screenshot_path": str(mob_src), "desktop_screenshot_path": str(desk_src),
+        "audit_json": json.dumps({"screenshot_path": str(mob_src), "desktop_screenshot_path": str(desk_src), "score": 42}),
+    }, db_path=src_ws["db_path"])
+
+    res = workspaces.merge_workspace_into_normal(src_ws["id"], cfg)
+    assert res["merged_count"] == 1 and res["skipped_duplicates"] == 3 and res["screenshots_copied"] == 2
+    with database.get_connection(normal_ws["db_path"]) as conn:
+        merged_row = dict(conn.execute("SELECT * FROM leads WHERE place_id = 'm_keep'").fetchone())
+    assert os.path.dirname(os.path.realpath(merged_row["screenshot_path"])) == os.path.realpath(normal_ws["screenshot_dir"])
+    assert os.path.dirname(os.path.realpath(merged_row["desktop_screenshot_path"])) == os.path.realpath(normal_ws["screenshot_dir"])
+    aud = json.loads(merged_row["audit_json"])
+    assert aud["screenshot_path"] == merged_row["screenshot_path"]
+    assert aud["desktop_screenshot_path"] == merged_row["desktop_screenshot_path"]
+    workspaces.cleanup_temp_sandbox(src_ws["id"], cfg)

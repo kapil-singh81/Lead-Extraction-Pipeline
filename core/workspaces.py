@@ -3,9 +3,12 @@ core/workspaces.py - Unified Industry Registry, Workspace Discovery,
 Ephemeral Sandboxes, Duplicate-Safe Merge, and Fail-Closed Locked DB Erase.
 """
 
+import atexit
 import copy
 from datetime import datetime, timezone
 import hmac
+import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +27,34 @@ _SANDBOX_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _TEMP_STEM_RE = re.compile(r"^_temp_[a-z0-9_-]{1,64}$")
 _RESERVED_SANDBOX_NAMES: Set[str] = {"normal", "test_30day", "sandbox_temp"}
 _DEFAULT_SCORING_WEIGHTS: Dict[str, float] = {"visual_design": 0.30, "conversion_leak": 0.30, "trust_proof": 0.25, "commercial_viability": 0.15}
+_REGISTERED_TEMP_SANDBOXES: Dict[str, Optional[Dict[str, Any]]] = {}
+_ATEXIT_HOOK_REGISTERED = False
+
+
+def _cleanup_registered_temp_sandboxes() -> None:
+    for ws_id, ws_cfg in list(_REGISTERED_TEMP_SANDBOXES.items()):
+        _REGISTERED_TEMP_SANDBOXES.pop(ws_id, None)
+        try:
+            cleanup_temp_sandbox(ws_id, ws_cfg)
+        except Exception:
+            pass
+
+
+def register_temp_sandbox_cleanup(temp_workspace_id: str, config: Optional[Dict[str, Any]] = None) -> None:
+    """Registers an unsaved temp sandbox for atexit cleanup until saved or explicitly cleaned."""
+    global _ATEXIT_HOOK_REGISTERED
+    ws_id = str(temp_workspace_id or "").strip()
+    if not ws_id.startswith("temp:"):
+        return
+    _REGISTERED_TEMP_SANDBOXES[ws_id] = copy.deepcopy(config) if isinstance(config, dict) else None
+    if not _ATEXIT_HOOK_REGISTERED:
+        atexit.register(_cleanup_registered_temp_sandboxes)
+        _ATEXIT_HOOK_REGISTERED = True
+
+
+def unregister_temp_sandbox_cleanup(temp_workspace_id: str) -> None:
+    """Cancels atexit cleanup for a temp sandbox once saved or cleaned up."""
+    _REGISTERED_TEMP_SANDBOXES.pop(str(temp_workspace_id or "").strip(), None)
 
 
 def _resolve_config(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -268,6 +299,7 @@ def save_temp_sandbox(temp_workspace_id: str, new_name: str, config: Optional[Di
         raise FileExistsError(f"Saved sandbox '{slug}' already exists.")
 
     _sqlite_online_backup(src_ws["db_path"], dst_db_path)
+    unregister_temp_sandbox_cleanup(temp_workspace_id)
     dst_shot_dir, src_shot_dir = os.path.realpath(os.path.join(screenshot_root, "sandboxes", slug)), src_ws["screenshot_dir"]
     if os.path.isdir(src_shot_dir):
         os.makedirs(dst_shot_dir, exist_ok=True)
@@ -281,6 +313,7 @@ def save_temp_sandbox(temp_workspace_id: str, new_name: str, config: Optional[Di
 
 def cleanup_temp_sandbox(temp_workspace_id: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Deletes an unsaved _temp_* sandbox DB, WAL/SHM sidecars, and temp screenshot folder."""
+    unregister_temp_sandbox_cleanup(temp_workspace_id)
     _, sandbox_dir, screenshot_root = _workspace_dirs(config)
     ws = resolve_workspace(temp_workspace_id, config)
     db_path = ws["db_path"]
@@ -294,6 +327,79 @@ def cleanup_temp_sandbox(temp_workspace_id: str, config: Optional[Dict[str, Any]
     if shot_dir and os.path.isdir(shot_dir) and _is_within_dir(shot_dir, sandboxes_shot_root):
         shutil.rmtree(shot_dir, ignore_errors=True)
     return {"deleted": deleted, "db_path": db_path}
+
+
+def sweep_stale_temp_sandboxes(
+    config: Optional[Dict[str, Any]] = None,
+    max_age_hours: float = 12.0,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Removes orphaned _temp_* sandbox DBs and screenshot folders older than max_age_hours."""
+    _, sandbox_dir, screenshot_root = _workspace_dirs(config)
+    ref_now = now if now is not None else datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    cutoff_ts = ref_now.timestamp() - max(0.0, float(max_age_hours)) * 3600.0
+    active_stems = {ws_id[len("temp:"):] for ws_id in _REGISTERED_TEMP_SANDBOXES if ws_id.startswith("temp:")}
+
+    deleted_dbs: List[str] = []
+    deleted_shot_dirs: List[str] = []
+    skipped: List[str] = []
+    sandboxes_shot_root = os.path.realpath(os.path.join(screenshot_root, "sandboxes"))
+
+    if os.path.isdir(sandbox_dir):
+        sandbox_real = os.path.realpath(sandbox_dir)
+        for fname in sorted(os.listdir(sandbox_real)):
+            if not fname.startswith("_temp_"):
+                continue
+            full = os.path.realpath(os.path.join(sandbox_real, fname))
+            if os.path.islink(full) or not os.path.isfile(full) or not _is_within_dir(full, sandbox_real):
+                continue
+            if fname.lower().endswith(".db"):
+                stem = fname[:-3]
+                if not _TEMP_STEM_RE.match(stem) or stem in active_stems:
+                    continue
+                mtimes = [os.stat(p).st_mtime for p in (full, f"{full}-wal", f"{full}-shm") if os.path.exists(p)]
+                if mtimes and max(mtimes) <= cutoff_ts:
+                    try:
+                        if _remove_sqlite_and_sidecars(full):
+                            deleted_dbs.append(full)
+                        shot_dir = os.path.realpath(os.path.join(sandboxes_shot_root, stem))
+                        if os.path.isdir(shot_dir) and not os.path.islink(shot_dir) and _is_within_dir(shot_dir, sandboxes_shot_root):
+                            shutil.rmtree(shot_dir, ignore_errors=True)
+                            if not os.path.exists(shot_dir):
+                                deleted_shot_dirs.append(shot_dir)
+                    except OSError as exc:
+                        logging.warning("Skipped unremovable temp sandbox %s: %s", full, exc)
+                        skipped.append(full)
+            elif fname.lower().endswith((".db-wal", ".db-shm")):
+                stem = fname.rsplit(".", 1)[0]
+                base_db = os.path.realpath(os.path.join(sandbox_real, f"{stem}.db"))
+                if _TEMP_STEM_RE.match(stem) and stem not in active_stems and not os.path.exists(base_db):
+                    if os.stat(full).st_mtime <= cutoff_ts:
+                        try:
+                            os.remove(full)
+                        except OSError as exc:
+                            logging.warning("Skipped orphan temp sidecar %s: %s", full, exc)
+                            skipped.append(full)
+
+    if os.path.isdir(sandboxes_shot_root):
+        for entry in sorted(os.listdir(sandboxes_shot_root)):
+            if not entry.startswith("_temp_") or not _TEMP_STEM_RE.match(entry) or entry in active_stems:
+                continue
+            shot_dir = os.path.realpath(os.path.join(sandboxes_shot_root, entry))
+            base_db = os.path.realpath(os.path.join(sandbox_dir, f"{entry}.db"))
+            if os.path.islink(shot_dir) or not os.path.isdir(shot_dir) or not _is_within_dir(shot_dir, sandboxes_shot_root) or os.path.exists(base_db):
+                continue
+            if os.stat(shot_dir).st_mtime <= cutoff_ts:
+                try:
+                    shutil.rmtree(shot_dir)
+                    deleted_shot_dirs.append(shot_dir)
+                except OSError as exc:
+                    logging.warning("Skipped orphan temp screenshot dir %s: %s", shot_dir, exc)
+                    skipped.append(shot_dir)
+
+    return {"deleted_dbs": deleted_dbs, "deleted_shot_dirs": deleted_shot_dirs, "skipped": skipped}
 
 
 def _norm_url_key(val: Any) -> str:
@@ -330,6 +436,26 @@ def _copy_merged_screenshot(src_file: str, dst_shot_dir: str, new_lead_id: int, 
     return dst_file
 
 
+def _rewrite_audit_screenshot_paths(
+    obj: Any,
+    col_updates: Dict[str, str],
+    old_to_new: Dict[str, str],
+) -> Any:
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if k in col_updates:
+                out[k] = col_updates[k]
+            else:
+                out[k] = _rewrite_audit_screenshot_paths(v, {}, old_to_new)
+        return out
+    if isinstance(obj, list):
+        return [_rewrite_audit_screenshot_paths(item, {}, old_to_new) for item in obj]
+    if isinstance(obj, str) and obj in old_to_new:
+        return old_to_new[obj]
+    return obj
+
+
 def merge_workspace_into_normal(source_workspace_id: str, config: Optional[Dict[str, Any]] = None, target_workspace_id: str = "normal") -> Dict[str, Any]:
     """Merges non-duplicate leads and screenshot files from source_workspace_id into target_workspace_id."""
     src_ws, dst_ws = resolve_workspace(source_workspace_id, config), resolve_workspace(target_workspace_id, config)
@@ -340,47 +466,80 @@ def merge_workspace_into_normal(source_workspace_id: str, config: Optional[Dict[
     src_conn, dst_conn = database.get_connection(src_ws["db_path"]), database.get_connection(dst_ws["db_path"])
     merged_count = skipped_duplicates = screenshots_copied = total_source_leads = 0
 
+    raw_excl = _resolve_config(config).get("app", {}).get("excluded_domains", [])
+    excluded_domains = {d for d in (database.normalize_domain_key(x) for x in (raw_excl or [])) if d}
+
+    def _extract_domain_key(row_dict: Dict[str, Any]) -> str:
+        dom = database.normalize_domain_key(row_dict.get("clean_domain") or row_dict.get("website_url"))
+        if not dom or any(dom == ex or dom.endswith(f".{ex}") for ex in excluded_domains):
+            return ""
+        return dom
+
     try:
         src_cols = [r["name"] for r in src_conn.execute("PRAGMA table_info(leads)").fetchall()]
         dst_col_set = {r["name"] for r in dst_conn.execute("PRAGMA table_info(leads)").fetchall()}
         common_cols = [c for c in src_cols if c in dst_col_set and c not in ("id", "run_id")]
 
-        existing_pids, existing_murls, existing_name_urls, existing_name_phones = set(), set(), set(), set()
+        existing_pids: Set[str] = set()
+        existing_murls: Set[str] = set()
+        existing_domains: Set[str] = set()
+        existing_phones: Dict[str, Set[str]] = {}
+        existing_name_urls: Set[Tuple[str, str]] = set()
         maps_col = "google_maps_url" if "google_maps_url" in dst_col_set else ("maps_url" if "maps_url" in dst_col_set else None)
-        sel_cols = [c for c in ("place_id", maps_col, "business_name", "website_url", "clean_phone") if c and c in dst_col_set]
+        sel_cols = [c for c in ("place_id", maps_col, "business_name", "website_url", "clean_domain", "clean_phone", "phone") if c and c in dst_col_set]
 
-        def _index_keys(pid: str, murl: str, bname: str, wurl: str, cphone: str) -> None:
+        def _is_phone_match(phone_key: Optional[Tuple[str, str]]) -> bool:
+            if not phone_key:
+                return False
+            tag, tail = phone_key
+            tags = existing_phones.get(tail)
+            return bool(tags and (tag in tags or tag == "ANY" or "ANY" in tags))
+
+        def _index_keys(pid: str, murl: str, dom_key: str, phone_key: Optional[Tuple[str, str]], bname: str, wurl: str) -> None:
             if pid:
                 existing_pids.add(pid)
             if murl:
                 existing_murls.add(murl)
-            if bname and wurl:
+            if dom_key:
+                existing_domains.add(dom_key)
+            if phone_key:
+                existing_phones.setdefault(phone_key[1], set()).add(phone_key[0])
+            if bname and wurl and not dom_key:
                 existing_name_urls.add((bname, wurl))
-            elif bname and cphone:
-                existing_name_phones.add((bname, cphone))
 
         if sel_cols:
             for row in dst_conn.execute(f"SELECT {', '.join(sel_cols)} FROM leads").fetchall():
+                rdict = dict(row)
                 _index_keys(
-                    str(row["place_id"] or "").strip() if "place_id" in sel_cols else "",
-                    _norm_url_key(row[maps_col]) if maps_col else "",
-                    _norm_text_key(row["business_name"]) if "business_name" in sel_cols else "",
-                    _norm_url_key(row["website_url"]) if "website_url" in sel_cols else "",
-                    str(row["clean_phone"] or "").strip() if "clean_phone" in sel_cols else "",
+                    str(rdict.get("place_id") or "").strip(),
+                    _norm_url_key(rdict.get(maps_col)) if maps_col else "",
+                    _extract_domain_key(rdict),
+                    database.normalize_phone_country_tail(rdict.get("clean_phone") or rdict.get("phone")),
+                    _norm_text_key(rdict.get("business_name")),
+                    _norm_url_key(rdict.get("website_url")),
                 )
 
         src_rows = src_conn.execute("SELECT * FROM leads ORDER BY id ASC").fetchall()
         total_source_leads = len(src_rows)
         insert_sql = f"INSERT INTO leads ({', '.join(common_cols)}) VALUES ({', '.join('?' for _ in common_cols)})"
-        pending_shots: List[Tuple[int, str, str, str]] = []
+        pending_shots: List[Tuple[int, str, str, str, Tuple[str, ...]]] = []
+        audit_blobs: Dict[int, Dict[str, Any]] = {}
 
         with dst_conn:
             for srow in src_rows:
                 sdict = dict(srow)
                 pid = str(sdict.get("place_id") or "").strip()
                 murl = _norm_url_key(sdict.get("google_maps_url") if "google_maps_url" in sdict else sdict.get("maps_url"))
-                bname, wurl, cphone = _norm_text_key(sdict.get("business_name")), _norm_url_key(sdict.get("website_url")), str(sdict.get("clean_phone") or "").strip()
-                if (pid and pid in existing_pids) or (murl and murl in existing_murls) or (bname and wurl and (bname, wurl) in existing_name_urls) or (bname and not wurl and cphone and (bname, cphone) in existing_name_phones):
+                dom_key = _extract_domain_key(sdict)
+                phone_key = database.normalize_phone_country_tail(sdict.get("clean_phone") or sdict.get("phone"))
+                bname, wurl = _norm_text_key(sdict.get("business_name")), _norm_url_key(sdict.get("website_url"))
+                if (
+                    (pid and pid in existing_pids)
+                    or (murl and murl in existing_murls)
+                    or (dom_key and dom_key in existing_domains)
+                    or _is_phone_match(phone_key)
+                    or (bname and wurl and not dom_key and (bname, wurl) in existing_name_urls)
+                ):
                     skipped_duplicates += 1
                     continue
 
@@ -389,15 +548,41 @@ def merge_workspace_into_normal(source_workspace_id: str, config: Optional[Dict[
                     sdict["place_id"] = pid
                 new_id = int(dst_conn.execute(insert_sql, [sdict.get(c) for c in common_cols]).lastrowid)
                 merged_count += 1
-                _index_keys(pid, murl, bname, wurl, cphone)
+                _index_keys(pid, murl, dom_key, phone_key, bname, wurl)
+
+                parsed_audit: Optional[Dict[str, Any]] = None
+                if "audit_json" in common_cols and isinstance(raw_aj := sdict.get("audit_json"), str) and raw_aj.strip():
+                    try:
+                        maybe_dict = json.loads(raw_aj)
+                        if isinstance(maybe_dict, dict):
+                            parsed_audit = maybe_dict
+                    except Exception:
+                        parsed_audit = None
 
                 for col_name, tag in (("screenshot_path", ""), ("desktop_screenshot_path", "_desktop")):
-                    if col_name in common_cols and (src_file := _resolve_source_screenshot_file(sdict.get(col_name), src_ws["screenshot_dir"])):
-                        pending_shots.append((new_id, col_name, src_file, tag))
+                    raw_col = str(sdict.get(col_name) or "").strip()
+                    raw_aud = str(parsed_audit.get(col_name) or "").strip() if parsed_audit else ""
+                    if src_file := _resolve_source_screenshot_file(raw_col or raw_aud, src_ws["screenshot_dir"]):
+                        old_vals = tuple(v for v in (raw_col, raw_aud) if v)
+                        pending_shots.append((new_id, col_name, src_file, tag, old_vals))
+                        if parsed_audit is not None:
+                            audit_blobs[new_id] = parsed_audit
 
-            for new_id, col_name, src_file, tag in pending_shots:
-                dst_conn.execute(f"UPDATE leads SET {col_name} = ? WHERE id = ?", (_copy_merged_screenshot(src_file, dst_ws["screenshot_dir"], new_id, suffix_tag=tag), new_id))
+            audit_updates: Dict[int, Tuple[Dict[str, str], Dict[str, str]]] = {}
+            for new_id, col_name, src_file, tag, old_vals in pending_shots:
+                new_path = _copy_merged_screenshot(src_file, dst_ws["screenshot_dir"], new_id, suffix_tag=tag)
+                if col_name in common_cols:
+                    dst_conn.execute(f"UPDATE leads SET {col_name} = ? WHERE id = ?", (new_path, new_id))
                 screenshots_copied += 1
+                if new_id in audit_blobs:
+                    col_map, val_map = audit_updates.setdefault(new_id, ({}, {}))
+                    col_map[col_name] = new_path
+                    for old_v in old_vals:
+                        val_map[old_v] = new_path
+
+            for new_id, (col_map, val_map) in audit_updates.items():
+                rewritten = _rewrite_audit_screenshot_paths(audit_blobs[new_id], col_map, val_map)
+                dst_conn.execute("UPDATE leads SET audit_json = ? WHERE id = ?", (json.dumps(rewritten), new_id))
     finally:
         src_conn.close()
         dst_conn.close()

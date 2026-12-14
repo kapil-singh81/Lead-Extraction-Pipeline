@@ -77,8 +77,10 @@ def run_qa_scrape_session(
 ) -> Dict[str, Any]:
     """Runs Real-World QA scrape into a temp sandbox, launches dashboard, and cleans temp DB unless saved."""
     cfg = _resolve_qa_config(config)
+    workspaces.sweep_stale_temp_sandboxes(cfg)
     orch_cfg = workspaces.get_orchestrator_cfg("real_world_qa", cfg)
     temp_ws = workspaces.create_temp_sandbox(cfg)
+    workspaces.register_temp_sandbox_cleanup(temp_ws["id"], cfg)
     job_spec = pipeline_core.JobSpec(
         workspace_id=temp_ws["id"],
         query=str(query or "").strip(),
@@ -100,6 +102,7 @@ def run_qa_scrape_session(
             saved_during_session = False
         else:
             temp_cleaned_up, saved_during_session = False, True
+        workspaces.unregister_temp_sandbox_cleanup(temp_ws["id"])
     return {"workspace_id": temp_ws["id"], "job_result": job_result, "temp_cleaned_up": temp_cleaned_up, "saved_during_session": saved_during_session}
 
 
@@ -136,6 +139,7 @@ def run_qa_interactive(
 ) -> Dict[str, Any]:
     """Displays Real-World QA interactive menu and dispatches selection."""
     cfg = _resolve_qa_config(config)
+    workspaces.sweep_stale_temp_sandboxes(cfg)
     orch_cfg = workspaces.get_orchestrator_cfg("real_world_qa", cfg)
     options = build_qa_menu_options(cfg)
     option_map = {opt["key"].lower(): opt for opt in options}

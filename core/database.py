@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import difflib
 import json
 import logging
@@ -16,7 +17,8 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-_CACHED_CONFIG: Optional[Dict[str, Any]] = None
+_CONFIG_CACHE_KEY: Optional[Tuple[str, Optional[int]]] = None
+_CONFIG_CACHE_DATA: Dict[str, Any] = {}
 _REPLY_OUTCOMES = frozenset({"replied"})
 _NO_URL_FILTER = "(website_url IS NULL OR TRIM(website_url) = '' OR LOWER(TRIM(website_url)) IN ('none', 'n/a', 'null', 'undefined', 'unknown'))"
 _LATEST_OUTREACH_JOIN = """
@@ -52,11 +54,17 @@ _INSERTABLE_LEAD_FIELDS = (
     "run_id", "place_id", "business_name", "niche", "city", "country", "website_url", "clean_domain",
     "phone", "clean_phone", "line_type", "facebook_url", "instagram_url", "whatsapp_url",
     "linkedin_url", "twitter_url", "youtube_url", "form_url", "dm_name", "dm_title", "dm_email",
-    "dm_linkedin", "generic_email", "rating", "review_count", "maps_url", "lead_origin",
+    "dm_linkedin", "generic_email", "rating", "review_count", "review_snippet", "maps_url", "lead_origin",
     "search_query", "status", "status_reason", "priority_score", "audit_json", "manual_notes",
     "deferred_until", "screenshot_path", "ad_signals_json", "is_chain", "audit_receipts_json",
-    "budget_score", "redesign_score", "visual_grade", "ai_pitches_json", "deal_value",
+    "budget_score", "redesign_score", "deal_tier", "visual_grade", "ai_pitches_json", "deal_value",
     "maturity_segment", "deal_stage", "followup_step", "next_followup_at", "maps_sponsored",
+    "review_highlights_json", "industry_key", "country_code", "test_30day_batch_id", "is_top10_selected",
+    "visual_breakdown_json", "assigned_to", "claimed_at", "send_lock_at", "send_lock_by",
+    "audit_confidence", "desktop_screenshot_path", "tech_stack", "conversion_probe_json",
+    "business_faults_json", "lead_lane", "deal_opportunity_score", "opportunity_diagnosis",
+    "fault_confidence", "v4_score_breakdown_json", "contact_enrichment_json", "followup_stage",
+    "next_followup_due_at", "suppression_reason", "followup_channel",
 )
 _AUDIT_CONTACT_FIELDS = (
     "dm_name", "dm_title", "dm_email", "dm_linkedin", "generic_email", "facebook_url",
@@ -80,15 +88,27 @@ _ALLOWED_EDIT_FIELDS = frozenset({
 
 
 def get_default_config() -> Dict[str, Any]:
-    """Loads configuration from config.json on first call, then returns cached dict."""
-    global _CACHED_CONFIG
-    if _CACHED_CONFIG is None:
-        try:
-            with open(os.path.join(PROJECT_ROOT, "config.json"), "r", encoding="utf-8") as f:
-                _CACHED_CONFIG = json.load(f)
-        except Exception:
-            _CACHED_CONFIG = {}
-    return _CACHED_CONFIG
+    """Loads configuration from config.json, reloading automatically when path or mtime_ns changes."""
+    global _CONFIG_CACHE_KEY, _CONFIG_CACHE_DATA
+    cfg_path = os.path.realpath(os.path.join(PROJECT_ROOT, "config.json"))
+    try:
+        mtime_ns: Optional[int] = os.stat(cfg_path).st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    cache_key = (cfg_path, mtime_ns)
+    if _CONFIG_CACHE_KEY != cache_key:
+        loaded: Dict[str, Any] = {}
+        if mtime_ns is not None:
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                    if isinstance(raw, dict):
+                        loaded = raw
+            except Exception as exc:
+                logging.warning("Failed loading config from %s: %s", cfg_path, exc)
+        _CONFIG_CACHE_KEY = cache_key
+        _CONFIG_CACHE_DATA = loaded
+    return copy.deepcopy(_CONFIG_CACHE_DATA)
 
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
@@ -123,13 +143,20 @@ def _connect(db_path: Optional[str] = None, *, write: bool = False) -> Iterator[
 
 
 def _ensure_columns(cursor: sqlite3.Cursor, table: str, specs: Tuple[Tuple[str, str], ...]) -> None:
-    try:
-        existing = {r["name"] for r in cursor.execute(f"PRAGMA table_info({table});").fetchall()}
-        for col, ddl in specs:
-            if col not in existing:
-                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl};")
-    except Exception:
-        pass
+    existing = {r["name"] for r in cursor.execute(f"PRAGMA table_info({table});").fetchall()}
+    for col, ddl in specs:
+        if col in existing:
+            continue
+        try:
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl};")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" in str(exc).lower():
+                continue
+            logging.error("Migration failed adding column %s.%s (%s): %s", table, col, ddl, exc)
+            raise
+        except Exception as exc:
+            logging.error("Unexpected migration error adding column %s.%s (%s): %s", table, col, ddl, exc)
+            raise
 
 
 def init_db(db_path: Optional[str] = None) -> None:
@@ -217,24 +244,89 @@ def normalize_business_name(name: str) -> str:
     return " ".join(norm.split())
 
 
+def normalize_domain_key(raw_domain: Optional[str]) -> str:
+    """Normalizes a URL or domain string to lowercase bare domain (no scheme, www., port, or trailing slash)."""
+    s = str(raw_domain or "").strip().lower()
+    if not s or s in {"none", "n/a", "null", "undefined", "unknown"}:
+        return ""
+    if "://" not in s and not s.startswith("//"):
+        s = f"https://{s}"
+    parsed = urllib.parse.urlparse(s)
+    host = (parsed.netloc or parsed.path.split("/")[0]).strip().lower()
+    if "@" in host:
+        host = host.rsplit("@", 1)[-1]
+    return host.split(":")[0].removeprefix("www.").strip(".")
+
+
+def normalize_phone_country_tail(raw_phone: Optional[str]) -> Optional[Tuple[str, str]]:
+    """Returns (country_tag, tail_digits) for US (+1/10d) and India (+91/0/10d) dedup matching."""
+    raw_s = str(raw_phone or "").strip()
+    digits = re.sub(r"\D", "", raw_s)
+    if len(digits) < 10:
+        return None
+    if raw_s.startswith("+1") or (not raw_s.startswith("+") and len(digits) == 11 and digits.startswith("1")):
+        return ("US", digits[-10:])
+    if raw_s.startswith("+91") or (
+        not raw_s.startswith("+")
+        and (
+            (len(digits) == 12 and digits.startswith("91"))
+            or (len(digits) == 11 and digits.startswith("0"))
+            or (len(digits) == 13 and digits.startswith("091"))
+            or (len(digits) == 14 and digits.startswith("0091"))
+        )
+    ):
+        return ("IN", digits[-10:])
+    if len(digits) == 10 and not raw_s.startswith("+"):
+        return ("ANY", digits)
+    return ("RAW", digits)
+
+
+def phone_dedup_candidates(raw_phone: Optional[str]) -> List[str]:
+    """Builds normalized phone lookup variants for US (+1) and India (+91 / 0) formats."""
+    parsed = normalize_phone_country_tail(raw_phone)
+    if not parsed:
+        return []
+    raw_s = str(raw_phone or "").strip()
+    digits = re.sub(r"\D", "", raw_s)
+    tag, tail = parsed
+    cands = {raw_s, digits}
+    if tag == "US":
+        cands.update({tail, f"1{tail}", f"+1{tail}"})
+    elif tag == "IN":
+        cands.update({tail, f"0{tail}", f"91{tail}", f"+91{tail}"})
+    elif tag == "ANY":
+        cands.update({tail, f"0{tail}", f"1{tail}", f"+1{tail}", f"91{tail}", f"+91{tail}"})
+    else:
+        cands.add(f"+{digits}")
+    return [c for c in cands if c]
+
+
 def _find_matching_lead_row(
     cursor: sqlite3.Cursor, *, place_id: Optional[str] = None, clean_domain: Optional[str] = None,
     clean_phone: Optional[str] = None, business_name: Optional[str] = None, city: Optional[str] = None,
     fuzzy_threshold: float = 0.88, excluded_domains: Optional[List[str]] = None, select_cols: str = "id",
 ) -> Optional[sqlite3.Row]:
     """Finds an existing lead row by place_id -> domain -> phone -> fuzzy business_name + city."""
-    if place_id:
-        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE place_id = ? LIMIT 1", (place_id,)).fetchone():
+    if norm_pid := str(place_id or "").strip():
+        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE place_id = ? LIMIT 1", (norm_pid,)).fetchone():
             return row
-    if clean_domain:
-        excluded = set(excluded_domains if excluded_domains is not None else get_default_config().get("app", {}).get("excluded_domains", []))
-        if clean_domain.lower() not in {d.lower() for d in excluded}:
-            if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_domain = ? LIMIT 1", (clean_domain,)).fetchone():
+        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE TRIM(place_id) = ? LIMIT 1", (norm_pid,)).fetchone():
+            return row
+    if norm_dom := normalize_domain_key(clean_domain):
+        raw_excl = excluded_domains if excluded_domains is not None else get_default_config().get("app", {}).get("excluded_domains", [])
+        excluded = {d for d in (normalize_domain_key(x) for x in (raw_excl or [])) if d}
+        if not any(norm_dom == ex or norm_dom.endswith(f".{ex}") for ex in excluded):
+            if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE LOWER(clean_domain) = ? LIMIT 1", (norm_dom,)).fetchone():
                 return row
-    if clean_phone and len(digits := re.sub(r"\D", "", clean_phone)) >= 10:
-        tail = digits[-10:]
-        cands = list({clean_phone.strip(), tail, f"1{tail}", f"+1{tail}"})
-        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IN ({', '.join(['?'] * len(cands))}) LIMIT 1", cands).fetchone():
+            for row in cursor.execute(f"SELECT {select_cols}, clean_domain FROM leads WHERE clean_domain IS NOT NULL AND LOWER(clean_domain) LIKE ?", (f"%{norm_dom}%",)).fetchall():
+                if normalize_domain_key(row["clean_domain"]) == norm_dom:
+                    return row
+    if cands := phone_dedup_candidates(clean_phone):
+        placeholders = ", ".join(["?"] * len(cands))
+        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IN ({placeholders}) LIMIT 1", cands).fetchone():
+            return row
+        norm_sql = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(clean_phone), ' ', ''), '-', ''), '(', ''), ')', ''), '.', '')"
+        if row := cursor.execute(f"SELECT {select_cols} FROM leads WHERE clean_phone IS NOT NULL AND {norm_sql} IN ({placeholders}) LIMIT 1", cands).fetchone():
             return row
     if business_name and city and len(norm_cand := normalize_business_name(business_name)) >= 4:
         rows = cursor.execute(f"SELECT {select_cols}, business_name FROM leads WHERE city = ? COLLATE NOCASE", (city,)).fetchall()
@@ -425,21 +517,60 @@ def _build_owner_filter_clause(owner_filter: Optional[str], current_operator: Op
     return None, []
 
 
-def get_daily_queue(daily_queue_size: int = 80, db_path: Optional[str] = None, owner_filter: Optional[str] = None, current_operator: Optional[str] = None) -> Dict[str, Any]:
-    """Returns today's contacted progress and remaining queue items."""
+def get_daily_queue(
+    daily_queue_size: int = 80,
+    db_path: Optional[str] = None,
+    owner_filter: Optional[str] = None,
+    current_operator: Optional[str] = None,
+    lane_filter: Optional[str] = None,
+    top_n_only: bool = False,
+) -> Dict[str, Any]:
+    """Returns today's contacted progress and remaining v4-aware, suppression-safe queue items."""
     with _connect(db_path) as conn:
         done_today = conn.execute("SELECT COUNT(DISTINCT lead_id) AS done_today FROM outreach_log WHERE date(sent_at, 'localtime') = date('now', 'localtime');").fetchone()["done_today"] or 0
         remaining = max(0, daily_queue_size - done_today)
         leads: List[Dict[str, Any]] = []
         if remaining > 0:
-            owner_sql, owner_params = _build_owner_filter_clause(owner_filter, current_operator)
-            owner_clause = f"AND {owner_sql}" if owner_sql else ""
-            leads = [dict(r) for r in conn.execute(f"""
-                SELECT * FROM leads WHERE (
+            where_clauses: List[str] = [
+                """(
                     (status = 'outreach_ready' AND (deferred_until IS NULL OR deferred_until <= datetime('now')))
                     OR (status = 'deferred' AND deferred_until IS NOT NULL AND deferred_until <= datetime('now'))
-                ) {owner_clause} ORDER BY priority_score DESC LIMIT ?
-            """, (*owner_params, remaining)).fetchall()]
+                )""",
+                "COALESCE(TRIM(suppression_reason), '') = ''",
+                "LOWER(COALESCE(status, '')) NOT IN ('replied', 'disqualified', 'bounced', 'opted_out')",
+            ]
+            params: List[Any] = []
+
+            norm_lane = str(lane_filter or "").strip()
+            if norm_lane and norm_lane.lower() != "all":
+                where_clauses.append("TRIM(COALESCE(lead_lane, '')) = ?")
+                params.append(norm_lane)
+            else:
+                where_clauses.append(
+                    "(lead_lane IS NULL OR TRIM(lead_lane) = '' OR TRIM(lead_lane) NOT IN ('lane_quarantine_blocked', 'lane_skip_modern_or_locked'))"
+                )
+
+            if top_n_only:
+                where_clauses.append("COALESCE(is_top10_selected, 0) = 1")
+
+            owner_sql, owner_params = _build_owner_filter_clause(owner_filter, current_operator)
+            if owner_sql:
+                where_clauses.append(owner_sql)
+                params.extend(owner_params)
+
+            leads = [dict(r) for r in conn.execute(
+                f"""
+                SELECT * FROM leads
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY COALESCE(deal_opportunity_score, priority_score, 0) DESC,
+                         COALESCE(is_top10_selected, 0) DESC,
+                         CASE fault_confidence WHEN 'high_verified' THEN 3 WHEN 'medium_partial' THEN 2 ELSE 1 END DESC,
+                         COALESCE(priority_score, 0) DESC,
+                         id ASC
+                LIMIT ?
+                """,
+                (*params, remaining),
+            ).fetchall()]
         return {"daily_queue_size": daily_queue_size, "done_today": done_today, "remaining_quota": remaining, "leads": leads}
 
 

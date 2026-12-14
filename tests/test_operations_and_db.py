@@ -7,7 +7,6 @@ import sqlite3
 from unittest.mock import patch
 import zipfile
 
-import dns.resolver
 import pytest
 
 from core import auditor_gate0, database, v4_operations
@@ -210,3 +209,78 @@ def test_followup_cadence_due_today_safety_tz_and_analytics(fresh_db, base_cfg):
     assert rep["summary"] == {"total_leads": 5, "audited_leads": 5, "top10_leads": 2, "contacted_leads": 3, "replied_leads": 1, "reply_rate_pct": 33.3, "followups_due_today": 1}
     assert {r["lead_lane"]: r for r in rep["by_lane"]}["lane_conversion_fix"]["avg_opportunity_score"] == 7.75
     assert rep["enrichment_yield"] == {"leads_enriched": 3, "upgraded_from_homepage": 2, "tier1_2_found": 2, "whatsapp_or_mobile_recovered": 1, "dead_mx_blocked": 1, "subpages_fetched_total": 4}
+
+
+def test_db_dedup_us_india_insert_completeness_daily_queue_and_config_cache(tmp_path, caplog):
+    db_file = str(tmp_path / "v411a_db.db")
+    database.init_db(db_file)
+
+    # #32: US + India phone dedup, domain normalization, place_id trimming
+    database.insert_lead({
+        "place_id": "in_1", "business_name": "Jaipur Glow", "city": "Jaipur",
+        "clean_domain": "https://WWW.JaipurGlow.in/", "clean_phone": "+919811012345",
+    }, db_path=db_file)
+    assert database.lead_exists(place_id=" in_1 ", db_path=db_file)
+    assert database.lead_exists(clean_domain="jaipurglow.in", db_path=db_file)
+    assert database.lead_exists(clean_domain="https://www.jaipurglow.in/contact", db_path=db_file)
+    assert not database.lead_exists(clean_domain="https://www.facebook.com/", db_path=db_file)
+    for variant in ("9811012345", "09811012345", "919811012345", "+91 98110-12345"):
+        assert database.lead_exists(clean_phone=variant, db_path=db_file)
+    assert not database.lead_exists(clean_phone="+19811012345", db_path=db_file)
+
+    database.insert_lead({
+        "place_id": "us_1", "business_name": "Dallas Dental", "city": "Dallas",
+        "clean_domain": "dallasdental.com", "clean_phone": "+1 214-555-0188",
+    }, db_path=db_file)
+    for variant in ("2145550188", "12145550188", "+12145550188", "(214) 555-0188"):
+        assert database.lead_exists(clean_phone=variant, db_path=db_file)
+    assert not database.lead_exists(clean_phone="+912145550188", db_path=db_file)
+
+    # #33: insert_lead persists all v4, country/industry, and follow-up columns
+    with database.get_connection(db_file) as conn:
+        all_cols = {r["name"] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
+    assert (all_cols - {"id", "created_at", "updated_at"}).issubset(set(database._INSERTABLE_LEAD_FIELDS))
+    v4_id = database.insert_lead({
+        "place_id": "v4_full", "business_name": "Full V4 Biz", "status": "outreach_ready",
+        "industry_key": "in_boutique_resorts", "country_code": "IN", "test_30day_batch_id": "b99",
+        "is_top10_selected": 1, "audit_confidence": "clean", "desktop_screenshot_path": "screenshots/d.jpg",
+        "tech_stack": "WordPress", "conversion_probe_json": '{"has_cta":true}', "business_faults_json": '{"faults":[]}',
+        "lead_lane": "lane_prime_rebuild", "deal_opportunity_score": 91.5, "opportunity_diagnosis": "luxury_perception_gap",
+        "fault_confidence": "high_verified", "v4_score_breakdown_json": '{"total":91.5}',
+        "contact_enrichment_json": '{"best_tier":1}', "followup_stage": 1,
+        "next_followup_due_at": "2026-12-10", "suppression_reason": None, "followup_channel": "whatsapp",
+    }, db_path=db_file)
+    persisted = database.get_lead_by_id(v4_id, db_path=db_file)
+    assert persisted["industry_key"] == "in_boutique_resorts" and persisted["country_code"] == "IN"
+    assert persisted["lead_lane"] == "lane_prime_rebuild" and persisted["deal_opportunity_score"] == 91.5
+    assert persisted["followup_stage"] == 1 and persisted["followup_channel"] == "whatsapp"
+
+    # #34: get_daily_queue excludes quarantine/skip lanes and suppressed leads, supports top_n_only & lane_filter, orders by deal_opportunity_score
+    id_conv = database.insert_lead({"place_id": "q_conv", "business_name": "Conv Fix", "status": "outreach_ready", "lead_lane": "lane_conversion_fix", "deal_opportunity_score": 95.0, "priority_score": 40.0, "is_top10_selected": 0}, db_path=db_file)
+    database.insert_lead({"place_id": "q_quar", "business_name": "Quar", "status": "outreach_ready", "lead_lane": "lane_quarantine_blocked", "deal_opportunity_score": 99.0}, db_path=db_file)
+    database.insert_lead({"place_id": "q_skip", "business_name": "Skip", "status": "outreach_ready", "lead_lane": "lane_skip_modern_or_locked", "deal_opportunity_score": 98.0}, db_path=db_file)
+    database.insert_lead({"place_id": "q_sup", "business_name": "Suppressed", "status": "outreach_ready", "lead_lane": "lane_prime_rebuild", "deal_opportunity_score": 97.0, "suppression_reason": "opted_out"}, db_path=db_file)
+    q_default = database.get_daily_queue(db_path=db_file)["leads"]
+    assert [r["id"] for r in q_default] == [id_conv, v4_id]
+    assert [r["id"] for r in database.get_daily_queue(db_path=db_file, top_n_only=True)["leads"]] == [v4_id]
+    assert [r["id"] for r in database.get_daily_queue(db_path=db_file, lane_filter="lane_prime_rebuild")["leads"]] == [v4_id]
+
+    # #35: get_default_config mtime invalidation + fresh copy, and _ensure_columns logs unexpected errors
+    fake_root = tmp_path / "cfg_root"
+    fake_root.mkdir()
+    cfg_p = fake_root / "config.json"
+    cfg_p.write_text('{"app": {"target_country": "US"}}', encoding="utf-8")
+    with patch.object(database, "PROJECT_ROOT", str(fake_root)):
+        database._CONFIG_CACHE_KEY = None
+        c1 = database.get_default_config()
+        c1["app"]["target_country"] = "MUTATED"
+        assert database.get_default_config()["app"]["target_country"] == "US"
+        cfg_p.write_text('{"app": {"target_country": "IN"}}', encoding="utf-8")
+        assert database.get_default_config()["app"]["target_country"] == "IN"
+
+    with database.get_connection(db_file) as conn:
+        database._ensure_columns(conn.cursor(), "leads", (("industry_key", "TEXT"),))
+        with caplog.at_level("ERROR"):
+            with pytest.raises(sqlite3.OperationalError):
+                database._ensure_columns(conn.cursor(), "leads", (("bad col name", "TEXT DEFAULT ("),))
+        assert "Migration failed adding column leads.bad col name" in caplog.text

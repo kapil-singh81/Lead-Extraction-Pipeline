@@ -69,9 +69,13 @@ def launch_dashboard_for_workspace(
         "LEAD_PIPELINE_SCREENSHOTS_DIR": ws["screenshot_dir"],
     }
     _stop_stale_dashboard_servers()
-    cmd = [sys.executable, "-m", "uvicorn", "dashboard:app", "--host", resolved_host, "--port", str(resolved_port)]
+    uvicorn_args = ["dashboard:app", "--host", resolved_host, "--port", str(resolved_port)]
     if str(os.environ.get("DASHBOARD_RELOAD", "1")).strip().lower() not in {"0", "false", "no", "off"}:
-        cmd.extend(["--reload", "--reload-exclude", "data/*", "--reload-exclude", "*.db*", "--reload-exclude", "venv/*", "--reload-exclude", "tests/*"])
+        uvicorn_args.extend(["--reload", "--reload-exclude", "data/*", "--reload-exclude", "*.db*", "--reload-exclude", "venv/*", "--reload-exclude", "tests/*", "--reload-exclude", ".git/*"])
+    cmd = [
+        sys.executable, "-c",
+        f"import uvicorn; uvicorn.main({uvicorn_args!r}, standalone_mode=True, windows_expand_args=False)",
+    ]
     proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env)
     timer: Optional[threading.Timer] = None
     if open_browser:

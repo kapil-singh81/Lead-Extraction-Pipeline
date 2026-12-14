@@ -297,7 +297,7 @@ if "%BROWSER_HOST%"=="0.0.0.0" set "BROWSER_HOST=127.0.0.1"
 cls
 echo === UNIFIED DASHBOARD: http://%BROWSER_HOST%:%DASHBOARD_PORT% (bind=%DASHBOARD_HOST%, Ctrl+C to stop) ===
 start "" "http://%BROWSER_HOST%:%DASHBOARD_PORT%/" >nul 2>&1
-"%VENV_PY%" -m uvicorn dashboard:app --host "%DASHBOARD_HOST%" --port "%DASHBOARD_PORT%" --reload --reload-exclude "data/*" --reload-exclude "*.db*" --reload-exclude "venv/*" --reload-exclude "tests/*"
+"%VENV_PY%" -c "import os, uvicorn; uvicorn.main(['dashboard:app', '--host', os.environ.get('DASHBOARD_HOST', '0.0.0.0'), '--port', os.environ.get('DASHBOARD_PORT', '8000'), '--reload', '--reload-exclude', 'data/*', '--reload-exclude', '*.db*', '--reload-exclude', 'venv/*', '--reload-exclude', 'tests/*', '--reload-exclude', '.git/*'], standalone_mode=True, windows_expand_args=False)"
 set "DASH_EXIT=!errorlevel!"
 if not "!DASH_EXIT!"=="0" (echo [ERROR] Dashboard exited with code !DASH_EXIT!. & pause)
 if "%FROM_MENU%"=="1" goto menu

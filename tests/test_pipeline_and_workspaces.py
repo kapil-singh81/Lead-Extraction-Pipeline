@@ -513,7 +513,21 @@ def test_v411e_preflight_runners_launcher_prompts_host_and_nanpa(tmp_path, isola
     setup_sec = bat.split(":do_setup", 1)[1]
     assert "USER_CITY" in pq and "USER_COUNTRY" in pq and '--location "!USER_CITY!"' in pq
     assert "DASHBOARD_HOST=0.0.0.0" in ld and "BROWSER_HOST=127.0.0.1" in ld
+    assert "windows_expand_args=False" in ld and "-m uvicorn dashboard:app" not in ld
     assert '-m venv "%VENV_DIR%"' in setup_sec
+
+    # Ensure qa_runner.launch_dashboard_for_workspace passes reload excludes cleanly with windows_expand_args=False
+    import uvicorn as _uvicorn
+    with patch("core.qa_runner._stop_stale_dashboard_servers"), patch("core.qa_runner.subprocess.Popen") as m_popen:
+        m_popen.return_value = type("P", (), {"poll": lambda s: None, "wait": lambda s: 0})()
+        qa_runner.launch_dashboard_for_workspace("normal", config=root_cfg, open_browser=False, wait=False)
+    uv_cmd = " ".join(m_popen.call_args[0][0])
+    assert "windows_expand_args=False" in uv_cmd and "dashboard:app" in uv_cmd
+    with _uvicorn.main.make_context("uvicorn", [
+        "dashboard:app", "--host", "0.0.0.0", "--port", "8000", "--reload",
+        "--reload-exclude", "data/*", "--reload-exclude", "*.db*", "--reload-exclude", "venv/*", "--reload-exclude", "tests/*",
+    ]) as uv_ctx:
+        assert uv_ctx.params["reload"] is True and "data/*" in uv_ctx.params["reload_excludes"]
 
     # #39: NANPA seeder refreshes stale DBs even when >50k rows and prunes retired prefixes
     nanpa_db = str(tmp_path / "nanpa_stale.db")

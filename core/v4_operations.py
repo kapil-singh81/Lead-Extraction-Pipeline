@@ -22,7 +22,8 @@ _ORDERED_V4_LANES = (
     "lane_prime_rebuild", "lane_conversion_fix", "lane_no_site_or_broken",
     "lane_quarantine_blocked", "lane_skip_modern_or_locked", "legacy",
 )
-_DEFAULT_SUPPRESSED = frozenset({"replied", "bounced", "opted_out", "disqualified"})
+_CLOSED_DEAL_STAGES = frozenset({"won", "closed_won", "lost", "closed_lost", "deferred"})
+_DEFAULT_SUPPRESSED = frozenset({"replied", "bounced", "opted_out", "disqualified"}) | _CLOSED_DEAL_STAGES
 
 
 def _load_root_v4_operations_cfg() -> Dict[str, Any]:
@@ -146,24 +147,44 @@ def record_lead_outreach_event(
             clear_due_date=bool(tr["clear_due_date"]), suppression_reason=tr["suppression_reason"],
             followup_channel=tr["followup_channel"], db_path=db_path,
         )
+        if tr.get("suppression_reason") == "replied":
+            reply_ch = str(tr.get("followup_channel") or channel or "email").strip().lower() or "email"
+            conn = database.get_connection(db_path)
+            try:
+                with conn:
+                    conn.execute(
+                        "UPDATE leads SET status = 'replied', suppression_reason = 'replied', next_followup_due_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (int(lead_id),),
+                    )
+                    if conn.execute("SELECT id FROM outreach_log WHERE lead_id = ? AND LOWER(COALESCE(outcome, '')) = 'replied' LIMIT 1", (int(lead_id),)).fetchone() is None:
+                        conn.execute(
+                            "INSERT INTO outreach_log (lead_id, channel, stage_snapshot, message_sent, outcome, notes, sent_at) VALUES (?, ?, 'replied', ?, 'replied', 'Reply recorded via v4_operations', CURRENT_TIMESTAMP)",
+                            (int(lead_id), reply_ch, f"Inbound reply ({reply_ch})"),
+                        )
+            finally:
+                conn.close()
     return tr
 
 
 def _build_due_today_where(conn: Any, today_str: str, owner: Optional[str], channel: Optional[str], cfg: Dict[str, Any]) -> Tuple[str, List[Any]]:
     ch_norm_sql = "REPLACE(REPLACE(LOWER(TRIM(COALESCE(followup_channel, ''))), '-', '_'), ' ', '_')"
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
+    closed_sql = ", ".join(f"'{s}'" for s in sorted(_CLOSED_DEAL_STAGES | {"replied", "disqualified", "bounced", "opted_out"}))
     where_clauses = [
         "substr(COALESCE(next_followup_due_at, ''), 1, 10) = ?",
         "COALESCE(TRIM(suppression_reason), '') = ''",
-        "LOWER(COALESCE(status, '')) NOT IN ('replied', 'disqualified', 'bounced', 'opted_out')",
+        f"LOWER(TRIM(COALESCE(status, ''))) NOT IN ({closed_sql})",
         "COALESCE(followup_stage, 0) IN (0, 1)",
     ]
+    if "deal_stage" in cols:
+        stage_closed_sql = ", ".join(f"'{s}'" for s in sorted(_CLOSED_DEAL_STAGES))
+        where_clauses.append(f"REPLACE(REPLACE(LOWER(TRIM(COALESCE(deal_stage, ''))), '-', '_'), ' ', '_') NOT IN ({stage_closed_sql})")
     params: List[Any] = [today_str]
 
     if excluded := sorted(_norm_set(cfg.get("excluded_followup_channels"))):
         where_clauses.append(f"{ch_norm_sql} NOT IN ({', '.join(['?'] * len(excluded))})")
         params.extend(excluded)
     if norm_owner := str(owner or "").strip():
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
         if owner_col := next((c for c in ("assigned_to", "claimed_by", "owner") if c in cols), None):
             where_clauses.append(f"LOWER(TRIM(COALESCE({owner_col}, ''))) = LOWER(TRIM(?))")
             params.append(norm_owner)
@@ -247,8 +268,11 @@ def check_send_safety(
 
     if sup_raw := _normalize_token(ld.get("suppression_reason")):
         return _result(False, f"suppressed_{sup_raw}")
-    if (status_low := _normalize_token(ld.get("status"))) in (_norm_set(cfg.get("suppressed_reasons")) | set(_DEFAULT_SUPPRESSED)):
+    sup_set = _norm_set(cfg.get("suppressed_reasons")) | set(_DEFAULT_SUPPRESSED)
+    if (status_low := _normalize_token(ld.get("status"))) in sup_set:
         return _result(False, f"suppressed_{status_low}")
+    if (stage_low := _normalize_token(ld.get("deal_stage"))) in (_CLOSED_DEAL_STAGES | sup_set):
+        return _result(False, f"suppressed_{stage_low}")
 
     quarantined_lanes = {str(x).strip() for x in (cfg.get("quarantined_lanes") or ["lane_quarantine_blocked"]) if str(x).strip()}
     if str(ld.get("lead_lane") or "").strip() in quarantined_lanes or str(ld.get("audit_confidence") or "").strip().lower() in QUARANTINE_CONFIDENCES:

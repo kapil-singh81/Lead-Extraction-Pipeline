@@ -117,6 +117,7 @@ def test_vision_encoding_cascade_rotation_and_batch_persistence(tmp_path, fresh_
     assert visual_auditor._encode_screenshot_part(str(tmp_path / "missing.jpg")) is None
 
     # Model priority cascade & key rotation (429 -> rotates to second key -> next model succeeds)
+    v4_outreach.reset_gemini_key_cooldowns()
     m1, d1 = _make_shots(tmp_path, "c1")
     lead = {"business_name": "Veneer Co", "country_code": "US", "dm_email": "dr@veneer.com", "audit_confidence": "clean", "screenshot_path": m1, "desktop_screenshot_path": d1}
     calls = []
@@ -182,11 +183,11 @@ async def test_single_search_vision_and_v4_reclassify_hook(fresh_db, isolated_cf
 def test_v4_classifier_lanes_multiplicative_scoring_weights_and_diagnoses(fresh_db, base_cfg):
     # Hard gates + DB v4 persistence
     assert v4_classifier.route_lead_lane({"business_name": "Chain", "is_chain": 1, "audit_confidence": "timeout_or_dead"}, base_cfg)["lead_lane"] == "lane_skip_modern_or_locked"
-    for qconf in ("geo_or_waf_blocked", "bot_blocked", "blank_capture"):
+    for qconf in ("geo_or_waf_blocked", "bot_blocked", "blank_capture", "ssl_warning", "parked_or_suspended", "parked", "timeout_or_dead"):
         assert v4_classifier.route_lead_lane({"business_name": "B", "website_url": "https://b.com", "audit_confidence": qconf}, base_cfg)["lead_lane"] == "lane_quarantine_blocked"
+    assert v4_classifier.route_lead_lane({"business_name": "U", "website_url": "https://u.com", "is_unreachable": 1}, base_cfg)["lead_lane"] == "lane_quarantine_blocked"
     assert v4_classifier.route_lead_lane({"business_name": "NS", "website_url": ""}, base_cfg)["lead_lane"] == "lane_no_site_or_broken"
-    for bconf in ("directory_or_social_only", "ssl_warning", "parked_or_suspended", "timeout_or_dead"):
-        assert v4_classifier.route_lead_lane({"business_name": "X", "website_url": "https://x.com", "audit_confidence": bconf}, base_cfg)["lead_lane"] == "lane_no_site_or_broken"
+    assert v4_classifier.route_lead_lane({"business_name": "X", "website_url": "https://x.com", "audit_confidence": "directory_or_social_only"}, base_cfg)["lead_lane"] == "lane_no_site_or_broken"
 
     # Overlay safety valve: clean+obscured -> quarantine unless severe leak
     assert v4_classifier.route_lead_lane({"business_name": "Pop", "website_url": "https://p.com", "audit_confidence": "clean", "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 2, "overlay_obscured_capture": True})}, base_cfg)["lead_lane"] == "lane_quarantine_blocked"
@@ -212,7 +213,7 @@ def test_v4_classifier_lanes_multiplicative_scoring_weights_and_diagnoses(fresh_
     # Diagnosis precedence + DB persistence
     paid_leak = v4_classifier.evaluate_v4_classification({"business_name": "Ads", "country_code": "US", "industry_key": "us_med_spas", "website_url": "https://p.com", "dm_email": "a@p.com", "maps_sponsored": 1, "audit_confidence": "clean", "conversion_probe_json": json.dumps({"dead_cta": True}), "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 4})}, base_cfg)
     assert paid_leak["opportunity_diagnosis"] == "paid_ad_conversion_leak" and paid_leak["fault_confidence"] == "high_verified"
-    assert v4_classifier.evaluate_v4_classification({"business_name": "SSL", "website_url": "https://s.com", "audit_confidence": "ssl_warning"}, base_cfg)["opportunity_diagnosis"] == "ssl_trust_warning"
+    assert v4_classifier.evaluate_v4_classification({"business_name": "SSL", "website_url": "https://s.com", "audit_confidence": "ssl_warning"}, base_cfg)["opportunity_diagnosis"] == "audit_quarantined"
     assert v4_classifier.evaluate_v4_classification({"business_name": "Practo", "website_url": "https://practo.com/c", "audit_confidence": "directory_or_social_only"}, base_cfg)["opportunity_diagnosis"] == "directory_only_upgrade"
 
     lid = database.insert_lead({"place_id": "v4_cls_1", "business_name": "Persisted Co", "website_url": "https://p.com"}, db_path=fresh_db)
@@ -290,3 +291,89 @@ def test_vision_failure_telemetry_persisted_without_poisoning_breakdown(tmp_path
     aud_ok = json.loads(after_ok["audit_json"])
     assert aud_ok["vision_status"] == "ok" and aud_ok["vision_error"] is None
     assert json.loads(after_ok["visual_breakdown_json"])["vision_status"] == "ok"
+
+
+@pytest.mark.parametrize("raw_val,expected", [
+    ("  Apex Dental  ", "Apex Dental"),
+    (None, None),
+    ("", None),
+    ("null", None),
+    ("N/A", None),
+    ("[]", None),
+])
+def test_v4_sanitizer_text(raw_val, expected):
+    assert v4_classifier.sanitize_text(raw_val) == expected
+
+
+@pytest.mark.parametrize("raw_email,expected", [
+    ("Founder@LuxStudio.co.in", "founder@luxstudio.co.in"),
+    ("sales@firm.org.in", "sales@firm.org.in"),
+    ("team@clinic.co.uk", "team@clinic.co.uk"),
+    ("care@sub.clinic.com.au", "care@sub.clinic.com.au"),
+    ("Owner@Clinic.com", "owner@clinic.com"),
+    ("bad..dot@clinic.com", None),
+    ("logo@2x.png", None),
+    ("not-an-email", None),
+    ("none", None),
+    (None, None),
+])
+def test_v4_sanitizer_email_and_cctld_support(raw_email, expected):
+    assert v4_classifier.sanitize_email(raw_email) == expected
+
+
+@pytest.mark.parametrize("raw_url,expected", [
+    ("https://luxstudio.co.in", "https://luxstudio.co.in"),
+    ("http://clinic.com/book", "http://clinic.com/book"),
+    ("ftp://clinic.com", None),
+    ("https://localhost", None),
+    ("n/a", None),
+])
+def test_v4_sanitizer_url(raw_url, expected):
+    assert v4_classifier.sanitize_url(raw_url) == expected
+
+
+@pytest.mark.parametrize("raw_phone,expected", [
+    ("+91 98110 12345", "+91 98110 12345"),
+    ("(214) 555-0199", "(214) 555-0199"),
+    ("12345", None),
+    ("unknown", None),
+    (None, None),
+])
+def test_v4_sanitizer_phone(raw_phone, expected):
+    assert v4_classifier.sanitize_phone(raw_phone) == expected
+
+
+def test_fault_confidence_downgrades_and_batch_top_n_persistence(fresh_db, base_cfg):
+    # #25: probe_partial_failure, failed Vision, and single-view capture must never return high_verified
+    base_clean = {
+        "business_name": "Clean Clinic", "website_url": "https://clean.com", "dm_email": "o@clean.com",
+        "audit_confidence": "clean",
+        "conversion_probe_json": json.dumps({"dead_cta": True}),
+        "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 4}),
+    }
+    assert v4_classifier.evaluate_v4_classification(base_clean, base_cfg)["fault_confidence"] == "high_verified"
+    probe_fail = {**base_clean, "audit_json": json.dumps({"probe_partial_failure": True, "probe_errors": ["hygiene_eval:timeout"]})}
+    assert v4_classifier.evaluate_v4_classification(probe_fail, base_cfg)["fault_confidence"] == "medium_partial"
+    vis_fail = {**base_clean, "audit_json": json.dumps({"vision_status": "failed", "vision_error": "vision_api_or_parse_failed"})}
+    assert v4_classifier.evaluate_v4_classification(vis_fail, base_cfg)["fault_confidence"] == "medium_partial"
+    partial_shot = {**base_clean, "screenshot_path": "shots/m.jpg", "desktop_screenshot_path": None}
+    assert v4_classifier.evaluate_v4_classification(partial_shot, base_cfg)["fault_confidence"] == "medium_partial"
+
+    # #26: reclassify_leads_v4_batch persists Top-N cutoff flags & deprioritized_cutoff status
+    ids = []
+    for i, revs in enumerate((300, 180, 40), start=1):
+        ids.append(database.insert_lead({
+            "place_id": f"btop_{i}", "business_name": f"Clinic {i}", "country_code": "US",
+            "website_url": f"https://c{i}.com", "dm_email": f"o@c{i}.com",
+            "review_count": revs, "rating": 4.8, "status": "audited",
+            "audit_confidence": "clean",
+            "conversion_probe_json": json.dumps({"dead_cta": True}),
+            "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 3, "visual_trust_impression": "cheap_dated"}),
+        }, db_path=fresh_db))
+    batch_leads = [database.get_lead_by_id(lid, db_path=fresh_db) for lid in ids]
+    counts = v4_classifier.reclassify_leads_v4_batch(batch_leads, base_cfg, db_path=fresh_db, top_n=2)
+    assert counts["total"] == 3 and counts["lane_prime_rebuild"] == 3
+    rows = {lid: database.get_lead_by_id(lid, db_path=fresh_db) for lid in ids}
+    assert rows[ids[0]]["is_top10_selected"] == 1 and rows[ids[0]]["status"] == "outreach_ready"
+    assert rows[ids[1]]["is_top10_selected"] == 1 and rows[ids[1]]["status"] == "outreach_ready"
+    assert rows[ids[2]]["is_top10_selected"] == 0 and rows[ids[2]]["status"] == "deprioritized_cutoff"

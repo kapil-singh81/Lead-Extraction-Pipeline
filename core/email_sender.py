@@ -26,7 +26,7 @@ def _load_root_email_sender_cfg() -> Dict[str, Any]:
         "default_smtp_port": 465,
         "default_use_ssl": True,
         "timeout_seconds": 20,
-        "max_daily_sends_per_account": 35,
+        "max_daily_sends_per_account": 40,
         "duplicate_cooldown_hours": 24,
         "max_attachments": 3,
         "max_total_attachment_mb": 10,
@@ -38,6 +38,8 @@ def _load_root_email_sender_cfg() -> Dict[str, Any]:
         data = json.loads((Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("v3_email_sender"), dict):
             fallback.update(data["v3_email_sender"])
+        if isinstance(data, dict) and isinstance(data.get("v4_operations"), dict) and data["v4_operations"].get("daily_email_cap_per_sender") is not None:
+            fallback["max_daily_sends_per_account"] = int(data["v4_operations"]["daily_email_cap_per_sender"])
     except Exception:
         pass
     return fallback
@@ -48,8 +50,43 @@ _EMAIL_FORMAT_RE = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]
 _HEADER_INJECTION_CHARS = ("\r", "\n", "\x00")
 _SMTP_ROTATOR_LOCK = threading.Lock()
 _SMTP_RR_INDEX = 0
-DEFAULT_EMAIL_SIGNATURE = "Best\nKapil"
-_EXISTING_KAPIL_SIG_RE = re.compile(r"(?:^|\r?\n)best\s*,?\s*\r?\n+\s*kapil\s*\Z", re.IGNORECASE)
+DEFAULT_EMAIL_SIGNATURE = "Best"
+_EXISTING_SIG_RE = re.compile(r"(?:^|\r?\n)best\s*,?\s*(?:\r?\n+\s*[A-Za-z][A-Za-z .'-]{0,58})?\s*\Z", re.IGNORECASE)
+
+
+def get_daily_send_cap(config: Optional[Dict[str, Any]] = None) -> int:
+    """Returns canonical daily per-sender cap synchronized with v4_operations."""
+    if isinstance(config, dict):
+        ops_cap = (config.get("v4_operations") or {}).get("daily_email_cap_per_sender") if isinstance(config.get("v4_operations"), dict) else None
+        if ops_cap is not None:
+            return max(1, int(ops_cap))
+        snd_cap = (config.get("v3_email_sender") or {}).get("max_daily_sends_per_account") if isinstance(config.get("v3_email_sender"), dict) else None
+        if snd_cap is not None:
+            return max(1, int(snd_cap))
+    live_cfg = database.get_default_config() if hasattr(database, "get_default_config") else {}
+    ops_live = (live_cfg.get("v4_operations") or {}).get("daily_email_cap_per_sender") if isinstance(live_cfg, dict) and isinstance(live_cfg.get("v4_operations"), dict) else None
+    if ops_live is not None:
+        return max(1, int(ops_live))
+    return max(1, int(_BASE_EMAIL_SENDER_CFG.get("max_daily_sends_per_account", 40) or 40))
+
+
+def resolve_email_signature(config: Optional[Dict[str, Any]] = None, account: Optional[Dict[str, Any]] = None) -> str:
+    """Resolves email sign-off using configured v4_outreach.sender_name or neutral fallback."""
+    sender_name = ""
+    if isinstance(config, dict) and isinstance(config.get("v4_outreach"), dict):
+        sender_name = str(config["v4_outreach"].get("sender_name") or "").strip()
+    if not sender_name and isinstance(account, dict):
+        sender_name = str(account.get("sender_name") or "").strip()
+    if not sender_name:
+        try:
+            live_cfg = database.get_default_config()
+            if isinstance(live_cfg, dict) and isinstance(live_cfg.get("v4_outreach"), dict):
+                sender_name = str(live_cfg["v4_outreach"].get("sender_name") or "").strip()
+        except Exception:
+            sender_name = ""
+    if not sender_name and isinstance(account, dict):
+        sender_name = str(account.get("from_name") or "").strip()
+    return f"Best\n{sender_name}" if sender_name else DEFAULT_EMAIL_SIGNATURE
 
 
 class EmailSendError(Exception):
@@ -222,13 +259,15 @@ def _norm_daily_counts(daily_counts: Optional[Dict[str, int]]) -> Dict[str, int]
 
 
 def select_next_smtp_account(
-    accounts: List[Dict[str, Any]], daily_counts: Optional[Dict[str, int]], max_daily_sends: int,
+    accounts: List[Dict[str, Any]], daily_counts: Optional[Dict[str, int]],
+    max_daily_sends: Optional[int] = None, config: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Thread-safe round-robin selector skipping accounts at or above max_daily_sends."""
     global _SMTP_RR_INDEX
     if not accounts:
         return None
-    cap, counts = max(1, int(max_daily_sends)), _norm_daily_counts(daily_counts)
+    eff_cap = max_daily_sends if max_daily_sends is not None else get_daily_send_cap(config)
+    cap, counts = max(1, int(eff_cap)), _norm_daily_counts(daily_counts)
     with _SMTP_ROTATOR_LOCK:
         total = len(accounts)
         start = _SMTP_RR_INDEX % total
@@ -243,12 +282,14 @@ def select_next_smtp_account(
 
 def select_smtp_account_by_email(
     accounts: List[Dict[str, Any]], sender_email: Optional[str],
-    daily_counts: Optional[Dict[str, int]], max_daily_sends: int,
+    daily_counts: Optional[Dict[str, int]], max_daily_sends: Optional[int] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Selects a specific configured SMTP account enforcing max_daily_sends, or round-robin when omitted."""
+    eff_cap = max_daily_sends if max_daily_sends is not None else get_daily_send_cap(config)
     if not sender_email or not str(sender_email).strip():
-        return select_next_smtp_account(accounts, daily_counts, max_daily_sends)
-    target, cap, counts = str(sender_email).strip().lower(), max(1, int(max_daily_sends)), _norm_daily_counts(daily_counts)
+        return select_next_smtp_account(accounts, daily_counts, eff_cap, config=config)
+    target, cap, counts = str(sender_email).strip().lower(), max(1, int(eff_cap)), _norm_daily_counts(daily_counts)
     for acct in accounts or []:
         if str(acct.get("user") or "").strip().lower() == target:
             if counts.get(target, 0) >= cap:
@@ -292,13 +333,17 @@ def _prepare_attachments(
     return prepared
 
 
-def append_email_signature(body: str, signature: str = DEFAULT_EMAIL_SIGNATURE) -> str:
-    """Idempotently appends the standard 'Best\\nKapil' signature to email bodies."""
-    text, sig = str(body or "").rstrip(), str(signature or "").strip()
+def append_email_signature(
+    body: str, signature: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None, account: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Idempotently appends the resolved email signature to email bodies."""
+    text = str(body or "").rstrip()
+    sig = str(resolve_email_signature(config=config, account=account) if signature is None else signature or "").strip()
     if not sig:
         return text
-    if _EXISTING_KAPIL_SIG_RE.search(text):
-        cleaned = _EXISTING_KAPIL_SIG_RE.sub("", text).rstrip()
+    if _EXISTING_SIG_RE.search(text):
+        cleaned = _EXISTING_SIG_RE.sub("", text).rstrip()
         return f"{cleaned}\n\n{sig}" if cleaned else sig
     return f"{text}\n\n{sig}" if text else sig
 
@@ -361,7 +406,7 @@ def send_plain_text_email(
     if any(ch in str(to_email or "") for ch in (*_HEADER_INJECTION_CHARS, ",", ";", "<", ">")):
         raise EmailSendError("Recipient email contains disallowed header characters.")
 
-    signed_body = append_email_signature(clean_body)
+    signed_body = append_email_signature(clean_body, config=config, account=account)
     prepared = _prepare_attachments(attachments, max_attachments, max_total_mb)
     message_id = make_msgid(domain=sender_email.rsplit("@", 1)[1])
 

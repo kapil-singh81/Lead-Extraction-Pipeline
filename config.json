@@ -34,7 +34,7 @@
     "default_smtp_port": 465,
     "default_use_ssl": true,
     "timeout_seconds": 20,
-    "max_daily_sends_per_account": 35,
+    "max_daily_sends_per_account": 40,
     "duplicate_cooldown_hours": 24,
     "max_attachments": 3,
     "max_total_attachment_mb": 10,
@@ -830,13 +830,14 @@
     "quarantine_confidences": [
       "geo_or_waf_blocked",
       "bot_blocked",
-      "blank_capture"
-    ],
-    "no_site_or_broken_confidences": [
-      "directory_or_social_only",
+      "blank_capture",
       "ssl_warning",
       "parked_or_suspended",
+      "parked",
       "timeout_or_dead"
+    ],
+    "no_site_or_broken_confidences": [
+      "directory_or_social_only"
     ],
     "modern_min_visual_score": 8,
     "prime_rebuild_max_visual_score": 6,

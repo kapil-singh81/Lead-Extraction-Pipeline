@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -323,12 +324,20 @@ def _extract_pitch_slots(raw_pitch: Dict[str, Any]) -> Tuple[str, str, List[str]
 _NO_BOOKING_CLAIM_RE = re.compile(r"\b(?:no\s+(?:online\s+booking|booking\s+option|booking\s+system)|can'?t\s+book\s+online|cannot\s+book\s+online|don'?t\s+have\s+online\s+booking|do\s+not\s+have\s+online\s+booking|(?:lack(?:s|ing)?|without|missing)\s+online\s+booking)\b", flags=re.IGNORECASE)
 _NO_AFTER_HOURS_CLAIM_RE = re.compile(r"\b(?:no\s+way\s+to\s+reach\s+you\s+after\s+hours|no\s+after[-\s]hours\s+(?:capture|form|booking|option)|(?:no|missing)\s+(?:contact|inquiry)\s+form)\b", flags=re.IGNORECASE)
 _REVIEWS_COUNT_CLAIM_RE = re.compile(r"\b\d+\+?\s+(?:(?:five[-\s]?star|5[-\s]?star|google)\s+)*reviews?\b", flags=re.IGNORECASE)
+_RATING_CLAIM_RE = re.compile(r"(?:\b\d(?:\.\d)?\s*[-\s]?(?:star|stars)\b|\brated\s+\d(?:\.\d)?\b|\b\d(?:\.\d)?\s+rating\b)", flags=re.IGNORECASE)
+_PRICING_CLAIM_RE = re.compile(r"(?:\$\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kKmM+])?|₹\s*\d[\d,]*(?:\.\d{1,2})?|\b(?:rs\.?|inr|usd)\s*\d[\d,]*|\b\d[\d,]*(?:\.\d{1,2})?\s*(?:/|\s*per\s*)(?:mo|month|yr|year|week|project)\b|\b(?:starting\s+at|flat\s+fee|retainer\s+of|quoted\s+at|price[sd]?\s+at)\s+(?:\$|₹|rs\.?|inr|usd)?\s*\d)", flags=re.IGNORECASE)
+_DM_EMAIL_ADDR_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+")
+_DM_EMAIL_BOILERPLATE_RE = re.compile(r"(?:^\s*subject\s*:|(?:^|\n)\s*best\s*,?\s*(?:\n|\Z))", flags=re.IGNORECASE)
+_WHATSAPP_EMAIL_REF_RE = re.compile(r"\b(?:e-?mail(?:ed|ing|s)?|inbox)\b", flags=re.IGNORECASE)
 _UNIT_METRIC_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:px|ms|kb|mb)\b", flags=re.IGNORECASE)
 _URL_SCHEME_RE = re.compile(r"https?://\S+", flags=re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"\{\{[^}]+\}\}|\[[A-Za-z][A-Za-z0-9 _/-]{1,40}\]")
 
 
-def validate_and_clean_v4_pitch(pitch_dict: Dict[str, Any], evidence_packet: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def validate_and_clean_v4_pitch(
+    pitch_dict: Dict[str, Any], evidence_packet: Dict[str, Any],
+    config: Optional[Dict[str, Any]] = None, channel_mode: Optional[str] = None,
+) -> Dict[str, Any]:
     """Cleans benign formatting and deterministically validates outreach slots against v4 rules."""
     cfg, ev, raw_pitch = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {}), (pitch_dict if isinstance(pitch_dict, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
@@ -343,19 +352,41 @@ def validate_and_clean_v4_pitch(pitch_dict: Dict[str, Any], evidence_packet: Dic
     slots = (("initial_email.subject", subject), ("initial_email.body", email_body), ("initial_dm_sms", dm_text), ("followup_1", followup_1), ("followup_2", followup_2))
     reasons.extend(f"missing_required_slot:{n}" for n, v in slots if not v)
     max_subj_chars = int(limits.get("max_subject_chars", 55))
-    if subject:
-        reasons.extend(f"banned_subject_prefix:{p}" for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower()) and subject.lower().startswith(p))
-        if len(subject) > max_subj_chars:
-            reasons.append(f"subject_too_long:{len(subject)}>{max_subj_chars}")
+    banned_prefs = [p for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower())]
+    subj_entries: List[Tuple[str, str]] = [("initial_email.subject", subject)] if subject else []
+    if subj_opts:
+        distinct_opts = list(dict.fromkeys(o.strip().lower() for o in subj_opts if str(o or "").strip()))
+        if len(distinct_opts) < 3:
+            reasons.append(f"subject_options_must_be_3_distinct:{len(distinct_opts)}<3")
+        for idx, opt in enumerate(subj_opts):
+            if idx == 0 and opt == subject:
+                continue
+            subj_entries.append((f"initial_email.subject_options[{idx}]", opt))
+    for s_name, s_val in subj_entries:
+        reasons.extend(f"banned_subject_prefix:{s_name}:{p}" if s_name != "initial_email.subject" else f"banned_subject_prefix:{p}" for p in banned_prefs if s_val.lower().startswith(p))
+        if len(s_val) > max_subj_chars:
+            reasons.append(f"subject_too_long:{s_name}:{len(s_val)}>{max_subj_chars}" if s_name != "initial_email.subject" else f"subject_too_long:{len(s_val)}>{max_subj_chars}")
+
     for name, val, cap_k, def_cap in (("initial_email.body", email_body, "max_initial_email_words", 115), ("initial_dm_sms", dm_text, "max_dm_words", 60), ("followup_1", followup_1, "max_followup_words", 65), ("followup_2", followup_2, "max_followup_words", 65)):
         if (wc := _word_count(val)) > (cap := int(limits.get(cap_k, def_cap))):
             reasons.append(f"word_limit_exceeded:{name}:{wc}>{cap}")
+
+    eff_channel_mode = str(
+        channel_mode or raw_pitch.get("channel_mode") or ev.get("channel_mode")
+        or ("whatsapp_first" if str(ev.get("country_code") or "").strip().upper() == "IN" else "email_first")
+    ).strip().lower()
+    if dm_text:
+        if _DM_EMAIL_ADDR_RE.search(dm_text) or _DM_EMAIL_BOILERPLATE_RE.search(dm_text):
+            reasons.append("dm_email_leak_forbidden:initial_dm_sms")
+        elif eff_channel_mode == "whatsapp_first" and _WHATSAPP_EMAIL_REF_RE.search(dm_text):
+            reasons.append("whatsapp_mentions_email:initial_dm_sms")
 
     jargon_pats = [(t, p) for t in (cfg.get("jargon_tokens") or []) if (p := _compile_token_pattern(t))]
     device_pats = [(n, p) for n in (cfg.get("banned_device_platform_nouns") or []) if (p := _compile_token_pattern(n))]
     ai_phrases = [str(p).strip() for p in (cfg.get("banned_ai_phrases") or []) if str(p).strip()]
     contradictions = {str(c).strip() for c in (ev.get("forbidden_contradictions") or []) if str(c).strip()}
-    for name, val in slots:
+    check_items = list(slots) + [se for se in subj_entries if se[0] != "initial_email.subject"]
+    for name, val in check_items:
         if not val:
             continue
         low = val.lower()
@@ -368,11 +399,14 @@ def validate_and_clean_v4_pitch(pitch_dict: Dict[str, Any], evidence_packet: Dic
             reasons.append(f"raw_url_forbidden:{name}")
         if _PLACEHOLDER_RE.search(val):
             reasons.append(f"unresolved_placeholder:{name}")
+        if _PRICING_CLAIM_RE.search(val):
+            reasons.append(f"pricing_claim_forbidden:{name}")
         reasons.extend(
             f"{tag}:{name}" for code, pat, tag in (
                 ("no_online_booking", _NO_BOOKING_CLAIM_RE, "contradiction_no_online_booking"),
                 ("no_after_hours_capture", _NO_AFTER_HOURS_CLAIM_RE, "contradiction_no_after_hours_capture"),
                 ("reviews_claim", _REVIEWS_COUNT_CLAIM_RE, "contradiction_reviews_claim"),
+                ("reviews_claim", _RATING_CLAIM_RE, "contradiction_reviews_claim"),
             ) if code in contradictions and pat.search(val)
         )
     return {"valid": not reasons, "reasons": reasons, "cleaned_pitch": cleaned_pitch}
@@ -595,7 +629,8 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
         "- NEVER mention hardware, OS, browser, or platform nouns (iPhone, Safari, Google Maps, Android, Chrome, MacBook).\n"
         "- NEVER use AI cliché openers ('Hope this email finds you well', 'stumbled across', 'game-changer', 'elevate your online presence', 'boost your revenue', 'unlock your potential').\n"
         "- NEVER include http:// or https:// URLs or bracketed placeholders like [Name]; use plain-text domain only when needed.\n"
-        f"- Subject rules: transparent and honest (NEVER start with Re:, Fwd:, Fw:, Urgent:), strictly <= {max_subj} characters.\n"
+        "- NEVER quote fixed prices, dollar/rupee amounts, hourly/monthly rates, or upfront pricing estimates.\n"
+        f"- Subject rules: transparent and honest (NEVER start with Re:, Fwd:, Fw:, Urgent:), strictly <= {max_subj} characters. Provide 3 distinct subject_options matching the 3 honest styles: (1) visual_hook, (2) internal_note, (3) direct_curiosity.\n"
         f"- Length limits: initial_email_body <= {max_email} words; initial_dm_sms <= {max_dm} words; followup_1 <= {max_fu} words; followup_2 <= {max_fu} words.\n"
         f"- {dm_guidance}\n- followup_1 MUST introduce a SECOND verified detail from the findings (never 'just bumping this' or 'following up').\n"
         f"- followup_2 MUST be a calm 2-3 sentence zero-pressure closing loop.\n- Sign off emails cleanly as {sender}.\n\n"
@@ -626,16 +661,49 @@ def parse_v4_gemini_pitch_response(raw_text: Any, evidence_packet: Dict[str, Any
     subject, body, subject_options, dm_sms, followup_1, followup_2 = _extract_pitch_slots(parsed)
     if not (subject and body and dm_sms and followup_1 and followup_2):
         return None
+    if len(list(dict.fromkeys(o.strip().lower() for o in subject_options if str(o or "").strip()))) < 3:
+        return None
     diag = str(ev.get("opportunity_diagnosis") or "").strip() or "general"
     return {
         "approach_used": f"v4_{diag}_{_resolve_cta_style(ev, cfg, diag)}",
-        "initial_email": {"subject": subject, "subject_options": subject_options or [subject], "body": body},
+        "initial_email": {"subject": subject, "subject_options": subject_options[:3], "body": body},
         "initial_dm_sms": dm_sms, "followup_1": followup_1, "followup_2": followup_2,
     }
 
 
 _RR_LOCK = threading.Lock()
 _RR_OFFSET = 0
+_KEY_COOLDOWNS: Dict[str, Tuple[float, str]] = {}
+_KEY_RATE_LIMIT_COOLDOWN_SEC = 60.0
+_KEY_DEAD_COOLDOWN_SEC = 3600.0
+
+
+def reset_gemini_key_cooldowns() -> None:
+    """Clears cross-call Gemini API key cooldown state."""
+    with _RR_LOCK:
+        _KEY_COOLDOWNS.clear()
+
+
+def _cooldown_slot(api_key: str, model: Optional[str] = None) -> str:
+    return f"{model}::{api_key}" if model else api_key
+
+
+def _is_key_in_cooldown(api_key: str, model: Optional[str] = None) -> bool:
+    now = time.monotonic()
+    with _RR_LOCK:
+        for slot in (api_key, _cooldown_slot(api_key, model)) if model else (api_key,):
+            entry = _KEY_COOLDOWNS.get(slot)
+            if not entry:
+                continue
+            if now < entry[0]:
+                return True
+            _KEY_COOLDOWNS.pop(slot, None)
+        return False
+
+
+def _mark_key_cooldown(api_key: str, cooldown_sec: float, reason: str, model: Optional[str] = None) -> None:
+    with _RR_LOCK:
+        _KEY_COOLDOWNS[_cooldown_slot(api_key, model)] = (time.monotonic() + max(0.0, float(cooldown_sec)), reason)
 
 
 def _next_key_start_offset(num_keys: int) -> int:
@@ -669,12 +737,15 @@ def request_gemini_json(
     resolved_models = ([ovr_model] + [m for m in base_models if m != ovr_model]) if ovr_model else base_models
     payload_bytes = json.dumps({"contents": [{"parts": parts}], "generationConfig": {"temperature": temperature, "responseMimeType": "application/json"}}).encode("utf-8")
 
+    outreach_cfg = get_v4_outreach_cfg(config or {})
+    rl_cooldown = float(outreach_cfg.get("key_rate_limit_cooldown_sec", _KEY_RATE_LIMIT_COOLDOWN_SEC) or _KEY_RATE_LIMIT_COOLDOWN_SEC)
+    dead_cooldown = float(outreach_cfg.get("key_invalid_cooldown_sec", _KEY_DEAD_COOLDOWN_SEC) or _KEY_DEAD_COOLDOWN_SEC)
     dead_keys: Set[str] = set()
     last_error: Optional[str] = None
     for model in resolved_models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for api_key in rotated_keys:
-            if api_key in dead_keys:
+            if api_key in dead_keys or _is_key_in_cooldown(api_key, model=model):
                 continue
             req = urllib.request.Request(url, data=payload_bytes, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
             try:
@@ -686,6 +757,10 @@ def request_gemini_json(
                 last_error = _sanitize_secret_text(str(api_err), keys)
                 if api_err.is_key_error or api_err.status_code in (401, 403):
                     dead_keys.add(api_key)
+                    _mark_key_cooldown(api_key, dead_cooldown, f"http_{api_err.status_code}")
+                    continue
+                if api_err.status_code == 429:
+                    _mark_key_cooldown(api_key, rl_cooldown, "http_429", model=model)
                     continue
                 if api_err.status_code in (400, 404):
                     break
@@ -701,6 +776,9 @@ def request_gemini_json(
             except Exception as exc:
                 last_error, parsed_out = _sanitize_secret_text(str(exc), keys), None
             if parsed_out:
+                with _RR_LOCK:
+                    _KEY_COOLDOWNS.pop(api_key, None)
+                    _KEY_COOLDOWNS.pop(_cooldown_slot(api_key, model), None)
                 return parsed_out, model
             last_error = f"Empty or malformed response from {model}"
             logging.warning("%s received empty/malformed response from %s; cascading.", caller_label, model)
@@ -771,10 +849,10 @@ def generate_v4_outreach(
         elif (parsed_pitch := parse_v4_gemini_pitch_response(raw_text, evidence, config=config)) is None:
             fb_reasons.append("unparseable_json")
         else:
-            v_res = validate_and_clean_v4_pitch(parsed_pitch, evidence, config=config)
+            v_res = validate_and_clean_v4_pitch(parsed_pitch, evidence, config=config, channel_mode=gate["channel_mode"])
             if v_res["valid"]:
                 return _outreach_envelope(blocked=False, source="gemini_v4", meta=gate, pitch=v_res["cleaned_pitch"], model_used=model_used)
             fb_reasons.extend(v_res.get("reasons") or ["validation_failed"])
 
-    fb_res = validate_and_clean_v4_pitch(build_v4_fallback_pitch(evidence, channel_mode=gate["channel_mode"], config=config), evidence, config=config)
+    fb_res = validate_and_clean_v4_pitch(build_v4_fallback_pitch(evidence, channel_mode=gate["channel_mode"], config=config), evidence, config=config, channel_mode=gate["channel_mode"])
     return _outreach_envelope(blocked=False, source="deterministic_v4_fallback", meta=gate, pitch=fb_res["cleaned_pitch"], reasons=fb_reasons)

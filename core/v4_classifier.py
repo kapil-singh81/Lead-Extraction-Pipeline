@@ -16,11 +16,14 @@ if PROJECT_ROOT not in sys.path:
 
 from core import database
 
-QUARANTINE_CONFIDENCES: FrozenSet[str] = frozenset({"geo_or_waf_blocked", "bot_blocked", "blank_capture"})
+QUARANTINE_CONFIDENCES: FrozenSet[str] = frozenset({
+    "geo_or_waf_blocked", "bot_blocked", "blank_capture",
+    "ssl_warning", "parked_or_suspended", "parked", "timeout_or_dead",
+})
 DEFAULT_NON_BOT_EMAIL_PREFIXES: Tuple[str, ...] = (
     "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon", "postmaster", "bounce", "notifications", "automated",
 )
-EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{2,63}$")
+EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
 _NULL_TOKENS = frozenset({"none", "n/a", "null", "undefined", "unknown", "nan", "[]", "{}", "nil"})
 _BAD_EMAIL_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".css", ".js")
 _DEFAULT_PAIN_WEIGHTS: Dict[str, float] = {"visual": 0.35, "conversion": 0.35, "trust": 0.30}
@@ -72,6 +75,8 @@ def sanitize_email(val: Any) -> Optional[str]:
     if not (s := sanitize_text(val)):
         return None
     clean = s.lower()
+    if ".." in clean or clean.startswith(".") or "@." in clean:
+        return None
     return clean if (EMAIL_REGEX.match(clean) and not clean.endswith(_BAD_EMAIL_EXTS)) else None
 
 
@@ -220,12 +225,27 @@ def _unpack_lead_signals(lead: Optional[Dict[str, Any]], audit_dict: Optional[Di
     biz_blob = safe_parse_json_dict(ld.get("business_faults_json") or aud.get("business_faults_json"))
     as_d = lambda v: v if isinstance(v, dict) else {}
     raw_faults = biz_blob.get("faults")
+    raw_probe_errs: List[str] = []
+    for src in (aud.get("probe_errors"), conv_probe.get("probe_errors"), ld.get("probe_errors")):
+        if isinstance(src, list):
+            raw_probe_errs.extend(str(e).strip() for e in src if str(e or "").strip())
+    mob_shot = str(ld.get("screenshot_path") or aud.get("screenshot_path") or "").strip()
+    desk_shot = str((ld.get("desktop_screenshot_path") if "desktop_screenshot_path" in ld else aud.get("desktop_screenshot_path")) or "").strip()
     return {
         "lead": ld, "audit": aud, "audit_conf": str(ld.get("audit_confidence") or aud.get("audit_confidence") or "").strip().lower(),
+        "access_outcome": str(ld.get("access_outcome") or aud.get("access_outcome") or ld.get("gate0_outcome") or aud.get("gate0_outcome") or "").strip().lower(),
         "visual": visual, "overlay_obscured": bool(visual.get("overlay_obscured_capture") is True),
         "conv_probe": conv_probe, "biz_blob": biz_blob,
         "hygiene": as_d(biz_blob.get("visual_hygiene")), "proof": as_d(biz_blob.get("industry_proof")), "maps": as_d(biz_blob.get("maps_cross_check")),
         "fault_codes": {str(f["code"]) for f in (raw_faults if isinstance(raw_faults, list) else []) if isinstance(f, dict) and f.get("code")},
+        "probe_partial_failure": bool(aud.get("probe_partial_failure") or conv_probe.get("probe_partial_failure") or raw_probe_errs),
+        "vision_status": str(ld.get("vision_status") or aud.get("vision_status") or "").strip().lower(),
+        "vision_error": str(ld.get("vision_error") or aud.get("vision_error") or "").strip(),
+        "capture_partial_failure": bool(
+            aud.get("capture_partial_failure") or aud.get("mobile_capture_failed") or aud.get("desktop_capture_failed")
+            or (bool(mob_shot) and not desk_shot) or (bool(desk_shot) and not mob_shot)
+            or (isinstance(visual.get("images_analyzed"), int) and visual.get("images_analyzed") == 1)
+        ),
     }
 
 
@@ -289,12 +309,16 @@ def route_lead_lane(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = Non
 
     if bool(ld.get("is_chain") or aud.get("is_chain")) is True:
         return _res("lane_skip_modern_or_locked", "corporate_chain")
-    if audit_conf in as_set(v4_cfg.get("quarantine_confidences"), QUARANTINE_CONFIDENCES, lower=True) or (audit_conf == "" and bool(ld.get("is_bot_gated") or aud.get("is_bot_gated"))):
-        return _res("lane_quarantine_blocked", audit_conf or "legacy_bot_gated")
     website_url = str(ld.get("website_url") or "").strip()
-    broken_confs = as_set(v4_cfg.get("no_site_or_broken_confidences"), ("directory_or_social_only", "ssl_warning", "parked_or_suspended", "timeout_or_dead"), lower=True)
-    if audit_conf in broken_confs or not website_url or (audit_conf == "" and bool(ld.get("is_unreachable") or aud.get("is_unreachable"))):
-        return _res("lane_no_site_or_broken", audit_conf or ("no_website" if not website_url else "legacy_unreachable"))
+    eff_conf = audit_conf or str(sig.get("access_outcome") or "").strip().lower()
+    is_unreachable = bool(ld.get("is_unreachable") or aud.get("is_unreachable"))
+    if eff_conf in as_set(v4_cfg.get("quarantine_confidences"), QUARANTINE_CONFIDENCES, lower=True) or (
+        eff_conf == "" and (bool(ld.get("is_bot_gated") or aud.get("is_bot_gated")) or (bool(website_url) and is_unreachable))
+    ):
+        return _res("lane_quarantine_blocked", eff_conf or ("legacy_unreachable" if is_unreachable else "legacy_bot_gated"))
+    broken_confs = as_set(v4_cfg.get("no_site_or_broken_confidences"), ("directory_or_social_only",), lower=True)
+    if eff_conf in broken_confs or not website_url:
+        return _res("lane_no_site_or_broken", eff_conf or "no_website")
     if overlay_obscured and not has_high_conv_leak:
         return _res("lane_quarantine_blocked", "vision_overlay_obscured")
 
@@ -444,11 +468,16 @@ def determine_fault_confidence(lead: Dict[str, Any], audit_dict: Dict[str, Any],
     lane = lane_info if isinstance(lane_info, dict) else {}
     if lane.get("lead_lane") == "lane_quarantine_blocked":
         return "low_unverified"
-    has_clean_det = (sig["audit_conf"] == "clean") and (bool(sig["conv_probe"]) or bool(sig["biz_blob"]))
-    has_clean_vis = bool(sig["visual"]) and not lane.get("overlay_obscured_vision")
-    if has_clean_det and has_clean_vis:
+    probe_degraded = bool(sig.get("probe_partial_failure"))
+    vision_degraded = (sig.get("vision_status") == "failed") or bool(sig.get("vision_error"))
+    capture_degraded = bool(sig.get("capture_partial_failure"))
+    has_clean_det = (sig["audit_conf"] == "clean") and (bool(sig["conv_probe"]) or bool(sig["biz_blob"])) and not probe_degraded
+    has_clean_vis = bool(sig["visual"]) and not lane.get("overlay_obscured_vision") and not vision_degraded
+    if has_clean_det and has_clean_vis and not capture_degraded:
         return "high_verified"
-    return "medium_partial" if (has_clean_det or has_clean_vis or lane.get("lead_lane") == "lane_no_site_or_broken") else "low_unverified"
+    if has_clean_det or has_clean_vis or probe_degraded or capture_degraded or lane.get("lead_lane") == "lane_no_site_or_broken":
+        return "medium_partial"
+    return "low_unverified"
 
 
 def evaluate_v4_classification(lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -558,15 +587,66 @@ def reclassify_single_lead_v4(lead: Dict[str, Any], config: Dict[str, Any], db_p
     return res
 
 
-def reclassify_leads_v4_batch(leads: List[Dict[str, Any]], config: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, int]:
+_TERMINAL_CUTOFF_STATUSES = "('contacted', 'replied', 'bounced', 'opted_out', 'disqualified', 'won', 'closed_won', 'lost', 'closed_lost', 'deferred')"
+
+
+def persist_v4_top_n_partition(db_path: Optional[str], partition: Dict[str, List[Dict[str, Any]]]) -> None:
+    """Persists Option-B Top-N selection flags and statuses cleanly without dropping no-site or quarantined leads."""
+    conn = database.get_connection(db_path)
+    try:
+        with conn:
+            for lead in (partition.get("selected") or []):
+                if (lid := lead.get("id")) is not None:
+                    conn.execute(
+                        f"UPDATE leads SET is_top10_selected = 1, status = CASE WHEN LOWER(COALESCE(status, '')) IN {_TERMINAL_CUTOFF_STATUSES} THEN status ELSE 'outreach_ready' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (int(lid),),
+                    )
+            for lead in (partition.get("separate_outreach") or []) + (partition.get("quarantined") or []):
+                if (lid := lead.get("id")) is not None:
+                    conn.execute("UPDATE leads SET is_top10_selected = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (int(lid),))
+            for lead in (partition.get("deprioritized") or []):
+                if (lid := lead.get("id")) is not None:
+                    conn.execute(
+                        f"UPDATE leads SET is_top10_selected = 0, status = CASE WHEN LOWER(COALESCE(status, '')) IN {_TERMINAL_CUTOFF_STATUSES} THEN status ELSE 'deprioritized_cutoff' END, status_reason = COALESCE(NULLIF(TRIM(status_reason), ''), 'Did not clear Top-N cutoff'), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (int(lid),),
+                    )
+    finally:
+        conn.close()
+
+
+def _resolve_batch_top_n(config: Optional[Dict[str, Any]], db_path: Optional[str], leads: List[Dict[str, Any]], top_n: Optional[int]) -> Optional[int]:
+    if top_n is not None:
+        return int(top_n) if int(top_n) > 0 else None
+    cfg = config if isinstance(config, dict) else {}
+    v4_cfg = get_v4_classifier_cfg(cfg)
+    for source in (v4_cfg, cfg):
+        if "top_n_cutoff" in source:
+            raw = source.get("top_n_cutoff")
+            return int(raw) if raw is not None and int(raw) > 0 else None
+    orches = cfg.get("orchestrators") if isinstance(cfg.get("orchestrators"), dict) else {}
+    norm_parts = {p.lower() for p in os.path.normpath(str(db_path)).split(os.sep)} if db_path else set()
+    if "normal" in norm_parts and "test_30day" not in norm_parts and "top_n_cutoff" in (orches.get("normal") or {}):
+        raw = (orches.get("normal") or {}).get("top_n_cutoff")
+        return int(raw) if raw is not None and int(raw) > 0 else None
+    raw_30 = (orches.get("test_30day") or {}).get("top_n_cutoff", 10)
+    return int(raw_30) if raw_30 is not None and int(raw_30) > 0 else None
+
+
+def reclassify_leads_v4_batch(leads: List[Dict[str, Any]], config: Dict[str, Any], db_path: Optional[str] = None, top_n: Optional[int] = None) -> Dict[str, int]:
     counts: Dict[str, int] = {"total": 0, "lane_prime_rebuild": 0, "lane_conversion_fix": 0, "lane_no_site_or_broken": 0, "lane_skip_modern_or_locked": 0, "lane_quarantine_blocked": 0}
+    processed: List[Dict[str, Any]] = []
     for lead in (l for l in (leads or []) if isinstance(l, dict)):
         counts["total"] += 1
         try:
             if (lane := str(reclassify_single_lead_v4(lead, config, db_path=db_path).get("lead_lane") or "")) in counts:
                 counts[lane] += 1
+            processed.append(lead)
         except Exception as exc:
             logging.warning("v4 batch reclassification failed for lead #%s: %s", lead.get("id"), exc)
+    if processed and (cap := _resolve_batch_top_n(config, db_path, processed, top_n)) is not None:
+        partition = select_v4_top_n(processed, top_n=cap, config=config)
+        if db_path:
+            persist_v4_top_n_partition(db_path, partition)
     return counts
 
 

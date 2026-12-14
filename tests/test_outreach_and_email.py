@@ -3,7 +3,6 @@
 from datetime import date, timedelta
 import json
 import os
-import re
 from unittest.mock import patch
 import urllib.error
 
@@ -128,6 +127,7 @@ def test_grounded_copy_validator_all_9_diagnoses_and_parser(base_cfg):
 
 
 def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, monkeypatch):
+    v4_outreach.reset_gemini_key_cooldowns()
     # Model cascade: first model 503 -> second model returns clean JSON
     monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["fake-key-1", "fake-key-2"])
     seen_urls = []
@@ -237,3 +237,78 @@ def test_smtp_account_loading_validation_send_and_safety(tmp_path, fresh_db, bas
     database.log_outreach(lid, "email", outcome="sent", sender_account="kapil@agency.example", db_path=fresh_db, bypass_burst_dedup=True)
     r_cap = email_sender.send_plain_text_email(acct_live, "o@clinic.example", "S3", "B3", lead_id=lid, db_path=fresh_db, config=cap_cfg, allow_duplicate=True)
     assert r_cap["blocked"] is True and r_cap["block_reason"] == "daily_cap_reached"
+
+
+def test_outreach_validator_guards_gemini_cooldowns_and_sender_signature(base_cfg, monkeypatch):
+    # #29: upfront pricing guard, non-'reviews' rating brag, subject_options validation & 3-style parse, whatsapp_first email-mention guard
+    ev_low = v4_outreach.extract_v4_evidence_packet({
+        "business_name": "Jaipur Glow", "city": "Jaipur", "country_code": "IN",
+        "website_url": "https://jaipurglow.in", "clean_phone": "+919811012345",
+        "review_count": 12, "rating": 4.9, "lead_lane": "lane_prime_rebuild",
+        "opportunity_diagnosis": "luxury_perception_gap",
+    }, base_cfg)
+    bad_v411d = {
+        "initial_email": {
+            "subject": "Homepage concept for Jaipur Glow",
+            "subject_options": ["Homepage concept for Jaipur Glow", "Re: Quick question", "Opt 3"],
+            "body": "Your 4.9 star rating deserves better. Redesign starts at $500 /month.\n\nBest,\nKapil",
+        },
+        "initial_dm_sms": "Sent you an email to your inbox — reply to owner@agency.com.",
+        "followup_1": "Second verified note on jaipurglow.in homepage.",
+        "followup_2": "Zero-pressure closing note for Jaipur Glow.",
+    }
+    res_bad = v4_outreach.validate_and_clean_v4_pitch(bad_v411d, ev_low, base_cfg, channel_mode="whatsapp_first")
+    joined = " | ".join(res_bad["reasons"])
+    assert res_bad["valid"] is False
+    assert "pricing_claim_forbidden:initial_email.body" in joined
+    assert "contradiction_reviews_claim:initial_email.body" in joined
+    assert "banned_subject_prefix:initial_email.subject_options[1]:re:" in joined
+    assert "dm_email_leak_forbidden:initial_dm_sms" in joined
+
+    res_wa_email_ref = v4_outreach.validate_and_clean_v4_pitch({
+        "initial_email": {"subject": "Homepage concept for Jaipur Glow", "subject_options": ["Homepage concept for Jaipur Glow", "Quick idea for Jaipur Glow", "Jaipur Glow site note"], "body": "Hi team,\n\nI mocked up a homepage direction for jaipurglow.in. Want a look?\n\nBest,\nKapil"},
+        "initial_dm_sms": "Just dropped an email over to your team — want to look here?",
+        "followup_1": "One other detail on jaipurglow.in.",
+        "followup_2": "Happy to send anytime.",
+    }, ev_low, base_cfg, channel_mode="whatsapp_first")
+    assert "whatsapp_mentions_email:initial_dm_sms" in res_wa_email_ref["reasons"]
+
+    # Rejects single-item subject_options in Gemini parser
+    assert v4_outreach.parse_v4_gemini_pitch_response(json.dumps({
+        "subject": "Homepage concept for Jaipur Glow",
+        "subject_options": ["Homepage concept for Jaipur Glow"],
+        "initial_email_body": "Hi team,\n\nShort clean body.\n\nBest,\nKapil",
+        "initial_dm_sms": "Quick WhatsApp note.", "followup_1": "Detail two.", "followup_2": "Closing.",
+    }), ev_low, base_cfg) is None
+
+    # #30: cross-call cooldown skips 403/429 keys cleanly on subsequent calls
+    v4_outreach.reset_gemini_key_cooldowns()
+    calls_seq = []
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["bad-403", "rl-429", "good-key"])
+    monkeypatch.setattr(v4_outreach, "_RR_OFFSET", 0)
+
+    def fake_cooldown_urlopen(req, timeout=30):
+        model = req.full_url.split("/models/")[1].split(":")[0]
+        key = req.get_header("X-goog-api-key")
+        calls_seq.append((model, key))
+        if key == "bad-403":
+            raise urllib.error.HTTPError(req.full_url, 403, "Invalid", hdrs=None, fp=None)
+        if key == "rl-429" and model == "gemini-4-hydrogen":
+            raise urllib.error.HTTPError(req.full_url, 429, "Rate limit", hdrs=None, fp=None)
+        return FakeHTTPResponse(gemini_envelope({"ok": True}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_cooldown_urlopen)
+    out1, _ = v4_outreach.request_gemini_json([{"text": "hi"}], ["gemini-4-hydrogen"], config=base_cfg)
+    out2, _ = v4_outreach.request_gemini_json([{"text": "hi"}], ["gemini-4-hydrogen"], config=base_cfg)
+    assert out1 and out2
+    # Call 2 skips bad-403 & rl-429 without extra HTTP hits
+    assert [k for _, k in calls_seq] == ["bad-403", "rl-429", "good-key", "good-key"]
+    v4_outreach.reset_gemini_key_cooldowns()
+
+    # #31: configured sender_name replaces hardcoded 'Kapil' + canonical cap check
+    custom_cfg = {**base_cfg, "v4_outreach": {**base_cfg["v4_outreach"], "sender_name": "Rohan"}}
+    assert email_sender.append_email_signature("Quick body here.", config=custom_cfg) == "Quick body here.\n\nBest\nRohan"
+    assert email_sender.append_email_signature("Quick body here.\n\nBest,\nKapil", config=custom_cfg) == "Quick body here.\n\nBest\nRohan"
+    assert email_sender.get_daily_send_cap(base_cfg) == 40
+    assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 39}, config=base_cfg) is not None
+    assert email_sender.select_next_smtp_account([{"user": "a@x.com"}], {"a@x.com": 40}, config=base_cfg) is None

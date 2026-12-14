@@ -284,3 +284,33 @@ def test_db_dedup_us_india_insert_completeness_daily_queue_and_config_cache(tmp_
             with pytest.raises(sqlite3.OperationalError):
                 database._ensure_columns(conn.cursor(), "leads", (("bad col name", "TEXT DEFAULT ("),))
         assert "Migration failed adding column leads.bad col name" in caplog.text
+
+
+def test_operations_closed_deal_suppression_reply_sync_and_unified_cap(fresh_db, base_cfg):
+    from core import email_sender
+
+    # #27: Unified daily cap across config, v4_operations, and email_sender
+    assert base_cfg["v3_email_sender"]["max_daily_sends_per_account"] == base_cfg["v4_operations"]["daily_email_cap_per_sender"] == 40
+    assert email_sender.get_daily_send_cap(base_cfg) == 40
+
+    # Closed deal stages/statuses suppressed from due_today and check_send_safety
+    closed_due = database.insert_lead({"place_id": "op_won", "business_name": "Won Co", "status": "won"}, db_path=fresh_db)
+    database.update_lead_followup_state(closed_due, followup_stage=0, next_followup_due_at="2026-12-07", followup_channel="email", db_path=fresh_db)
+    stage_due = database.insert_lead({"place_id": "op_lost_stg", "business_name": "Lost Stage Co", "status": "contacted"}, db_path=fresh_db)
+    database.update_lead_followup_state(stage_due, followup_stage=1, next_followup_due_at="2026-12-07", followup_channel="email", db_path=fresh_db)
+    with database.get_connection(fresh_db) as conn:
+        conn.execute("UPDATE leads SET deal_stage = 'closed_lost' WHERE id = ?", (stage_due,))
+    assert v4_operations.get_followups_due_today(db_path=fresh_db, reference_date="2026-12-07", config=base_cfg) == []
+    assert v4_operations.check_send_safety({"status": "closed_won", "lead_lane": "lane_prime_rebuild"}, "s@a.com", config=base_cfg)["reason"] == "suppressed_closed_won"
+    assert v4_operations.check_send_safety({"status": "contacted", "deal_stage": "closed_lost", "lead_lane": "lane_prime_rebuild"}, "s@a.com", config=base_cfg)["reason"] == "suppressed_closed_lost"
+
+    # Replied event syncs leads.status = 'replied' + outreach_log without duplicates
+    rep_id = database.insert_lead({"place_id": "op_rep", "business_name": "Replied Co", "status": "contacted"}, db_path=fresh_db)
+    database.update_lead_followup_state(rep_id, followup_stage=1, next_followup_due_at="2026-12-09", followup_channel="email", db_path=fresh_db)
+    v4_operations.record_lead_outreach_event(rep_id, "replied", channel="email", config=base_cfg, db_path=fresh_db)
+    v4_operations.record_lead_outreach_event(rep_id, "replied", channel="email", config=base_cfg, db_path=fresh_db)
+    rep_row = database.get_lead_by_id(rep_id, db_path=fresh_db)
+    assert rep_row["status"] == "replied" and rep_row["suppression_reason"] == "replied" and rep_row["next_followup_due_at"] is None
+    with database.get_connection(fresh_db) as conn:
+        rep_logs = conn.execute("SELECT outcome, stage_snapshot FROM outreach_log WHERE lead_id = ?", (rep_id,)).fetchall()
+    assert len(rep_logs) == 1 and rep_logs[0]["outcome"] == "replied"

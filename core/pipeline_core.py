@@ -33,6 +33,8 @@ class JobSpec:
     orchestrator_mode: str = "normal"
     batch_id: Optional[str] = None
     query_candidates: Optional[List[str]] = None
+    geo_grid_mode: Optional[str] = None
+    use_profile: Optional[bool] = None
 
 
 def _run_coro_sync(coro_factory: Callable[[], Coroutine[Any, Any, T]]) -> T:
@@ -104,7 +106,14 @@ def build_job_effective_config(job_spec: JobSpec, base_config: Dict[str, Any]) -
     sc_cfg["default_phone_prefix"] = prefix_map.get(country_code, sc_cfg.get("default_phone_prefix", "+1"))
     if job_spec.city:
         sc_cfg["target_city"] = str(job_spec.city).strip()
+    if job_spec.geo_grid_mode:
+        sc_cfg.setdefault("geo_grid", {})["enabled"] = str(job_spec.geo_grid_mode).strip().lower()
+    if job_spec.use_profile is not None:
+        sc_cfg["use_profile"] = bool(job_spec.use_profile)
 
+    for reg_key, reg_spec in (workspaces.get_industries_registry(effective_cfg) or {}).items():
+        if isinstance(reg_spec, dict):
+            _sync_industry_weights(effective_cfg, reg_key, reg_spec)
     if job_spec.industry_key and isinstance(industry_spec, dict):
         _sync_industry_weights(effective_cfg, job_spec.industry_key, industry_spec)
     return effective_cfg, ws
@@ -137,13 +146,21 @@ def build_job_spec_from_industry(
         top_n_cutoff = int(raw_top) if raw_top is not None and int(raw_top) > 0 else None
 
     cfg_va_enabled = bool(((config or {}).get("v4_auditor") or {}).get("visual_audit", {}).get("enabled", True))
-    vision_enabled = bool(vision_enabled_override) if vision_enabled_override is not None else (bool(orch_cfg.get("vision_enabled", True)) and cfg_va_enabled)
+    resolved_ws = str(orch_cfg.get("workspace_id") or workspace_id or "").strip().lower()
+    is_t30_ws = (resolved_ws == "test_30day")
+    if is_t30_ws:
+        vision_enabled = True if vision_enabled_override is None else bool(vision_enabled_override)
+        geo_grid_mode: Optional[str] = "on"
+    else:
+        vision_enabled = bool(vision_enabled_override) if vision_enabled_override is not None else (bool(orch_cfg.get("vision_enabled", True)) and cfg_va_enabled)
+        geo_grid_mode = str(orch_cfg.get("geo_grid_enabled")).strip().lower() if orch_cfg.get("geo_grid_enabled") else None
     return JobSpec(
         workspace_id=workspace_id, query=_format_industry_query(spec.get("search_term") or "", city), extract_limit=extract_limit,
         industry_key=industry_key, city=str(city or "").strip() or None, country_code=str(spec.get("country_code") or "US").strip().upper() or "US",
         top_n_cutoff=top_n_cutoff, context_refresh_every=max(1, int(orch_cfg.get("context_refresh_every") or 25)),
         vision_enabled=vision_enabled, run_outreach_prep=True, dry_run=bool(dry_run),
         orchestrator_mode=str(orchestrator_mode or "normal").strip() or "normal",
+        geo_grid_mode=geo_grid_mode,
     )
 
 

@@ -33,10 +33,15 @@ def build_qa_menu_options(config: Optional[Dict[str, Any]] = None) -> List[Dict[
 
 def launch_dashboard_for_workspace(
     workspace_id: str, config: Optional[Dict[str, Any]] = None,
-    host: str = "127.0.0.1", port: int = 8000, open_browser: bool = True,
+    host: Optional[str] = None, port: Optional[int] = None, open_browser: bool = True,
 ) -> int:
     """Starts uvicorn dashboard scoped to workspace_id and waits until stopped."""
-    ws = workspaces.resolve_workspace(workspace_id, _resolve_qa_config(config))
+    cfg = _resolve_qa_config(config)
+    ws = workspaces.resolve_workspace(workspace_id, cfg)
+    mu_cfg = cfg.get("multi_user") if isinstance(cfg.get("multi_user"), dict) else {}
+    resolved_host = str(host or mu_cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
+    resolved_port = int(port or mu_cfg.get("port") or 8000)
+    browser_host = "127.0.0.1" if resolved_host == "0.0.0.0" else resolved_host
     env = {
         **os.environ,
         "LEAD_PIPELINE_WORKSPACE": ws["id"],
@@ -44,11 +49,11 @@ def launch_dashboard_for_workspace(
         "LEAD_PIPELINE_DB": ws["db_path"],
         "LEAD_PIPELINE_SCREENSHOTS_DIR": ws["screenshot_dir"],
     }
-    cmd = [sys.executable, "-m", "uvicorn", "dashboard:app", "--host", str(host), "--port", str(int(port))]
+    cmd = [sys.executable, "-m", "uvicorn", "dashboard:app", "--host", resolved_host, "--port", str(resolved_port)]
     proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env)
     timer: Optional[threading.Timer] = None
     if open_browser:
-        url = f"http://{host}:{int(port)}/?ws={urllib.parse.quote(ws['id'], safe='')}"
+        url = f"http://{browser_host}:{resolved_port}/?ws={urllib.parse.quote(ws['id'], safe='')}"
         timer = threading.Timer(1.2, lambda: webbrowser.open(url))
         timer.daemon = True
         timer.start()
@@ -72,17 +77,20 @@ def launch_dashboard_for_workspace(
 def run_qa_scrape_session(
     query: str, extract_limit: int, config: Optional[Dict[str, Any]] = None,
     industry_key: Optional[str] = None, city: Optional[str] = None, country_code: Optional[str] = None,
-    vision_enabled: Optional[bool] = None, dry_run: bool = False,
+    vision_enabled: Optional[bool] = None, geo_grid_mode: Optional[str] = None,
+    use_profile: Optional[bool] = None, target_workspace_id: Optional[str] = None, dry_run: bool = False,
     job_runner: Optional[Callable[..., Any]] = None, dashboard_launcher: Optional[Callable[..., Any]] = None,
 ) -> Dict[str, Any]:
-    """Runs Real-World QA scrape into a temp sandbox, launches dashboard, and cleans temp DB unless saved."""
+    """Runs Real-World QA scrape into a temp (or chosen saved) sandbox, launches dashboard, and cleans unsaved temp DB."""
     cfg = _resolve_qa_config(config)
     workspaces.sweep_stale_temp_sandboxes(cfg)
     orch_cfg = workspaces.get_orchestrator_cfg("real_world_qa", cfg)
-    temp_ws = workspaces.create_temp_sandbox(cfg)
-    workspaces.register_temp_sandbox_cleanup(temp_ws["id"], cfg)
+    is_temp_sandbox = not str(target_workspace_id or "").strip()
+    target_ws = workspaces.create_temp_sandbox(cfg) if is_temp_sandbox else workspaces.resolve_workspace(str(target_workspace_id), cfg)
+    if is_temp_sandbox:
+        workspaces.register_temp_sandbox_cleanup(target_ws["id"], cfg)
     job_spec = pipeline_core.JobSpec(
-        workspace_id=temp_ws["id"],
+        workspace_id=target_ws["id"],
         query=str(query or "").strip(),
         extract_limit=max(1, int(extract_limit)),
         industry_key=industry_key, city=city, country_code=country_code,
@@ -90,20 +98,24 @@ def run_qa_scrape_session(
         context_refresh_every=max(1, int(orch_cfg.get("context_refresh_every", 25) or 25)),
         vision_enabled=bool(orch_cfg.get("vision_enabled", True)) if vision_enabled is None else bool(vision_enabled),
         run_outreach_prep=True, dry_run=bool(dry_run), orchestrator_mode="real_world_qa",
+        geo_grid_mode=geo_grid_mode, use_profile=use_profile,
     )
     job_result = None
     try:
         job_result = (job_runner or pipeline_core.run_extraction_job)(job_spec, cfg)
         if not dry_run:
-            (dashboard_launcher or launch_dashboard_for_workspace)(temp_ws["id"], cfg)
+            (dashboard_launcher or launch_dashboard_for_workspace)(target_ws["id"], cfg)
     finally:
-        if os.path.exists(temp_ws["db_path"]):
-            temp_cleaned_up = bool(workspaces.cleanup_temp_sandbox(temp_ws["id"], cfg).get("deleted"))
-            saved_during_session = False
+        if is_temp_sandbox:
+            if os.path.exists(target_ws["db_path"]):
+                temp_cleaned_up = bool(workspaces.cleanup_temp_sandbox(target_ws["id"], cfg).get("deleted"))
+                saved_during_session = False
+            else:
+                temp_cleaned_up, saved_during_session = False, True
+            workspaces.unregister_temp_sandbox_cleanup(target_ws["id"])
         else:
             temp_cleaned_up, saved_during_session = False, True
-        workspaces.unregister_temp_sandbox_cleanup(temp_ws["id"])
-    return {"workspace_id": temp_ws["id"], "job_result": job_result, "temp_cleaned_up": temp_cleaned_up, "saved_during_session": saved_during_session}
+    return {"workspace_id": target_ws["id"], "job_result": job_result, "temp_cleaned_up": temp_cleaned_up, "saved_during_session": saved_during_session}
 
 
 def _safe_input(input_fn: Callable[[str], str], prompt: str) -> str:
@@ -123,13 +135,24 @@ def _parse_positive_limit(raw_val: str, default_limit: int) -> int:
     return val
 
 
-def _parse_vision_toggle(raw_val: str, default_enabled: bool) -> bool:
+def _parse_bool_toggle(raw_val: str, default_enabled: bool) -> bool:
     text = str(raw_val or "").strip().lower()
     if text in {"n", "no", "false", "0", "off"}:
         return False
     if text in {"y", "yes", "true", "1", "on"}:
         return True
     return bool(default_enabled)
+
+
+def _parse_geo_grid_mode(raw_val: str, default_mode: str = "auto") -> str:
+    text = str(raw_val or "").strip().lower()
+    if text in {"on", "y", "yes", "true", "1"}:
+        return "on"
+    if text in {"off", "n", "no", "false", "0"}:
+        return "off"
+    if text in {"auto", "a"}:
+        return "auto"
+    return str(default_mode or "auto").strip().lower() or "auto"
 
 
 def run_qa_interactive(
@@ -157,9 +180,13 @@ def run_qa_interactive(
         print_fn(f"[ERROR] Invalid QA selection: '{choice}'")
         return {"action": "invalid", "choice": choice}
 
+    target_saved_ws_id: Optional[str] = None
     if selected["action"] == "open_saved":
-        exit_code = (dashboard_launcher or launch_dashboard_for_workspace)(selected["workspace_id"], cfg)
-        return {"action": "open_saved", "workspace_id": selected["workspace_id"], "exit_code": int(exit_code or 0)}
+        saved_mode = _safe_input(input_fn, f"Saved DB '{selected['workspace_id']}': [O]pen dashboard or [S]crape new leads into it? [O/s]: ").lower()
+        if saved_mode not in {"s", "scrape"}:
+            exit_code = (dashboard_launcher or launch_dashboard_for_workspace)(selected["workspace_id"], cfg)
+            return {"action": "open_saved", "workspace_id": selected["workspace_id"], "exit_code": int(exit_code or 0)}
+        target_saved_ws_id = selected["workspace_id"]
 
     registry = workspaces.get_industries_registry(cfg)
     raw_query = _safe_input(input_fn, "Enter search query (or industry key from config): ")
@@ -176,6 +203,12 @@ def run_qa_interactive(
         city = _safe_input(input_fn, f"Enter target city for '{industry_key}': ") or ((spec.get("cities") or [""])[0])
         search_term = str(spec.get("search_term") or "").strip()
         query_str = f"{search_term} {city}".strip() if city.lower() not in search_term.lower() else search_term
+    else:
+        city = _safe_input(input_fn, "Target city (optional, Enter to skip): ") or None
+        raw_cc = _safe_input(input_fn, "Target country code [US]: ").upper()
+        country_code = raw_cc or str((cfg.get("app") or {}).get("target_country") or "US").strip().upper() or "US"
+        if city and city.lower() not in raw_query.lower():
+            query_str = f"{raw_query} {city}".strip()
 
     default_limit = max(1, int(orch_cfg.get("default_extract_limit", 10) or 10))
     while True:
@@ -186,16 +219,28 @@ def run_qa_interactive(
             print_fn("[WARN] Please enter a valid positive integer.")
 
     default_vision = bool(orch_cfg.get("vision_enabled", True))
-    vision_enabled = _parse_vision_toggle(
+    vision_enabled = _parse_bool_toggle(
         _safe_input(input_fn, "Run Gemini Vision audit? [Y/n]: " if default_vision else "Run Gemini Vision audit? [y/N]: "),
         default_vision,
+    )
+    default_grid = str(((cfg.get("scraper_c1") or {}).get("geo_grid") or {}).get("enabled") or "auto").strip().lower() or "auto"
+    geo_grid_mode = _parse_geo_grid_mode(
+        _safe_input(input_fn, f"Use Geo-Grid? [auto/on/off or Y/N, default: {default_grid}]: "),
+        default_grid,
+    )
+    default_profile = bool((cfg.get("scraper_c1") or {}).get("use_profile", True))
+    use_profile = _parse_bool_toggle(
+        _safe_input(input_fn, "Use Chrome profile? [Y/n]: " if default_profile else "Use Chrome profile? [y/N]: "),
+        default_profile,
     )
     session_res = run_qa_scrape_session(
         query=query_str, extract_limit=extract_limit, config=cfg,
         industry_key=industry_key, city=city, country_code=country_code,
-        vision_enabled=vision_enabled, job_runner=job_runner, dashboard_launcher=dashboard_launcher,
+        vision_enabled=vision_enabled, geo_grid_mode=geo_grid_mode,
+        use_profile=use_profile, target_workspace_id=target_saved_ws_id,
+        job_runner=job_runner, dashboard_launcher=dashboard_launcher,
     )
-    return {"action": "scrape_temp", **session_res}
+    return {"action": "scrape_saved" if target_saved_ws_id else "scrape_temp", **session_res}
 
 
 if __name__ == "__main__":

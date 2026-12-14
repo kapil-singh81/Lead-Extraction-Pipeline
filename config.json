@@ -1,6 +1,6 @@
 {
   "multi_user": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8000,
     "send_lock_ttl_sec": 90
   },

@@ -2,7 +2,11 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
+import threading
+import urllib.parse
+import webbrowser
 from typing import Any, Callable, Dict, Optional
 
 from core import database, pipeline_core, workspaces
@@ -30,6 +34,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--industry", type=str, default=None, help="Optional industry_key from config.json['industries']")
     parser.add_argument("--dry-run", action="store_true", help="Validate JobSpec without modifying the database")
     parser.add_argument("--no-vision", action="store_true", help="Disable Gemini Vision audit for this run")
+    parser.add_argument("--no-dashboard", action="store_true", help="Do not automatically launch Unified Dashboard after completion")
     return parser.parse_args()
 
 
@@ -78,6 +83,42 @@ def run_normal_extraction(
     return (job_runner or pipeline_core.run_extraction_job)(job_spec, cfg)
 
 
+def launch_normal_dashboard(config: Optional[Dict[str, Any]] = None, workspace_id: str = "normal") -> int:
+    """Starts the Unified Dashboard scoped to the normal workspace and opens it in the browser."""
+    cfg = config if isinstance(config, dict) else (database.get_default_config() or {})
+    ws = workspaces.resolve_workspace(workspace_id, cfg)
+    mu_cfg = cfg.get("multi_user") if isinstance(cfg.get("multi_user"), dict) else {}
+    host = str(os.environ.get("DASHBOARD_HOST") or mu_cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
+    port = int(os.environ.get("DASHBOARD_PORT") or mu_cfg.get("port") or 8000)
+    browser_host = "127.0.0.1" if host == "0.0.0.0" else host
+    env = {
+        **os.environ,
+        "LEAD_PIPELINE_WORKSPACE": ws["id"],
+        "LEAD_PIPELINE_DB_PATH": ws["db_path"],
+        "LEAD_PIPELINE_DB": ws["db_path"],
+        "LEAD_PIPELINE_SCREENSHOTS_DIR": ws["screenshot_dir"],
+    }
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "dashboard:app", "--host", host, "--port", str(port)], cwd=PROJECT_ROOT, env=env)
+    url = f"http://{browser_host}:{port}/?ws={urllib.parse.quote(ws['id'], safe='')}"
+    timer = threading.Timer(1.2, lambda: webbrowser.open(url))
+    timer.daemon = True
+    timer.start()
+    try:
+        return int(proc.wait() or 0)
+    except KeyboardInterrupt:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return 0
+    finally:
+        timer.cancel()
+
+
 def main() -> None:
     args = parse_arguments()
     config_path = args.config if (os.path.isabs(args.config) or os.path.exists(args.config)) else os.path.join(PROJECT_ROOT, args.config)
@@ -105,9 +146,15 @@ def main() -> None:
         print(
             f"\n[DONE] ws={res.get('workspace_id', 'normal')} status={res.get('status', 'completed')} "
             f"scraped={res.get('scraped_count', 0)} audited={res.get('audited_count', 0)} "
-            f"vision={res.get('vision_audited_count', 0)} outreach={res.get('outreach_prepared_count', 0)}"
-            "\nLaunch dashboard: uvicorn dashboard:app --host 127.0.0.1 --port 8000\n"
+            f"vision={res.get('vision_audited_count', 0)} outreach={res.get('outreach_prepared_count', 0)}\n"
         )
+        if (
+            not getattr(args, "dry_run", False)
+            and not getattr(args, "no_dashboard", False)
+            and str(res.get("status") or "") != "dry_run"
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            launch_normal_dashboard(cfg, workspace_id=str(res.get("workspace_id") or "normal"))
     except KeyboardInterrupt:
         logging.warning("Pipeline execution interrupted by user. Exiting cleanly.")
     except Exception as e:

@@ -10,6 +10,7 @@ import csv
 import zipfile
 import logging
 import argparse
+from datetime import datetime, timezone
 import urllib.request
 from typing import Optional, List, Tuple
 
@@ -22,6 +23,7 @@ from core import database, v4_preflight
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 NANPA_URL = "https://reports.nanpa.com/public/CoCodeAssignment_Utilized_AllStates_Public.zip"
+DEFAULT_NANPA_MAX_AGE_DAYS = 30
 
 
 def classify_line_type(use_val: str) -> str:
@@ -204,7 +206,41 @@ def parse_nanpa_stream(text_stream) -> List[Tuple[str, str, str]]:
     return records
 
 
-def seed_prefixes(db_path: Optional[str] = None, force: bool = False) -> bool:
+def _ensure_seed_metadata_table(cursor) -> None:
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS seed_metadata (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);"
+    )
+
+
+def _is_nanpa_cache_stale(conn, db_path: str, max_age_days: int) -> Tuple[bool, Optional[str]]:
+    """Checks age of cached NANPA table using seed_metadata timestamp or DB mtime fallback."""
+    cap_days = max(0, int(max_age_days))
+    now_utc = datetime.now(timezone.utc)
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='seed_metadata'"
+    ).fetchone()
+    if has_meta:
+        row = conn.execute("SELECT value FROM seed_metadata WHERE key = 'nanpa_last_seeded_at'").fetchone()
+        if row and row[0]:
+            try:
+                seeded_dt = datetime.fromisoformat(str(row[0]).strip().replace("Z", "+00:00"))
+                if seeded_dt.tzinfo is None:
+                    seeded_dt = seeded_dt.replace(tzinfo=timezone.utc)
+                age_days = (now_utc - seeded_dt.astimezone(timezone.utc)).total_seconds() / 86400.0
+                return age_days >= cap_days, str(row[0])
+            except Exception:
+                return True, str(row[0])
+    if db_path and os.path.isfile(db_path):
+        try:
+            mtime_dt = datetime.fromtimestamp(os.stat(db_path).st_mtime, tz=timezone.utc)
+            age_days = (now_utc - mtime_dt).total_seconds() / 86400.0
+            return age_days >= cap_days, mtime_dt.isoformat()
+        except OSError:
+            pass
+    return False, None
+
+
+def seed_prefixes(db_path: Optional[str] = None, force: bool = False, max_age_days: int = DEFAULT_NANPA_MAX_AGE_DAYS) -> bool:
     if db_path is None:
         cfg = database.get_default_config()
         db_path = cfg.get("app", {}).get("db_path", "data/lead_pipeline.db")
@@ -219,9 +255,12 @@ def seed_prefixes(db_path: Optional[str] = None, force: bool = False) -> bool:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM phone_prefixes;")
             existing_count = cursor.fetchone()[0]
-            if existing_count > 50000 and not force:
-                logging.info(f"phone_prefixes table already seeded ({existing_count:,} records). Skipping download.")
+            stale, last_ts = _is_nanpa_cache_stale(conn, db_path, max_age_days)
+            if existing_count > 50000 and not force and not stale:
+                logging.info(f"phone_prefixes table already fresh ({existing_count:,} records, last_seeded={last_ts}). Skipping download.")
                 return True
+            if existing_count > 50000 and not force and stale:
+                logging.info(f"phone_prefixes table is stale ({existing_count:,} records, last_seeded={last_ts}); refreshing.")
         finally:
             conn.close()
     except Exception as e:
@@ -257,15 +296,29 @@ def seed_prefixes(db_path: Optional[str] = None, force: bool = False) -> bool:
         logging.error("NANPA seeding failed: no valid records found in extracted archive.")
         return False
 
-    logging.info(f"Inserting {len(records):,} prefix mappings into SQLite...")
+    logging.info(f"Inserting {len(records):,} prefix mappings into SQLite and pruning retired prefixes...")
     try:
         conn = database.get_connection(db_path)
         try:
             with conn:
                 cursor = conn.cursor()
+                _ensure_seed_metadata_table(cursor)
+                cursor.execute("CREATE TEMP TABLE _fresh_nanpa_prefixes (npa TEXT NOT NULL, nxx TEXT NOT NULL, PRIMARY KEY (npa, nxx));")
+                cursor.executemany(
+                    "INSERT OR IGNORE INTO _fresh_nanpa_prefixes (npa, nxx) VALUES (?, ?);",
+                    [(r[0], r[1]) for r in records],
+                )
+                cursor.execute(
+                    "DELETE FROM phone_prefixes WHERE NOT EXISTS (SELECT 1 FROM _fresh_nanpa_prefixes f WHERE f.npa = phone_prefixes.npa AND f.nxx = phone_prefixes.nxx);"
+                )
                 cursor.executemany(
                     "INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?);",
-                    records
+                    records,
+                )
+                seeded_now = datetime.now(timezone.utc).isoformat()
+                cursor.execute(
+                    "INSERT OR REPLACE INTO seed_metadata (key, value, updated_at) VALUES ('nanpa_last_seeded_at', ?, ?);",
+                    (seeded_now, seeded_now),
                 )
         finally:
             conn.close()
@@ -280,7 +333,8 @@ def seed_prefixes(db_path: Optional[str] = None, force: bool = False) -> bool:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Download and seed FCC/NANPA phone prefix database.")
     parser.add_argument("--db-path", dest="db_path", default=None, help="Path to SQLite database file.")
-    parser.add_argument("--force", action="store_true", help="Force re-download and re-seed even if table has >50k records.")
+    parser.add_argument("--force", action="store_true", help="Force re-download and re-seed regardless of cache age.")
+    parser.add_argument("--max-age-days", type=int, default=DEFAULT_NANPA_MAX_AGE_DAYS, help="Maximum NANPA cache age in days before auto-refresh.")
     args = parser.parse_args()
-    success = seed_prefixes(db_path=args.db_path, force=args.force)
+    success = seed_prefixes(db_path=args.db_path, force=args.force, max_age_days=args.max_age_days)
     sys.exit(0 if success else 1)

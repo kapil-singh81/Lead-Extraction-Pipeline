@@ -193,13 +193,13 @@ def run_health_checks(
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
                 pw_ok = bool(p.chromium.executable_path and Path(p.chromium.executable_path).exists())
-            print(f"[PW]   Playwright Chromium binary                  : {'OK' if pw_ok else 'Missing (run Setup [1])'}")
+            print(f"[PW]   Playwright Chromium binary                  : {'OK' if pw_ok else 'Missing (run Option [9])'}")
         except Exception as exc:
             print(f"[PW]   Playwright Chromium check                   : WARN ({exc})")
 
     data_dir, backups_dir = db_file.parent, db_file.parent / "backups"
     nanpa_script_ok = (PROJECT_ROOT / "scripts" / "seed_nanpa.py").is_file()
-    print(f"[ENV]  .env file                                   : {'OK' if env_file.is_file() else 'Missing (run Option [1] or Option [5])'}")
+    print(f"[ENV]  .env file                                   : {'OK' if env_file.is_file() else 'Missing (run Option [9] or Option [5])'}")
     print(f"[DIR]  Data / Screenshots / Backups                : data={'OK' if data_dir.is_dir() else 'Missing'} shots={'OK' if shots_dir.is_dir() else 'Missing'} backups={'OK' if backups_dir.is_dir() else 'WARN'}")
 
     db_ok = wal_ok = nanpa_ok = False
@@ -225,9 +225,9 @@ def run_health_checks(
             elif nanpa_ok:
                 print(f"[NANPA] Offline Phone Prefix Directory             : OK ({nanpa_n:,} prefixes; Mobile={nanpa_mobile_n:,})")
             elif nanpa_n > 0:
-                print(f"[NANPA] Offline Phone Prefix Directory             : WARN / Incomplete ({nanpa_n:,} rows, Mobile={nanpa_mobile_n:,} — run Option [1] to repair)")
+                print(f"[NANPA] Offline Phone Prefix Directory             : WARN / Incomplete ({nanpa_n:,} rows, Mobile={nanpa_mobile_n:,} — run Option [9] to repair)")
             else:
-                print("[NANPA] Offline Phone Prefix Directory             : Missing / Not Downloaded (0 rows — run Option [1] to install)")
+                print("[NANPA] Offline Phone Prefix Directory             : Missing / Not Downloaded (0 rows — run Option [9] to install)")
             print(f"[DB]   Schema Columns                              : v3={'OK' if v3_ok else 'Missing'} | v4={'OK' if v4_ok else 'Missing (' + ', '.join(missing_v4[:4]) + ')'}")
             if any(m in str(db_file.resolve()).lower() for m in v4_preflight._CLOUD_SYNC_MARKERS):
                 print("[DB]   Cloud-Sync Path Notice                      : WARN (DB is inside a cloud-synced folder)")
@@ -240,8 +240,8 @@ def run_health_checks(
             if conn is not None:
                 conn.close()
     else:
-        print(f"[DB]   {db_raw} : Not initialized yet (run Setup [1])")
-        print("[NANPA] Offline Phone Prefix Directory             : Missing (DB not initialized — run Option [1] to install)")
+        print(f"[DB]   {db_raw} : Not initialized yet (run Option [9])")
+        print("[NANPA] Offline Phone Prefix Directory             : Missing (DB not initialized — run Option [9] to install)")
 
     print("\n--- Gemini AI Studio API Keys ---")
     keys = v4_outreach.load_gemini_api_keys(cfg)
@@ -270,7 +270,7 @@ def run_health_checks(
             critical_failures += 1
 
     if not pw_ok or not db_ok or not nanpa_ok or not shots_dir.is_dir() or not env_file.is_file():
-        print("\n[FIX] Missing components detected — run Option [1] / Option [9] to install or repair.")
+        print("\n[FIX] Missing components detected — run Option [9] to install or repair.")
     print(f"\nHEALTH SUMMARY: {'ALL CHECKS PASSED' if critical_failures == 0 else f'{critical_failures} CHECK(S) FAILED'}")
     return {
         "critical_failures": critical_failures, "pkg_ok": pkg_ok, "playwright_ok": pw_ok,

@@ -27,7 +27,21 @@ REQUIRED_V4_COLUMNS: Tuple[str, ...] = (
     "followup_stage", "next_followup_due_at", "suppression_reason", "followup_channel",
 )
 _CLOUD_SYNC_MARKERS = ("onedrive", "dropbox", "google drive", "icloud")
-_BACKUP_NAME_RE = re.compile(r"^lead_pipeline_\d{8}_\d{6}(?:_\d+)?\.db$")
+_BACKUP_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+_\d{8}_\d{6}(?:_\d+){0,2}\.db$")
+
+
+def _backup_prefix_for_db(source_path: str, config: Optional[Dict[str, Any]] = None) -> str:
+    """Derives canonical workspace/DB backup prefix so backups never collide across workspaces."""
+    norm_src = os.path.realpath(source_path) if source_path != ":memory:" else ":memory:"
+    cfg_ws = ((config or {}).get("workspaces") or {}).get("named") if isinstance(config, dict) else {}
+    if isinstance(cfg_ws, dict):
+        for ws_id, entry in cfg_ws.items():
+            if isinstance(entry, dict) and entry.get("db_path"):
+                if resolve_repo_path(entry["db_path"], "") == norm_src:
+                    if safe_ws := re.sub(r"[^a-zA-Z0-9_-]+", "_", str(ws_id)).strip("_").lower():
+                        return safe_ws
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", os.path.splitext(os.path.basename(source_path))[0]).strip("_").lower()
+    return stem or "lead_pipeline"
 
 
 def get_v4_hardening_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -57,14 +71,15 @@ def _resolve_source_db_path(db_path: Optional[str], config: Optional[Dict[str, A
     return resolve_repo_path(cfg_db, "data/lead_pipeline.db")
 
 
-def _list_backup_files(target_dir: str) -> List[str]:
-    """Lists lead_pipeline_*.db snapshots sorted newest-first by (mtime, filename)."""
+def _list_backup_files(target_dir: str, prefix: Optional[str] = None) -> List[str]:
+    """Lists rolling backup snapshots (optionally scoped to one workspace/DB prefix) sorted newest-first."""
     if not target_dir or not os.path.isdir(target_dir):
         return []
+    pat = re.compile(rf"^{re.escape(prefix)}_\d{{8}}_\d{{6}}(?:_\d+){{0,2}}\.db$") if prefix else _BACKUP_NAME_RE
     entries: List[Tuple[float, str, str]] = []
     for name in os.listdir(target_dir):
         full_path = os.path.join(target_dir, name)
-        if _BACKUP_NAME_RE.match(name) and os.path.isfile(full_path):
+        if pat.match(name) and os.path.isfile(full_path):
             try:
                 mtime = float(os.stat(full_path).st_mtime)
             except OSError:
@@ -99,7 +114,8 @@ def create_rolling_sqlite_backup(
 
     target_dir = resolve_repo_path(backup_dir if backup_dir is not None else cfg.get("backup_dir"), "data/backups")
     os.makedirs(target_dir, exist_ok=True)
-    existing = _list_backup_files(target_dir)
+    prefix = _backup_prefix_for_db(source_path, config)
+    existing = _list_backup_files(target_dir, prefix=prefix)
     current_utc = _normalize_utc(now)
 
     eff_interval = float(cfg.get("backup_min_interval_hours", 20) if min_interval_hours is None else min_interval_hours)
@@ -108,12 +124,12 @@ def create_rolling_sqlite_backup(
         if (current_utc - latest_mtime).total_seconds() / 3600.0 < eff_interval:
             return _backup_res(False, "recent_backup_exists", existing[0], len(existing))
 
-    final_path = os.path.join(target_dir, f"lead_pipeline_{current_utc.strftime('%Y%m%d_%H%M%S')}.db")
+    final_path = os.path.join(target_dir, f"{prefix}_{current_utc.strftime('%Y%m%d_%H%M%S')}.db")
     if os.path.exists(final_path):
         micro = current_utc.strftime("%Y%m%d_%H%M%S_%f")
-        final_path, counter = os.path.join(target_dir, f"lead_pipeline_{micro}.db"), 1
+        final_path, counter = os.path.join(target_dir, f"{prefix}_{micro}.db"), 1
         while os.path.exists(final_path):
-            final_path = os.path.join(target_dir, f"lead_pipeline_{micro}_{counter}.db")
+            final_path = os.path.join(target_dir, f"{prefix}_{micro}_{counter}.db")
             counter += 1
 
     tmp_path = final_path + ".tmp"
@@ -141,7 +157,7 @@ def create_rolling_sqlite_backup(
             pass
 
     eff_keep = max(1, int(cfg.get("backup_keep_last", 7) if keep_last is None else keep_last))
-    all_backups = _list_backup_files(target_dir)
+    all_backups = _list_backup_files(target_dir, prefix=prefix)
     pruned_files: List[str] = []
     for old_path in all_backups[eff_keep:]:
         try:
@@ -198,6 +214,7 @@ def run_v4_preflight(
         errors.append("Core browser runtime playwright is not installed.")
 
     source_path = _resolve_source_db_path(db_path, config)
+    target_backup_dir = resolve_repo_path(backup_dir if backup_dir is not None else cfg.get("backup_dir"), "data/backups")
     try:
         db_info = _inspect_database_readonly(source_path)
     except Exception as exc:
@@ -220,7 +237,39 @@ def run_v4_preflight(
         db_info["cloud_sync_path_warning"] = True
         warnings.append("SQLite database path is located inside a cloud-synced directory; move DB to a local non-synced path to avoid WAL lock contention.")
 
-    cfg_dict = config if isinstance(config, dict) else {}
+    cfg_dict = config if isinstance(config, dict) else (database.get_default_config() or {})
+    workspaces_info: Dict[str, Any] = {}
+    named_ws = ((cfg_dict.get("workspaces") or {}).get("named") or {}) if isinstance(cfg_dict.get("workspaces"), dict) else {}
+    live_targets: Dict[str, str] = {}
+    for ws_id in ("normal", "test_30day"):
+        entry = named_ws.get(ws_id) if isinstance(named_ws, dict) else None
+        if isinstance(entry, dict) and entry.get("db_path"):
+            live_targets[ws_id] = resolve_repo_path(entry["db_path"], "data/lead_pipeline.db")
+        elif ws_id == "normal" and isinstance(cfg_dict.get("app"), dict) and cfg_dict["app"].get("db_path"):
+            live_targets["normal"] = resolve_repo_path(cfg_dict["app"]["db_path"], "data/lead_pipeline.db")
+
+    src_real = os.path.realpath(source_path) if source_path != ":memory:" else ":memory:"
+    for ws_id, ws_db in live_targets.items():
+        if os.path.realpath(ws_db) == src_real:
+            ws_info = dict(db_info)
+        else:
+            try:
+                ws_info = _inspect_database_readonly(ws_db)
+            except Exception as exc:
+                ws_info = {"path": ws_db, "exists": os.path.isfile(ws_db), "journal_mode": None, "missing_v4_columns": list(REQUIRED_V4_COLUMNS), "cloud_sync_path_warning": False}
+                errors.append(f"[{ws_id}] Database preflight inspection failed: {exc}")
+            if ws_info["exists"]:
+                if ws_info["journal_mode"] != "wal":
+                    warnings.append(f"[{ws_id}] SQLite journal_mode is '{ws_info['journal_mode']}' instead of 'wal'.")
+                if ws_info["missing_v4_columns"]:
+                    errors.append(f"[{ws_id}] Missing required v4 columns in leads table: " + ", ".join(ws_info["missing_v4_columns"]))
+                if bool(cfg.get("warn_cloud_sync_path", True)) and any(m in str(ws_info["path"]).lower() for m in _CLOUD_SYNC_MARKERS):
+                    ws_info["cloud_sync_path_warning"] = True
+                    warnings.append(f"[{ws_id}] SQLite database path is located inside a cloud-synced directory; move DB to a local non-synced path to avoid WAL lock contention.")
+        ws_backups = _list_backup_files(target_backup_dir, prefix=_backup_prefix_for_db(ws_db, cfg_dict))
+        ws_info["backup"] = {"count": len(ws_backups), "latest": ws_backups[0] if ws_backups else None}
+        workspaces_info[ws_id] = ws_info
+
     config_blocks = {
         name: {"present": isinstance(cfg_dict.get(name), dict), "enabled": bool((cfg_dict.get(name) or {}).get("enabled", True)) if isinstance(cfg_dict.get(name), dict) else False}
         for name in ("v4_auditor", "v4_classifier", "v4_outreach", "v4_contact_enrichment", "v4_operations", "v4_hardening")
@@ -233,8 +282,7 @@ def run_v4_preflight(
     if configured_count == 0:
         warnings.append("No Gemini API keys configured in environment variables.")
 
-    target_backup_dir = resolve_repo_path(backup_dir if backup_dir is not None else cfg.get("backup_dir"), "data/backups")
-    existing_backups = _list_backup_files(target_backup_dir)
+    existing_backups = _list_backup_files(target_backup_dir, prefix=_backup_prefix_for_db(source_path, cfg_dict))
     latest_backup = existing_backups[0] if existing_backups else None
     latest_mtime = None
     if latest_backup:
@@ -246,7 +294,7 @@ def run_v4_preflight(
     return {
         "status": "error" if errors else ("degraded" if warnings else "ok"),
         "errors": errors, "warnings": warnings, "python_version": platform.python_version(),
-        "dependencies": deps, "database": db_info, "config_blocks": config_blocks,
+        "dependencies": deps, "database": db_info, "workspaces": workspaces_info, "config_blocks": config_blocks,
         "gemini_keys": {"configured_count": configured_count},
         "backups": {"backup_dir": target_backup_dir, "retained_count": len(existing_backups), "latest_backup": latest_backup, "latest_backup_mtime": latest_mtime},
     }

@@ -262,33 +262,41 @@ exit /b !EXIT_CODE!
 
 :prompt_query
 cls
-echo === LEAD EXTRACTION PIPELINE - RUNNER ===
+echo === LEAD EXTRACTION PIPELINE - NORMAL EXTRACTION ===
 set "USER_QUERY="
 set /p "USER_QUERY=Search Query (or Enter for config.json default): "
-if "!USER_QUERY!"=="" (
-    echo [i] Using default queries from config.json.
-    set "RUN_CUSTOM=0"
-) else (
-    set "RUN_CUSTOM=1"
-    set "USER_COUNTRY=US"
-    set /p "USER_COUNTRY=Target Country Code [US]: "
-    if "!USER_COUNTRY!"=="" set "USER_COUNTRY=US"
-)
-timeout /t 3 >nul
-if "!RUN_CUSTOM!"=="1" ("%VENV_PY%" main.py --query "!USER_QUERY!" --country "!USER_COUNTRY!") else ("%VENV_PY%" main.py)
+set "USER_CITY="
+set /p "USER_CITY=Target City (optional, e.g. Austin TX): "
+set "USER_COUNTRY=US"
+set /p "USER_COUNTRY=Target Country Code [US]: "
+if "!USER_COUNTRY!"=="" set "USER_COUNTRY=US"
+set "PIPE_ARGS=--country "!USER_COUNTRY!""
+if not "!USER_QUERY!"=="" set "PIPE_ARGS=!PIPE_ARGS! --query "!USER_QUERY!""
+if not "!USER_CITY!"=="" set "PIPE_ARGS=!PIPE_ARGS! --location "!USER_CITY!""
+"%VENV_PY%" main.py !PIPE_ARGS!
 set "PIPE_EXIT=!errorlevel!"
-if not "!PIPE_EXIT!"=="0" echo [ERROR] Pipeline exited with code !PIPE_EXIT!.
-pause
+if not "!PIPE_EXIT!"=="0" (
+    echo [ERROR] Pipeline exited with code !PIPE_EXIT!.
+    pause
+)
 if "%FROM_MENU%"=="1" goto menu
 popd
 exit /b !PIPE_EXIT!
 
 :do_launch_dashboard
-if not defined DASHBOARD_HOST set "DASHBOARD_HOST=127.0.0.1"
+if not defined DASHBOARD_HOST (
+    for /f "usebackq delims=" %%H in (`"%VENV_PY%" -c "import json; c=json.load(open('config.json', encoding='utf-8')); print((c.get('multi_user') or {}).get('host') or '0.0.0.0')" 2^>nul`) do set "DASHBOARD_HOST=%%H"
+)
+if not defined DASHBOARD_HOST set "DASHBOARD_HOST=0.0.0.0"
+if not defined DASHBOARD_PORT (
+    for /f "usebackq delims=" %%P in (`"%VENV_PY%" -c "import json; c=json.load(open('config.json', encoding='utf-8')); print((c.get('multi_user') or {}).get('port') or 8000)" 2^>nul`) do set "DASHBOARD_PORT=%%P"
+)
 if not defined DASHBOARD_PORT set "DASHBOARD_PORT=8000"
+set "BROWSER_HOST=%DASHBOARD_HOST%"
+if "%BROWSER_HOST%"=="0.0.0.0" set "BROWSER_HOST=127.0.0.1"
 cls
-echo === UNIFIED DASHBOARD: http://%DASHBOARD_HOST%:%DASHBOARD_PORT% (Ctrl+C to stop) ===
-start "" "http://%DASHBOARD_HOST%:%DASHBOARD_PORT%/" >nul 2>&1
+echo === UNIFIED DASHBOARD: http://%BROWSER_HOST%:%DASHBOARD_PORT% (bind=%DASHBOARD_HOST%, Ctrl+C to stop) ===
+start "" "http://%BROWSER_HOST%:%DASHBOARD_PORT%/" >nul 2>&1
 "%VENV_PY%" -m uvicorn dashboard:app --host "%DASHBOARD_HOST%" --port "%DASHBOARD_PORT%"
 set "DASH_EXIT=!errorlevel!"
 if not "!DASH_EXIT!"=="0" (echo [ERROR] Dashboard exited with code !DASH_EXIT!. & pause)
@@ -331,7 +339,16 @@ exit /b 1
 echo === LEAD EXTRACTION PIPELINE - IN-PLACE ENV SETUP ^& REPAIR ===
 if not exist "requirements.txt" (echo [ERROR] Missing requirements.txt & exit /b 1)
 if not exist "config.json" (echo [ERROR] Missing config.json & exit /b 1)
-if not exist "%VENV_PY%" (echo [ERROR] Existing venv not found at "%VENV_DIR%". Option [9] repairs inside existing venv. & exit /b 1)
+if not exist "%VENV_PY%" (
+    echo [*] Virtual environment 'venv' not found; creating fresh venv at "%VENV_DIR%"...
+    where py >nul 2>&1 && (
+        py -3 -m venv "%VENV_DIR%"
+    ) || (
+        python -m venv "%VENV_DIR%"
+    )
+    if errorlevel 1 (echo [ERROR] Failed to create virtual environment at "%VENV_DIR%". Ensure Python 3 is installed. & exit /b 1)
+)
+if not exist "%VENV_PY%" (echo [ERROR] Missing "%VENV_PY%" after venv creation. & exit /b 1)
 if not exist "venv\Scripts\activate.bat" (echo [ERROR] Missing venv\Scripts\activate.bat & exit /b 1)
 "%VENV_PY%" -c "import os, pathlib, sys; v=pathlib.Path('venv'); act=pathlib.Path('venv/Scripts/activate.bat').read_text(encoding='utf-8', errors='ignore'); ok=os.path.samefile(sys.prefix, v) and (os.path.normcase(os.path.abspath(v)) in os.path.normcase(act)); raise SystemExit(0 if ok else 1)" >nul 2>&1
 if errorlevel 1 (echo [ERROR] Existing 'venv' points to another directory/device. Repair aborted. & exit /b 1)

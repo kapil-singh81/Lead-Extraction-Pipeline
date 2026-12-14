@@ -16,7 +16,7 @@ import pytest
 
 import main
 from core import auditor, database, pipeline_core, qa_runner, test_30day_runner, v4_preflight, workspaces
-from scripts import config_and_health
+from scripts import config_and_health, seed_nanpa
 from tests.conftest import REPO_ROOT
 
 
@@ -286,7 +286,7 @@ def test_config_wizard_and_health_check_without_secret_leaks(tmp_path, monkeypat
         smtp_checker=lambda a: {"status": "ok", "detail": "ok"},
     )
     out = capsys.readouterr().out
-    assert summary["critical_failures"] >= 1 and summary["nanpa_ok"] is False and "Option [1]" in out
+    assert summary["critical_failures"] >= 1 and summary["nanpa_ok"] is False and "Option [9]" in out and "Option [1]" not in out
     assert s_k1 not in out and s_k2 not in out and s_p1 not in out
 
     # 2. Option 5 wizard updates essentials cleanly while preserving # comments & untouched advanced keys
@@ -399,3 +399,126 @@ def test_temp_sandbox_atexit_stale_sweep_and_merge_dedup_rewrite(tmp_path, isola
     assert aud["screenshot_path"] == merged_row["screenshot_path"]
     assert aud["desktop_screenshot_path"] == merged_row["desktop_screenshot_path"]
     workspaces.cleanup_temp_sandbox(src_ws["id"], cfg)
+
+
+def test_v411e_preflight_runners_launcher_prompts_host_and_nanpa(tmp_path, isolated_cfg, monkeypatch, capsys):
+    import io
+    import zipfile
+
+    cfg = isolated_cfg
+    n_ws = workspaces.resolve_workspace("normal", cfg)
+    t_ws = workspaces.resolve_workspace("test_30day", cfg)
+    database.init_db(n_ws["db_path"])
+    database.init_db(t_ws["db_path"])
+
+    # #38: namespaced backups do not prune each other, and preflight covers both normal & test_30day
+    shared_bdir = str(tmp_path / "shared_backups")
+    base_dt = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    n_baks = [v4_preflight.create_rolling_sqlite_backup(db_path=n_ws["db_path"], config=cfg, backup_dir=shared_bdir, keep_last=1, force=True, now=base_dt + timedelta(hours=i))["backup_path"] for i in range(2)]
+    t_baks = [v4_preflight.create_rolling_sqlite_backup(db_path=t_ws["db_path"], config=cfg, backup_dir=shared_bdir, keep_last=2, force=True, now=base_dt + timedelta(hours=i))["backup_path"] for i in range(2)]
+    assert os.path.basename(n_baks[1]).startswith("normal_") and os.path.basename(t_baks[1]).startswith("test_30day_")
+    assert not os.path.exists(n_baks[0]) and os.path.exists(n_baks[1])
+    assert os.path.exists(t_baks[0]) and os.path.exists(t_baks[1])
+
+    pf = v4_preflight.run_v4_preflight(cfg, db_path=n_ws["db_path"], backup_dir=shared_bdir)
+    assert "normal" in pf["workspaces"] and "test_30day" in pf["workspaces"]
+    assert pf["workspaces"]["normal"]["backup"]["count"] == 1 and pf["workspaces"]["test_30day"]["backup"]["count"] == 2
+    with sqlite3.connect(t_ws["db_path"]) as c:
+        c.execute("ALTER TABLE leads DROP COLUMN lead_lane")
+    pf_bad = v4_preflight.run_v4_preflight(cfg, db_path=n_ws["db_path"], backup_dir=shared_bdir)
+    assert pf_bad["status"] == "error" and any("[test_30day]" in e for e in pf_bad["errors"])
+
+    # #10: central industry weights sync even when industry_key=None, and 30day forces Grid=on + Vision=True
+    eff_norm, _ = pipeline_core.build_job_effective_config(pipeline_core.JobSpec(workspace_id="normal", query="dentist"), cfg)
+    assert "us_cosmetic_dentistry" in eff_norm["v4_classifier"]["industry_weights"]
+    spec_30 = pipeline_core.build_job_spec_from_industry("us_cosmetic_dentistry", "Austin, TX", "test_30day", cfg, orchestrator_mode="test_30day")
+    assert spec_30.vision_enabled is True and spec_30.geo_grid_mode == "on"
+
+    # #5 & #11: dynamic parse_city_spec ignores extras, numbered list prints, early dashboard launches once after Industry 1
+    assert test_30day_runner.parse_city_spec("[a, b, c, d, e]", expected_count=3)["industry_cities"] == ["a", "b", "c"]
+    assert test_30day_runner.parse_city_spec("Shimla, Chandigarh, ExtraCity", expected_count=2) == {"display": "Shimla, Chandigarh, ExtraCity", "industry_cities": ["Shimla", "Shimla"], "backup_city": "Chandigarh", "all_cities": ["Shimla", "Chandigarh"]}
+    numbered = "\n".join(test_30day_runner.format_numbered_industries(cfg))
+    assert "1." in numbered and "us_cosmetic_dentistry" in numbered
+    database.init_db(t_ws["db_path"])
+    dash_calls, seen_30 = [], []
+    res_30 = test_30day_runner.run_30day_batch(
+        "Denver, CO", "Pune", config=cfg, db_path=t_ws["db_path"],
+        job_runner=lambda s, rc: seen_30.append((s, rc)) or {"status": "completed"},
+        dashboard_launcher=lambda ws_id, rc: dash_calls.append(ws_id),
+    )
+    assert len(dash_calls) == 1 and dash_calls[0] == "test_30day" and res_30["dashboard_launched"] is True
+    assert all(rc["scraper_c1"]["geo_grid"]["enabled"] == "on" and s.vision_enabled is True for s, rc in seen_30)
+
+    # #12: QA interactive prompts City, Country, Geo-Grid, Chrome Profile and supports scraping into saved DB
+    sdir = Path(cfg["workspaces"]["sandbox_dir"])
+    sdir.mkdir(parents=True, exist_ok=True)
+    saved_qa_db = str(sdir / "saved_qa_target.db")
+    database.init_db(saved_qa_db)
+    seen_qa = []
+    ans_full = iter(["a", "med spa", "Miami FL", "US", "12", "n", "on", "n"])
+    qa_runner.run_qa_interactive(
+        config=cfg, input_fn=lambda _p: next(ans_full), print_fn=lambda _m: None,
+        job_runner=lambda s, c: seen_qa.append(s) or {"status": "completed"},
+        dashboard_launcher=lambda w, c: 0,
+    )
+    assert (seen_qa[0].city, seen_qa[0].country_code, seen_qa[0].extract_limit, seen_qa[0].vision_enabled, seen_qa[0].geo_grid_mode, seen_qa[0].use_profile) == ("Miami FL", "US", 12, False, "on", False)
+
+    seen_saved = []
+    ans_saved = iter(["b", "s", "cosmetic dentist", "Jaipur", "IN", "5", "y", "auto", "y"])
+    qa_saved_res = qa_runner.run_qa_interactive(
+        config=cfg, input_fn=lambda _p: next(ans_saved), print_fn=lambda _m: None,
+        job_runner=lambda s, c: seen_saved.append(s) or {"status": "completed"},
+        dashboard_launcher=lambda w, c: 0,
+    )
+    assert qa_saved_res["action"] == "scrape_saved" and seen_saved[0].workspace_id == "sandbox:saved_qa_target" and os.path.exists(saved_qa_db)
+
+    # #13: main.py auto-launches dashboard on completion when interactive, skips on --dry-run / --no-dashboard
+    cfg_file = tmp_path / "main_cfg.json"
+    cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+    m_dash = MagicMock(return_value=0)
+    with monkeypatch.context() as mp:
+        mp.delenv("PYTEST_CURRENT_TEST", raising=False)
+        mp.setattr(main, "run_normal_extraction", lambda *a, **kw: {"status": "completed", "workspace_id": "normal"})
+        mp.setattr(main, "launch_normal_dashboard", m_dash)
+        mp.setattr(sys, "argv", ["main.py", "--config", str(cfg_file), "--dry-run"])
+        main.main()
+        assert m_dash.call_count == 0
+        mp.setattr(sys, "argv", ["main.py", "--config", str(cfg_file), "--no-dashboard"])
+        main.main()
+        assert m_dash.call_count == 0
+        mp.setattr(sys, "argv", ["main.py", "--config", str(cfg_file)])
+        main.main()
+        assert m_dash.call_count == 1
+
+    # #1, #6, #9: config.json host=0.0.0.0 and run.bat prompts + host + fresh venv creation
+    root_cfg = json.loads((REPO_ROOT / "config.json").read_text(encoding="utf-8"))
+    assert root_cfg["multi_user"]["host"] == "0.0.0.0"
+    bat = (REPO_ROOT / "run.bat").read_text(encoding="utf-8")
+    pq = bat.split(":prompt_query", 1)[1].split(":do_launch_dashboard", 1)[0]
+    ld = bat.split(":do_launch_dashboard", 1)[1].split(":menu_config_wizard", 1)[0]
+    setup_sec = bat.split(":do_setup", 1)[1]
+    assert "USER_CITY" in pq and "USER_COUNTRY" in pq and '--location "!USER_CITY!"' in pq
+    assert "DASHBOARD_HOST=0.0.0.0" in ld and "BROWSER_HOST=127.0.0.1" in ld
+    assert '-m venv "%VENV_DIR%"' in setup_sec
+
+    # #39: NANPA seeder refreshes stale DBs even when >50k rows and prunes retired prefixes
+    nanpa_db = str(tmp_path / "nanpa_stale.db")
+    database.init_db(nanpa_db)
+    with database.get_connection(nanpa_db) as conn:
+        rows_50k = [(f"{200 + i // 1000}", f"{i % 1000:03d}", "Landline") for i in range(50002)]
+        rows_50k.append(("999", "888", "Landline"))
+        conn.executemany("INSERT OR REPLACE INTO phone_prefixes (npa, nxx, line_type) VALUES (?, ?, ?)", rows_50k)
+        stale_ts = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
+        conn.execute("CREATE TABLE IF NOT EXISTS seed_metadata (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+        conn.execute("INSERT OR REPLACE INTO seed_metadata (key, value, updated_at) VALUES ('nanpa_last_seeded_at', ?, ?)", (stale_ts, stale_ts))
+
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as z:
+        z.writestr("allutlzd.txt", b"NPA,NXX,Company,State,Use\n214,777,Active Wireless,TX,WIRELESS\n")
+    fake_resp = type("R", (), {"read": lambda s: zbuf.getvalue(), "__enter__": lambda s: s, "__exit__": lambda s, *a: False})()
+    with patch("urllib.request.urlopen", return_value=fake_resp) as m_url:
+        assert seed_nanpa.seed_prefixes(db_path=nanpa_db, force=False, max_age_days=30) is True
+        assert m_url.called
+    with database.get_connection(nanpa_db) as conn:
+        rem = conn.execute("SELECT npa, nxx, line_type FROM phone_prefixes").fetchall()
+    assert [(r[0], r[1], r[2]) for r in rem] == [("214", "777", "Mobile")]

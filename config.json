@@ -94,7 +94,7 @@
         "/locations/",
         "/location/",
         "/branches/",
-        "/find-a-location/",
+        "/find-a-location",
         "/stores/"
       ],
       "franchise_keywords": [
@@ -245,7 +245,7 @@
       "grid_size": 3,
       "step_deg": 0.04,
       "geo_zoom": 14,
-      "escalate_threshold": 90
+      "escalate_threshold": 100
     },
     "browser_channel": "chrome",
     "user_data_dir": "data/chrome_lead_profile",
@@ -307,12 +307,6 @@
       "vagaro.com",
       "calendly.com",
       "zocdoc.com"
-    ],
-    "branch_subpage_patterns": [
-      "/locations/",
-      "/location/",
-      "/branches/",
-      "/find-a-location"
     ],
     "waf_block_http_statuses": [
       403,

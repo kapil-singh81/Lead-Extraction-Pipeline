@@ -37,10 +37,31 @@ _NON_CITY_SLUG_PREFIXES = {
     "opt", "plug", "reach", "see", "sign", "stay", "tell", "the", "to", "us", "with", "yes", "you", "your",
 }
 DEFAULT_CHAIN_DETECTION: Dict[str, Any] = {
-    "branch_url_patterns": ["/locations/", "/location/", "/branches/", "/find-a-location/", "/stores/"],
+    "branch_url_patterns": ["/locations/", "/location/", "/branches/", "/find-a-location", "/stores/"],
     "franchise_keywords": ["franchise", "franchising", "own a franchise", "nationwide", "find a location near you"],
     "min_us_states_for_chain": 3,
 }
+
+
+def get_branch_url_patterns(
+    config: Optional[Dict[str, Any]] = None,
+    chain_cfg: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Returns canonical branch URL patterns from chain_detection with legacy v4_auditor fallback."""
+    candidates = None
+    if isinstance(chain_cfg, dict) and chain_cfg.get("branch_url_patterns"):
+        candidates = chain_cfg.get("branch_url_patterns")
+    elif isinstance(config, dict):
+        v3_chain = ((config.get("v3_evidence") or {}).get("chain_detection") or {})
+        if isinstance(v3_chain, dict) and v3_chain.get("branch_url_patterns"):
+            candidates = v3_chain.get("branch_url_patterns")
+        else:
+            v4_raw = config.get("v4_auditor") or {}
+            if isinstance(v4_raw, dict) and v4_raw.get("branch_subpage_patterns"):
+                candidates = v4_raw.get("branch_subpage_patterns")
+    if not candidates:
+        candidates = DEFAULT_CHAIN_DETECTION["branch_url_patterns"]
+    return [str(p).strip().lower() for p in candidates if str(p).strip()]
 _BOT_CHALLENGE_TITLE_INDICATORS = (
     "robot challenge screen", "just a moment", "security check", "verify you are human",
     "sgcaptcha", "one moment, please", "one moment", "ddos-guard", "checking your browser", "ray id:",
@@ -173,7 +194,7 @@ def detect_chain_signals(
 ) -> int:
     """Detects chain/franchise signals via branch URLs, body keywords, or multi-state presence -> 1/0."""
     cfg = chain_cfg if chain_cfg is not None else DEFAULT_CHAIN_DETECTION
-    branch_patterns = cfg.get("branch_url_patterns", DEFAULT_CHAIN_DETECTION["branch_url_patterns"])
+    branch_patterns = get_branch_url_patterns(chain_cfg=cfg)
     franchise_keywords = cfg.get("franchise_keywords", DEFAULT_CHAIN_DETECTION["franchise_keywords"])
     min_states = int(cfg.get("min_us_states_for_chain", DEFAULT_CHAIN_DETECTION["min_us_states_for_chain"]))
 
@@ -298,7 +319,7 @@ def classify_url_pre_fetch(url: str, config: Optional[Dict[str, Any]]) -> Dict[s
     v4_cfg = _get_v4_auditor_cfg(cfg)
     raw_domains = [*(v4_cfg.get("directory_social_domains") or []), *((cfg.get("app") or {}).get("excluded_domains") or [])]
     matched_domain = _host_matches_domain_list(_extract_host(target), raw_domains)
-    is_branch = any(str(pat).strip().lower() in parsed_path for pat in (v4_cfg.get("branch_subpage_patterns") or []) if str(pat).strip())
+    is_branch = any(pat in parsed_path for pat in get_branch_url_patterns(config=cfg))
     return {
         "audit_confidence": "directory_or_social_only" if matched_domain else None,
         "matched_domain": matched_domain,

@@ -112,11 +112,14 @@ async def capture_mobile_screenshot(
     quality: Optional[int] = None,
     animations: Optional[str] = None,
     capture_meta: Optional[Dict[str, Any]] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    """Captures an above-the-fold mobile JPEG screenshot and returns its relative POSIX DB path."""
+    """Captures an above-the-fold mobile JPEG screenshot with blank-screen guard and returns relative POSIX DB path."""
     cfg = screenshots_cfg or {}
     if not cfg.get("enabled", True):
         return None
+    cap_cfg = _get_v4_capture_cfg(config)
+    resolved_quality = int(quality if quality is not None else cap_cfg.get("mobile_jpeg_quality", 80))
     abs_file_path, rel_db_path = resolve_screenshot_paths(
         lead_id=lead_id,
         configured_dir=cfg.get("dir", "data/screenshots"),
@@ -127,22 +130,34 @@ async def capture_mobile_screenshot(
         shot_kwargs: Dict[str, Any] = {
             "path": abs_file_path,
             "type": "jpeg",
-            "quality": int(quality if quality is not None else cfg.get("quality", 70)),
+            "quality": resolved_quality,
             "full_page": bool(cfg.get("full_page", False)),
             "timeout": 5000,
         }
         if animations:
             shot_kwargs["animations"] = animations
         raw_bytes = await page.screenshot(**shot_kwargs)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            captured_bytes = bytes(raw_bytes)
+            if not os.path.exists(abs_file_path):
+                with open(abs_file_path, "wb") as f:
+                    f.write(captured_bytes)
+        else:
+            captured_bytes = open(abs_file_path, "rb").read() if os.path.exists(abs_file_path) else b""
+
+        blank_info = _is_blank_image_bytes(captured_bytes, config) if captured_bytes else {"is_blank": False, "reason": "unverified"}
         if capture_meta is not None:
-            if isinstance(raw_bytes, (bytes, bytearray)):
-                captured_bytes = bytes(raw_bytes)
-                if not os.path.exists(abs_file_path):
-                    with open(abs_file_path, "wb") as f:
-                        f.write(captured_bytes)
-            else:
-                captured_bytes = open(abs_file_path, "rb").read() if os.path.exists(abs_file_path) else b""
-            capture_meta.update({"bytes": captured_bytes, "abs_path": abs_file_path, "rel_path": rel_db_path})
+            capture_meta.update({"bytes": captured_bytes, "abs_path": abs_file_path, "rel_path": rel_db_path, "blank_info": blank_info})
+            return rel_db_path
+
+        if cap_cfg.get("blank_screen_check", True) and captured_bytes and blank_info.get("is_blank"):
+            if os.path.exists(abs_file_path):
+                try:
+                    os.remove(abs_file_path)
+                except OSError:
+                    pass
+            logging.info(f"Mobile screenshot skipped (blank: {blank_info.get('reason')}) for [{lead_id}]")
+            return None
         return rel_db_path
     except Exception as exc:
         logging.debug(f"Mobile screenshot skipped for [{lead_id}]: {exc}")
@@ -403,8 +418,27 @@ async def _capture_desktop_capped_screenshot(
         raw_shot = await page.screenshot(type="jpeg", quality=desktop_quality, full_page=True, animations="disabled")
         return _finalize_capture_bytes(raw_shot, config, max_height_px, desktop_quality)
 
+    async def _retry_desktop_if_blank(
+        page: Any,
+        cur_bytes: Optional[bytes],
+        cur_blank: Dict[str, Any],
+    ) -> Tuple[Optional[bytes], Dict[str, Any]]:
+        if cur_bytes is None or not cur_blank.get("is_blank"):
+            return cur_bytes, cur_blank
+        try:
+            await page.evaluate(_REVERT_MUTATED_JS)
+            rf, rb = _finalize_capture_bytes(
+                await page.screenshot(type="jpeg", quality=desktop_quality, full_page=True, animations="disabled"),
+                config, max_height_px, desktop_quality,
+            )
+            if rf is not None and not rb.get("is_blank"):
+                return rf, rb
+        except Exception:
+            pass
+        return cur_bytes, cur_blank
+
     created_context = None
-    fallback_browser = None
+    fallback_browser = fallback_ctx = fallback_page = None
     desktop_page = None
     try:
         ctx = desktop_context if desktop_context is not None else (created_context := await browser.new_context(**_build_desktop_context_kwargs(config)))
@@ -412,41 +446,27 @@ async def _capture_desktop_capped_screenshot(
         try:
             final_bytes, blank_info = await _nav_and_capture(desktop_page, scroll_and_clamp=True)
         except Exception as nav_exc:
-            if "ERR_HTTP2_PROTOCOL_ERROR" in str(nav_exc) and desktop_context is None:
-                await _safe_close_async(desktop_page, check_is_closed=True)
-                await _safe_close_async(created_context)
-                desktop_page = created_context = None
-                async with async_playwright() as p_h2:
-                    h2_kwargs = _build_chromium_launch_kwargs(config)
-                    h2_kwargs["args"] = [*h2_kwargs.get("args", []), "--disable-http2"]
-                    fallback_browser = await p_h2.chromium.launch(**h2_kwargs)
-                    try:
-                        created_context = await fallback_browser.new_context(**_build_desktop_context_kwargs(config))
-                        desktop_page = await created_context.new_page()
-                        final_bytes, blank_info = await _nav_and_capture(desktop_page, scroll_and_clamp=False)
-                        if final_bytes is not None and not blank_info.get("is_blank"):
-                            return _write_capture_output(output_path, final_bytes)
-                    finally:
-                        await _safe_close_async(desktop_page, check_is_closed=True)
-                        await _safe_close_async(created_context)
-                        await _safe_close_async(fallback_browser)
-                        desktop_page = created_context = fallback_browser = None
+            if "ERR_HTTP2_PROTOCOL_ERROR" not in str(nav_exc):
+                raise
+            await _safe_close_async(desktop_page, check_is_closed=True)
+            await _safe_close_async(created_context)
+            desktop_page = created_context = None
+            async with async_playwright() as p_h2:
+                h2_kwargs = _build_chromium_launch_kwargs(config)
+                h2_kwargs["args"] = [*h2_kwargs.get("args", []), "--disable-http2"]
+                fallback_browser = await p_h2.chromium.launch(**h2_kwargs)
+                fallback_ctx = await fallback_browser.new_context(**_build_desktop_context_kwargs(config))
+                fallback_page = await fallback_ctx.new_page()
+                final_bytes, blank_info = await _nav_and_capture(fallback_page, scroll_and_clamp=True)
+                final_bytes, blank_info = await _retry_desktop_if_blank(fallback_page, final_bytes, blank_info)
+                if final_bytes is None or blank_info.get("is_blank"):
+                    logging.info(f"Desktop capture skipped (blank: {blank_info.get('reason')}) for {url}")
                     return None
-            raise
+                return _write_capture_output(output_path, final_bytes)
 
         if final_bytes is None:
             return None
-        if blank_info.get("is_blank"):
-            try:
-                await desktop_page.evaluate(_REVERT_MUTATED_JS)
-                rf, rb = _finalize_capture_bytes(
-                    await desktop_page.screenshot(type="jpeg", quality=desktop_quality, full_page=True, animations="disabled"),
-                    config, max_height_px, desktop_quality,
-                )
-                if rf is not None and not rb.get("is_blank"):
-                    final_bytes, blank_info = rf, rb
-            except Exception:
-                pass
+        final_bytes, blank_info = await _retry_desktop_if_blank(desktop_page, final_bytes, blank_info)
         if blank_info.get("is_blank"):
             logging.info(f"Desktop capture skipped (blank: {blank_info.get('reason')}) for {url}")
             return None
@@ -455,6 +475,9 @@ async def _capture_desktop_capped_screenshot(
         logging.warning(f"Desktop capped screenshot failed for {url}: {exc}")
         return None
     finally:
+        await _safe_close_async(fallback_page, check_is_closed=True)
+        await _safe_close_async(fallback_ctx)
+        await _safe_close_async(fallback_browser)
         await _safe_close_async(desktop_page, check_is_closed=True)
         await _safe_close_async(created_context)
 

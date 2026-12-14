@@ -313,3 +313,63 @@ async def test_blank_retry_desktop_clamp_overlays_and_context_recycle(tmp_path, 
     await auditor.run_site_auditor(cfg)
     assert len(ctxs) == 3 and all(c.close.await_count == 1 for c in ctxs)
     mock_br.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unified_branch_patterns_and_shared_context_h2_retry_mobile_quality(tmp_path, base_cfg, monkeypatch):
+    monkeypatch.setitem(sys.modules, "PIL", None)
+
+    # #18: Single canonical branch_url_patterns in config.json (no duplicate v4_auditor.branch_subpage_patterns)
+    assert "branch_subpage_patterns" not in base_cfg["v4_auditor"]
+    assert "/stores/" in base_cfg["v3_evidence"]["chain_detection"]["branch_url_patterns"]
+    assert auditor_gate0.classify_url_pre_fetch("https://brand.com/stores/austin", base_cfg)["is_branch_subpage"] is True
+    assert auditor_gate0.classify_url_pre_fetch("https://brand.com/find-a-location", base_cfg)["is_branch_subpage"] is True
+    assert auditor_gate0.detect_chain_signals("https://brand.com/find-a-location", "", [], chain_cfg=base_cfg["v3_evidence"]["chain_detection"]) == 1
+    # Legacy fallback when v3_evidence is absent
+    assert auditor_gate0.classify_url_pre_fetch("https://brand.com/clinics/one", {"v4_auditor": {"branch_subpage_patterns": ["/clinics/"]}})["is_branch_subpage"] is True
+
+    # #19a: Mobile screenshot defaults quality to 80 and enforces blank-screen guard without capture_meta
+    shots_dir = str(tmp_path / "mshots")
+    seen_kwargs = []
+
+    async def fake_mob_shot(**kw):
+        seen_kwargs.append(kw)
+        return _blank_jpeg_bytes() if len(seen_kwargs) == 1 else _textured_jpeg_bytes()
+
+    mob_page = MagicMock(screenshot=AsyncMock(side_effect=fake_mob_shot))
+    assert await auditor_capture.capture_mobile_screenshot(mob_page, lead_id=10, screenshots_cfg={"enabled": True, "dir": shots_dir, "quality": 70}, config=base_cfg) is None
+    assert not (Path(shots_dir) / "lead_10.jpg").exists()
+    assert seen_kwargs[0]["quality"] == 80
+    assert await auditor_capture.capture_mobile_screenshot(mob_page, lead_id=11, screenshots_cfg={"enabled": True, "dir": shots_dir, "quality": 70}, config=base_cfg) == "screenshots/lead_11.jpg"
+    assert (Path(shots_dir) / "lead_11.jpg").exists()
+
+    # #19b: Desktop ERR_HTTP2_PROTOCOL_ERROR fallback executes even when shared desktop_context is passed
+    shared_page = AsyncMock(is_closed=MagicMock(return_value=False), goto=AsyncMock(side_effect=RuntimeError("net::ERR_HTTP2_PROTOCOL_ERROR")))
+    shared_ctx = AsyncMock(new_page=AsyncMock(return_value=shared_page))
+
+    fb_evals = []
+    fb_page = AsyncMock(is_closed=MagicMock(return_value=False), goto=AsyncMock(), locator=MagicMock(return_value=MagicMock(count=AsyncMock(return_value=0))), screenshot=AsyncMock(return_value=_textured_jpeg_bytes()))
+    fb_page.evaluate = AsyncMock(side_effect=lambda s, *a, **kw: fb_evals.append(s) or (12000 if "scrollHeight" in s else ({"textLen": 500, "nodeCount": 250} if "textLen" in s else None)))
+    fb_ctx = AsyncMock(new_page=AsyncMock(return_value=fb_page))
+    fb_browser = AsyncMock(new_context=AsyncMock(return_value=fb_ctx))
+    launch_calls = []
+
+    async def fake_launch(**kw):
+        launch_calls.append(kw)
+        return fb_browser
+
+    fb_pw_cm = MagicMock()
+    fb_pw_cm.__aenter__ = AsyncMock(return_value=MagicMock(chromium=MagicMock(launch=AsyncMock(side_effect=fake_launch))))
+    fb_pw_cm.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(auditor_capture, "async_playwright", lambda: fb_pw_cm)
+
+    out_desk = str(tmp_path / "dshots" / "lead_11_desktop.jpg")
+    res_desk = await auditor_capture._capture_desktop_capped_screenshot(None, "https://h2site.example.com", out_desk, base_cfg, desktop_context=shared_ctx)
+    assert res_desk == out_desk and os.path.exists(out_desk)
+    assert "--disable-http2" in launch_calls[0]["args"]
+    assert any("v4-desktop-height-clamp" in s for s in fb_evals)
+    shared_page.close.assert_awaited_once()
+    shared_ctx.close.assert_not_called()
+    fb_page.close.assert_awaited_once()
+    fb_ctx.close.assert_awaited_once()
+    fb_browser.close.assert_awaited_once()

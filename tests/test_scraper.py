@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core import c1_scraper, database
-from tests.conftest import REPO_ROOT, load_repo_config, make_mock_playwright_cm
+from tests.conftest import load_repo_config, make_mock_playwright_cm
 
 
 class _MockLocator:
@@ -379,3 +379,73 @@ def test_probe_page_leak_guard_and_browser_launch_behavior(fresh_db):
         assert lock_chrom.launch_persistent_context.call_count == 1
 
     asyncio.run(run())
+
+
+def test_scraper_100_lead_checkpoint_auto_threshold_and_tier1_phone_dedup(tmp_path, fresh_db, base_cfg):
+    # #15: config.json canonical threshold is 100
+    assert base_cfg["scraper_c1"]["geo_grid"]["escalate_threshold"] == 100
+    metro_geo = {"lat": 28.64, "lon": 77.09, "bbox": (28.40, 28.88, 76.84, 77.34), "source": "nominatim"}
+
+    # #15: auto skips when max_results <= 100 and organic_checked <= 100 (even with ads inflating seen_cards)
+    pw_skip, br_skip, ctx_skip, _ = make_mock_playwright_cm()
+    cfg_no_esc = {
+        "app": {"db_path": fresh_db, "target_country": "US"},
+        "scraper_c1": {"target_queries": ["roofer in Dallas TX"], "use_profile": False, "max_results_per_query": 100, "geo_grid": {"enabled": "auto", "grid_size": 2, "step_deg": 0.04, "escalate_threshold": 100}},
+    }
+
+    async def fake_within_100(page, query, config, geo_coord=None, **kw):
+        kw["stats_out"].update({"hit_end_of_list": False, "seen_cards": 115, "organic_checked": 95, "dup_skips": 25})
+        return 70
+
+    with patch("core.c1_scraper.async_playwright", return_value=pw_skip), patch("core.c1_scraper._launch_ephemeral_browser", new=AsyncMock(return_value=(br_skip, ctx_skip))), patch("core.c1_scraper.scrape_single_query", side_effect=fake_within_100) as m_no, patch("core.c1_scraper.resolve_location_geo", new=AsyncMock(return_value=metro_geo)):
+        assert asyncio.run(c1_scraper.run_maps_scraper(cfg_no_esc)) == 70
+    assert m_no.call_count == 1
+
+    # #15 & #14: auto escalates when dup skips push organic_checked > 100 AND triggers 100-lead browser checkpoint reset between tiles
+    pw_esc, br_esc, ctx_esc, _ = make_mock_playwright_cm()
+    tile_calls = []
+
+    async def fake_dup_esc(page, query, config, geo_coord=None, **kw):
+        tile_calls.append(geo_coord)
+        if geo_coord is None:
+            kw["stats_out"].update({"hit_end_of_list": False, "seen_cards": 105, "organic_checked": 105, "dup_skips": 85})
+            return 20
+        kw["stats_out"].update({"hit_end_of_list": False, "seen_cards": 55, "organic_checked": 55, "dup_skips": 15})
+        return min(30, kw["max_results_override"])
+
+    cfg_esc = {
+        "app": {"db_path": fresh_db, "target_country": "US"},
+        "scraper_c1": {"target_queries": ["roofer in Dallas TX"], "use_profile": False, "max_results_per_query": 100, "geo_grid": {"enabled": "auto", "grid_size": 2, "step_deg": 0.04, "escalate_threshold": 100}},
+    }
+    with patch("core.c1_scraper.async_playwright", return_value=pw_esc), patch("core.c1_scraper._launch_ephemeral_browser", new=AsyncMock(return_value=(br_esc, ctx_esc))) as m_launch, patch("core.c1_scraper.scrape_single_query", side_effect=fake_dup_esc), patch("core.c1_scraper.resolve_location_geo", new=AsyncMock(return_value=metro_geo)):
+        assert asyncio.run(c1_scraper.run_maps_scraper(cfg_esc)) == 100
+    assert len(tile_calls) == 4  # Phase 1 (20) + 3 tiles (30+30+20)
+    assert m_launch.await_count == 3  # initial launch + Phase1->Phase2 checkpoint (105) + Tile2->Tile3 checkpoint (110)
+    assert ctx_esc.close.await_count == 3 and br_esc.close.await_count == 3
+
+    # #16: Tier 1 dedup skips US & India phone matches immediately without detail-pane click
+    cfg_t1 = load_repo_config()
+    cfg_t1["app"]["db_path"] = fresh_db
+    cfg_t1["app"]["target_country"] = "IN"
+    cfg_t1["scraper_c1"]["default_phone_prefix"] = "+91"
+    cfg_t1["scraper_c1"]["scroll_delay_min_ms"] = 1
+    cfg_t1["scraper_c1"]["scroll_delay_max_ms"] = 1
+    database.insert_lead({"place_id": "seed_in", "business_name": "Existing Clinic", "city": "Jaipur", "clean_phone": "+919811012345"}, db_path=fresh_db)
+
+    clicked_urls = []
+    dup_card = _make_feed_card(
+        name="Renamed Clinic", maps_url="https://www.google.com/maps/place/New/data=!1s0xdead:0xbeef",
+        inner_text="Renamed Clinic\n4.8(50)\n098110 12345", website_href="", phone_text="098110 12345", on_click=clicked_urls.append,
+    )
+    mock_feed = MagicMock(count=AsyncMock(return_value=1), is_visible=AsyncMock(return_value=True))
+    end_marker = MagicMock(count=AsyncMock(return_value=1), is_visible=AsyncMock(return_value=True))
+    mock_page = MagicMock(goto=AsyncMock(), wait_for_selector=AsyncMock(), wait_for_timeout=AsyncMock(), evaluate=AsyncMock(), keyboard=MagicMock(press=AsyncMock()))
+    mock_page.locator.side_effect = lambda sel: (
+        _MockLocator([mock_feed]) if sel == cfg_t1["scraper_c1"]["selectors"]["feed_container"]
+        else (_MockLocator([dup_card]) if sel == cfg_t1["scraper_c1"]["selectors"]["listing_card"]
+              else (_MockLocator([end_marker]) if ("end of the list" in sel or "HlvSq" in sel) else _MockLocator([])))
+    )
+    stats_out = {}
+    saved = asyncio.run(c1_scraper.scrape_single_query(mock_page, "clinic Jaipur", cfg_t1, stats_out=stats_out))
+    assert saved == 0 and stats_out["dup_skips"] == 1 and stats_out["organic_checked"] == 1
+    assert clicked_urls == []

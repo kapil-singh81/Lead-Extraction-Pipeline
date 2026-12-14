@@ -656,8 +656,13 @@ async def _process_feed_card(
     excluded_domains: List[str], niche: str, city: str, target_country: str, db_path: str,
     run_id: Optional[int], seen_card_keys: set, sponsored_cfg: Dict[str, Any],
     sponsored_names: set, sponsored_place_ids: set, sponsored_entries: List[Dict[str, Optional[str]]],
+    card_metrics: Optional[Dict[str, int]] = None,
 ) -> Tuple[bool, bool]:
     """Processes one feed card; returns (new_card_counted, saved_lead)."""
+    def _record_metric(key: str) -> None:
+        if card_metrics is not None:
+            card_metrics[key] = card_metrics.get(key, 0) + 1
+
     maps_url = await card.get_attribute("href")
     if not maps_url:
         anchor = card.locator(selectors.get("card_place_link", "a[href*='/maps/place/'], a.hfpxzc")).first
@@ -702,9 +707,11 @@ async def _process_feed_card(
 
     norm_name = database.normalize_business_name(business_name)
     is_sp_match = 1 if ((raw_place_id and raw_place_id in sponsored_place_ids) or (norm_name and norm_name in sponsored_names)) else 0
+    _record_metric("organic_checked")
     if raw_place_id and database.lead_exists(place_id=raw_place_id, db_path=db_path):
         if is_sp_match:
             database.merge_scraped_lead_signals(place_id=raw_place_id, maps_sponsored=1, db_path=db_path)
+        _record_metric("dup_skips")
         logging.info(f"Duplicate skipped (early place_id check): {raw_place_id}")
         return True, False
 
@@ -725,9 +732,12 @@ async def _process_feed_card(
     if not phone:
         phone = extract_phone_from_text(await card.inner_text())
 
-    if database.lead_exists(place_id=raw_place_id, clean_domain=clean_domain, business_name=business_name, city=city, db_path=db_path):
+    phone_prefix = scraper_cfg.get("default_phone_prefix") or (config.get("app", {}).get("country_prefix_map") or {}).get(str(target_country or "US").upper(), "+1")
+    clean_phone = clean_phone_number(phone, phone_prefix)
+    if database.lead_exists(place_id=raw_place_id, clean_domain=clean_domain, clean_phone=clean_phone, business_name=business_name, city=city, db_path=db_path):
         if is_sp_match:
             database.merge_scraped_lead_signals(place_id=raw_place_id, clean_domain=clean_domain, business_name=business_name, city=city, maps_sponsored=1, db_path=db_path)
+        _record_metric("dup_skips")
         logging.info(f"Skipping known lead (Tier 1): '{business_name}'")
         return True, False
 
@@ -738,7 +748,7 @@ async def _process_feed_card(
     if rating > 0 and review_count == 0:
         review_count = await _probe_mobile_review_count(page, maps_url, config)
 
-    clean_phone = clean_phone_number(phone, scraper_cfg.get("default_phone_prefix", "+1"))
+    clean_phone = clean_phone_number(phone, phone_prefix)
     place_id = get_or_derive_place_id(maps_url, business_name, city, clean_phone)
     is_sp_final = 1 if (is_sp_match or place_id in sponsored_place_ids or (raw_place_id and raw_place_id in sponsored_place_ids) or (norm_name and norm_name in sponsored_names)) else 0
 
@@ -749,6 +759,7 @@ async def _process_feed_card(
         lead_origin=scraper_cfg.get("lead_origin", "c1_google_maps"), query=query,
         maps_sponsored=is_sp_final, social_links=social_links, db_path=db_path,
     ):
+        _record_metric("dup_skips")
         logging.info(f"Skipping duplicate lead from detail pane: '{business_name}'")
         return True, False
 
@@ -783,7 +794,7 @@ async def scrape_single_query(
         logging.info(f"Opening Maps query: '{search_text}'")
 
     if stats_out is not None:
-        stats_out.update({"hit_end_of_list": False, "seen_cards": 0, "saved": 0})
+        stats_out.update({"hit_end_of_list": False, "seen_cards": 0, "organic_checked": 0, "dup_skips": 0, "saved": 0})
     try:
         await page.goto(search_url, timeout=scraper_cfg["navigation_timeout_ms"], wait_until="domcontentloaded")
     except Exception as e:
@@ -805,13 +816,14 @@ async def scrape_single_query(
         if await single_loc.count() > 0 and await single_loc.first.is_visible():
             saved = await extract_single_result(page, query, config, run_id=run_id, explicit_niche=niche, explicit_city=city)
             if stats_out is not None:
-                stats_out.update({"hit_end_of_list": True, "seen_cards": 1, "saved": saved})
+                stats_out.update({"hit_end_of_list": True, "seen_cards": 1, "organic_checked": 1, "dup_skips": 1 if saved == 0 else 0, "saved": saved})
             return saved
         logging.warning(f"Neither feed nor single result view active for '{query}'.")
         return 0
 
     seen_card_keys, sponsored_names, sponsored_place_ids = set(), set(), set()
     sponsored_entries: List[Dict[str, Optional[str]]] = []
+    card_metrics: Dict[str, int] = {"organic_checked": 0, "dup_skips": 0}
     sponsored_cfg = _get_sponsored_cfg(config)
     empty_scrolls, dup_passes, total_saved = 0, 0, 0
     max_results = int(max_results_override if max_results_override is not None else scraper_cfg["max_results_per_query"])
@@ -828,7 +840,7 @@ async def scrape_single_query(
                 is_new, is_saved = await _process_feed_card(
                     page, card, query, config, selectors, scraper_cfg, excluded_domains, niche, city,
                     target_country, db_path, run_id, seen_card_keys, sponsored_cfg,
-                    sponsored_names, sponsored_place_ids, sponsored_entries,
+                    sponsored_names, sponsored_place_ids, sponsored_entries, card_metrics=card_metrics,
                 )
                 if is_new:
                     new_in_pass += 1
@@ -876,7 +888,12 @@ async def scrape_single_query(
             logging.debug(f"Sponsored signal merge error: {merge_err}")
 
     if stats_out is not None:
-        stats_out.update({"seen_cards": len(seen_card_keys), "saved": total_saved})
+        stats_out.update({
+            "seen_cards": len(seen_card_keys),
+            "organic_checked": card_metrics["organic_checked"],
+            "dup_skips": card_metrics["dup_skips"],
+            "saved": total_saved,
+        })
     logging.info(f"Completed query '{search_text}'. Total new leads staged: {total_saved}")
     return total_saved
 
@@ -915,11 +932,36 @@ async def _launch_ephemeral_browser(playwright_instance, scraper_cfg: dict):
     return browser, context
 
 
+async def _open_scraper_session(playwright_instance, scraper_cfg: dict, resolved_dir: Optional[str]):
+    if bool(scraper_cfg.get("use_profile", True)) and resolved_dir:
+        os.makedirs(resolved_dir, exist_ok=True)
+        logging.info("Launching Chrome Persistent Context for Maps extraction...")
+        browser = None
+        context = await _launch_persistent_browser(playwright_instance, resolved_dir, scraper_cfg)
+    else:
+        logging.info("Launching Ephemeral Chrome Context (NO browser profile) for Maps extraction...")
+        browser, context = await _launch_ephemeral_browser(playwright_instance, scraper_cfg)
+    page = context.pages[0] if context.pages else await context.new_page()
+    await page.add_init_script(_STEALTH_INIT_JS)
+    return browser, context, page
+
+
+async def _close_scraper_session(browser, context) -> None:
+    try:
+        if context is not None:
+            await context.close()
+    finally:
+        if browser is not None:
+            await browser.close()
+
+
 async def _run_geo_grid_tiles(
     page: Page, query: str, config: dict, *, run_id: Optional[int], niche: str, city: str,
     target_country: str, geo_cfg: Dict[str, Any], grid_mode: str, total_budget: int,
     saved_for_query: int, prefetched_geo_info: Optional[Dict[str, Any]],
     cooldown_min: int, cooldown_max: int,
+    reset_browser_fn=None, checkpoint_interval: int = 100,
+    checkpoint_state: Optional[Dict[str, int]] = None,
 ) -> int:
     step_deg = float(geo_cfg.get("step_deg", 0.04))
     grid_size = int(geo_cfg.get("grid_size", 3))
@@ -942,16 +984,25 @@ async def _run_geo_grid_tiles(
     tiles = generate_geo_tiles(geo_info["lat"], geo_info["lon"], grid_size=grid_size, step_deg=step_deg, bbox=geo_info.get("bbox"), cos_correction=True)
     tile_search = niche if city else query
     logging.info(f"[GEO] Executing {len(tiles)} tiles ({grid_size}x{grid_size}) for '{tile_search}' around '{loc_for_geo}' (remaining budget: {total_budget - saved_for_query}).")
+    state = checkpoint_state if checkpoint_state is not None else {"processed_since_reset": 0}
     harvested = 0
     for coord in tiles:
         remaining = total_budget - (saved_for_query + harvested)
         if remaining <= 0:
             logging.info(f"[GEO] Reached global target budget ({total_budget}); stopping grid early.")
             break
-        harvested += await scrape_single_query(
+        if reset_browser_fn is not None and state.get("processed_since_reset", 0) >= checkpoint_interval:
+            logging.info(f"[GEO] 100-lead checkpoint reached ({state['processed_since_reset']} leads processed); resetting browser session.")
+            page = await reset_browser_fn()
+            state["processed_since_reset"] = 0
+        tile_stats: Dict[str, Any] = {}
+        tile_saved = await scrape_single_query(
             page, query, config, geo_coord=coord, run_id=run_id, max_results_override=remaining,
-            search_text_override=tile_search, explicit_niche=niche, explicit_city=city,
+            search_text_override=tile_search, explicit_niche=niche, explicit_city=city, stats_out=tile_stats,
         )
+        harvested += tile_saved
+        tile_checked = int(tile_stats["organic_checked"] if "organic_checked" in tile_stats else tile_stats.get("seen_cards", 0))
+        state["processed_since_reset"] = state.get("processed_since_reset", 0) + max(tile_checked, tile_saved)
         if saved_for_query + harvested >= total_budget:
             break
         await page.wait_for_timeout(random.randint(cooldown_min, cooldown_max))
@@ -970,29 +1021,30 @@ async def run_maps_scraper(config, run_id: Optional[int] = None) -> int:
     total_harvested = 0
     raw_dir = scraper_cfg.get("user_data_dir", "data/chrome_lead_profile") if "user_data_dir" in scraper_cfg else "data/chrome_lead_profile"
     raw_dir = raw_dir.strip() or None if isinstance(raw_dir, str) else raw_dir
+    resolved_dir = (raw_dir if os.path.isabs(raw_dir) else os.path.join(PROJECT_ROOT, raw_dir)) if raw_dir else None
 
-    browser = None
+    browser = context = None
     async with async_playwright() as p:
-        if bool(scraper_cfg.get("use_profile", True)) and raw_dir:
-            resolved_dir = raw_dir if os.path.isabs(raw_dir) else os.path.join(PROJECT_ROOT, raw_dir)
-            os.makedirs(resolved_dir, exist_ok=True)
-            logging.info("Launching Chrome Persistent Context for Maps extraction...")
-            context = await _launch_persistent_browser(p, resolved_dir, scraper_cfg)
-        else:
-            logging.info("Launching Ephemeral Chrome Context (NO browser profile) for Maps extraction...")
-            browser, context = await _launch_ephemeral_browser(p, scraper_cfg)
+        browser, context, page = await _open_scraper_session(p, scraper_cfg, resolved_dir)
+
+        async def _reset_scraper_session() -> Page:
+            nonlocal browser, context, page
+            old_browser, old_context = browser, context
+            browser = context = None
+            await _close_scraper_session(old_browser, old_context)
+            browser, context, page = await _open_scraper_session(p, scraper_cfg, resolved_dir)
+            return page
 
         try:
-            page = context.pages[0] if context.pages else await context.new_page()
-            await page.add_init_script(_STEALTH_INIT_JS)
-
             geo_cfg = scraper_cfg.get("geo_grid", {})
             grid_mode = normalize_grid_mode(geo_cfg.get("enabled", "auto"))
             step_deg = float(geo_cfg.get("step_deg", 0.04))
-            escalate_threshold = int(geo_cfg.get("escalate_threshold", 90))
+            escalate_threshold = int(geo_cfg.get("escalate_threshold", 100))
+            checkpoint_interval = max(1, int(geo_cfg.get("checkpoint_interval", 100) or 100))
             target_country = config.get("app", {}).get("target_country", "US")
             total_budget = int(scraper_cfg.get("max_results_per_query", 50))
             cd_min, cd_max = int(scraper_cfg.get("query_cooldown_min_ms", 2500)), int(scraper_cfg.get("query_cooldown_max_ms", 5000))
+            checkpoint_state: Dict[str, int] = {"processed_since_reset": 0}
 
             for query in scraper_cfg.get("target_queries", []):
                 parsed_niche, parsed_city = parse_niche_and_city(query, target_country)
@@ -1008,23 +1060,25 @@ async def run_maps_scraper(config, run_id: Optional[int] = None) -> int:
                     )
                     saved_for_query += p1_count
                     total_harvested += p1_count
+                    checked_count = int(p1_stats["organic_checked"] if "organic_checked" in p1_stats else p1_stats.get("seen_cards", 0))
+                    checkpoint_state["processed_since_reset"] += max(checked_count, p1_count)
                     await page.wait_for_timeout(random.randint(cd_min, cd_max))
 
                     if grid_mode == "auto":
                         remaining = total_budget - saved_for_query
-                        hit_end, seen_cards = bool(p1_stats.get("hit_end_of_list")), int(p1_stats.get("seen_cards", 0))
-                        if remaining <= 0 or (total_budget <= escalate_threshold and seen_cards < escalate_threshold):
-                            logging.info("[GEO] Single pass completed within budget; skipping grid.")
-                        elif hit_end and seen_cards < escalate_threshold:
+                        hit_end = bool(p1_stats.get("hit_end_of_list"))
+                        if remaining <= 0 or (total_budget <= escalate_threshold and checked_count <= escalate_threshold):
+                            logging.info("[GEO] Single pass completed within threshold; skipping grid.")
+                        elif hit_end and checked_count <= escalate_threshold:
                             loc_check = city or query
                             prefetched_geo = await resolve_location_geo(page, loc_check, country_code=target_country)
                             if prefetched_geo and not should_skip_grid_for_small_area(prefetched_geo.get("bbox"), step_deg=step_deg):
-                                logging.info(f"[GEO] Phase 1 hit end-of-list at {seen_cards} cards, but '{loc_check}' spans multiple grid tiles; escalating.")
+                                logging.info(f"[GEO] Phase 1 hit end-of-list at {checked_count} listings, and requested={total_budget} (> {escalate_threshold}) in multi-tile '{loc_check}'; escalating.")
                                 should_run_grid = True
                             else:
-                                logging.info(f"[GEO] Reached end of list at {seen_cards} cards (< {escalate_threshold}); area/niche exhausted.")
+                                logging.info(f"[GEO] Reached end of list at {checked_count} listings (<= {escalate_threshold}); area/niche exhausted.")
                         else:
-                            logging.info(f"[GEO] Phase 1 reached {seen_cards} cards with {remaining} remaining; escalating to Geo-Grid Phase 2.")
+                            logging.info(f"[GEO] Auto-escalating to Geo-Grid Phase 2 (requested={total_budget}, checked={checked_count}, threshold={escalate_threshold}).")
                             should_run_grid = True
 
                 if should_run_grid and saved_for_query < total_budget:
@@ -1032,13 +1086,11 @@ async def run_maps_scraper(config, run_id: Optional[int] = None) -> int:
                         page, query, config, run_id=run_id, niche=niche, city=city, target_country=target_country,
                         geo_cfg=geo_cfg, grid_mode=grid_mode, total_budget=total_budget, saved_for_query=saved_for_query,
                         prefetched_geo_info=prefetched_geo, cooldown_min=cd_min, cooldown_max=cd_max,
+                        reset_browser_fn=_reset_scraper_session, checkpoint_interval=checkpoint_interval,
+                        checkpoint_state=checkpoint_state,
                     )
         finally:
-            try:
-                await context.close()
-            finally:
-                if browser is not None:
-                    await browser.close()
+            await _close_scraper_session(browser, context)
 
     logging.info(f"--- c1 Scraper Run Complete. Total Staged Today: {total_harvested} ---")
     return total_harvested

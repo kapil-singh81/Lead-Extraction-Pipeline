@@ -182,17 +182,32 @@ goto menu
 call :ensure_venv_for_menu || goto menu
 cls
 echo === RE-AUDIT / UPGRADE EXISTING LEADS ===
-"%VENV_PY%" -c "import json; from core import database; cfg=json.load(open('config.json', encoding='utf-8')); db=cfg.get('app',{}).get('db_path','data/lead_pipeline.db'); c=database.get_version_upgrade_counts(db); print('  Preview -> Eligible:', c['total_eligible'], '| Protected:', c['contacted_protected'], '| Disqualified:', c['disqualified_skipped'])"
+echo   [1] Normal Extraction ^(normal^)
+echo   [2] 30-Day Test ^(test_30day^)
+echo   [0] Back to Main Menu
+set "REAUDIT_WS_CHOICE="
+set /p "REAUDIT_WS_CHOICE=Select live workspace [1/2/0]: "
+if defined REAUDIT_WS_CHOICE set "REAUDIT_WS_CHOICE=!REAUDIT_WS_CHOICE: =!"
+if "!REAUDIT_WS_CHOICE!"=="0" goto menu
+set "REAUDIT_WS="
+if "!REAUDIT_WS_CHOICE!"=="1" set "REAUDIT_WS=normal"
+if "!REAUDIT_WS_CHOICE!"=="2" set "REAUDIT_WS=test_30day"
+if not defined REAUDIT_WS (
+    echo [WARN] Invalid workspace selection.
+    pause
+    goto menu
+)
+"%VENV_PY%" -c "from core import auditor, database, workspaces; cfg=database.get_default_config(); ws=workspaces.resolve_workspace('!REAUDIT_WS!', cfg); c=auditor.count_bulk_reaudit_leads(ws['db_path']); print(f'  Workspace: {ws[\"id\"]} ({ws[\"db_path\"]})'); print(f'  Preview -> Eligible: {c[\"eligible\"]} (Sites: {c[\"with_sites\"]}, No-Site: {c[\"no_site\"]}) | Protected Contacted: {c[\"contacted_protected\"]}')"
 if errorlevel 1 echo [WARN] Could not load DB preview counts.
 set "REAUDIT_LIMIT="
-set /p "REAUDIT_LIMIT=Max leads to upgrade (Enter for ALL eligible): "
+set /p "REAUDIT_LIMIT=Max leads to re-audit (Enter for ALL eligible): "
 if defined REAUDIT_LIMIT set "REAUDIT_LIMIT=!REAUDIT_LIMIT: =!"
 set "REAUDIT_CONFIRM="
-set /p "REAUDIT_CONFIRM=Proceed with upgrading eligible leads? [Y/n]: "
+set /p "REAUDIT_CONFIRM=Proceed with bulk re-audit on !REAUDIT_WS!? [Y/n]: "
 if defined REAUDIT_CONFIRM set "REAUDIT_CONFIRM=!REAUDIT_CONFIRM: =!"
 if /i "!REAUDIT_CONFIRM!"=="N" goto menu
 if /i "!REAUDIT_CONFIRM!"=="NO" goto menu
-set "REAUDIT_ARGS=--reaudit-upgrade"
+set "REAUDIT_ARGS=--reaudit-all --workspace !REAUDIT_WS!"
 if defined REAUDIT_LIMIT if not "!REAUDIT_LIMIT!"=="" set "REAUDIT_ARGS=!REAUDIT_ARGS! --limit !REAUDIT_LIMIT!"
 echo [*] Running: python -m core.auditor !REAUDIT_ARGS!
 "%VENV_PY%" -m core.auditor !REAUDIT_ARGS!
@@ -240,7 +255,7 @@ popd
 exit /b !EXIT_CODE!
 
 :run_reaudit_cli
-"%VENV_PY%" -m core.auditor --reaudit-upgrade %REST_ARGS%
+"%VENV_PY%" -m core.auditor --reaudit-all %REST_ARGS%
 set "EXIT_CODE=!errorlevel!"
 popd
 exit /b !EXIT_CODE!

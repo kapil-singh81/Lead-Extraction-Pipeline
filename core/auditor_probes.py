@@ -619,16 +619,24 @@ async def probe_primary_conversion_flow(page: Any, context: Any, lead: Dict[str,
         "after_hours_capture_present": False, "ota_commission_leak": False, "ota_domain": None,
         "dead_cta": False, "cta_http_status": None, "login_wall_detected": False,
         "interrogation_form_wall": False, "form_field_count": 0,
+        "probe_errors": [], "probe_partial_failure": False,
     }
     html_str, ld = (html if isinstance(html, str) else ""), (lead if isinstance(lead, dict) else {})
 
-    async def _eval_onpage(target_page: Any, fallback_html: str) -> Dict[str, Any]:
+    def _record_probe_err(tag: str, exc: Exception) -> None:
+        msg = f"{tag}:{type(exc).__name__}:{str(exc)[:120]}"
+        if msg not in result["probe_errors"]:
+            result["probe_errors"].append(msg)
+        result["probe_partial_failure"] = True
+
+    async def _eval_onpage(target_page: Any, fallback_html: str, *, err_tag: str = "onpage_probe_eval_failed") -> Dict[str, Any]:
         if target_page is not None and hasattr(target_page, "evaluate"):
             try:
                 if isinstance(res := await target_page.evaluate(V4_PROBE_ONPAGE_JS), dict):
                     return res
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.warning("Conversion probe evaluate failed (%s): %s", err_tag, exc)
+                _record_probe_err(err_tag, exc)
         if not fallback_html and target_page is not None and hasattr(target_page, "content"):
             try:
                 raw_h = await target_page.content()
@@ -712,7 +720,7 @@ async def probe_primary_conversion_flow(page: Any, context: Any, lead: Dict[str,
                 return {**result, "ota_commission_leak": True, "ota_domain": final_host}
             if br := _host_matches_domain_list(final_host, valid_booking):
                 result.update({"booking_destination": "valid_third_party_booking", "booking_provider": br, "after_hours_capture_present": True})
-            dest_data = await _eval_onpage(probe_page, "")
+            dest_data = await _eval_onpage(probe_page, "", err_tag="cta_dest_eval_failed")
             _check_iframes(dest_data)
             if result["has_valid_booking_iframe"]:
                 result["after_hours_capture_present"] = True
@@ -724,7 +732,8 @@ async def probe_primary_conversion_flow(page: Any, context: Any, lead: Dict[str,
                 if not result["login_wall_detected"]:
                     result.update({"has_working_form": True, "after_hours_capture_present": True})
         except Exception as exc:
-            logging.debug(f"1-click CTA probe skipped for {cta_href}: {exc}")
+            logging.warning("1-click CTA probe failed for %s: %s", cta_href, exc)
+            _record_probe_err("cta_probe_failed", exc)
         finally:
             await _safe_close_async(probe_page, check_is_closed=True)
     return result

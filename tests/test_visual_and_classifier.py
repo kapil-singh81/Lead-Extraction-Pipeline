@@ -1,6 +1,5 @@
 """Consolidated Vision Auditor and v4 Classifier tests."""
 
-import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -161,7 +160,8 @@ def test_vision_encoding_cascade_rotation_and_batch_persistence(tmp_path, fresh_
 async def test_single_search_vision_and_v4_reclassify_hook(fresh_db, isolated_cfg, monkeypatch):
     cfg = isolated_cfg
     cfg["app"]["db_path"] = fresh_db
-    cfg["v4_auditor"]["visual_audit"]["run_on_single_search"] = True
+    assert "run_on_single_search" not in cfg["v4_auditor"]["visual_audit"]
+    assert cfg["v4_auditor"]["visual_audit"]["enabled"] is True
     lid = database.insert_lead({"place_id": "ss_1", "business_name": "Single Search", "website_url": "https://ss.com"}, db_path=fresh_db)
     order = []
     monkeypatch.setattr(auditor, "process_no_website_leads", lambda c: 0)
@@ -267,3 +267,26 @@ def test_option_b_top10_partitioning_and_30day_ordering(fresh_db, isolated_cfg, 
         ),
     )
     assert call_order == ["vision", "reclassify", "top_n"]
+
+
+def test_vision_failure_telemetry_persisted_without_poisoning_breakdown(tmp_path, fresh_db, base_cfg, monkeypatch):
+    m, d = _make_shots(tmp_path, "vfail")
+    lid = database.insert_lead({"place_id": "vf_1", "business_name": "Fail Vision", "website_url": "https://fv.com", "dm_email": "o@fv.com", "screenshot_path": m}, db_path=fresh_db)
+    database.update_lead_audit(lid, {"audit_completed": True, "audit_confidence": "clean", "screenshot_path": m, "desktop_screenshot_path": d}, "outreach_ready", "Ready", 70.0, db_path=fresh_db)
+    row = database.get_lead_by_id(lid, db_path=fresh_db)
+
+    monkeypatch.setattr(visual_auditor, "_request_gemini_visual_audit", lambda p, imgs, c: (None, None))
+    summary = visual_auditor.run_pre_cutoff_visual_batch([row], base_cfg, db_path=fresh_db)
+    assert summary == {"attempted": 1, "succeeded": 0, "skipped_ineligible": 0, "skipped_cached": 0, "failed": 1}
+    after_fail = database.get_lead_by_id(lid, db_path=fresh_db)
+    assert after_fail["visual_breakdown_json"] is None
+    aud_fail = json.loads(after_fail["audit_json"])
+    assert aud_fail["vision_status"] == "failed" and aud_fail["vision_error"] == "vision_api_or_parse_failed"
+    assert visual_auditor.is_eligible_for_v4_visual_audit(after_fail, base_cfg)["eligible"] is True
+
+    monkeypatch.setattr(visual_auditor, "_request_gemini_visual_audit", lambda p, imgs, c: ({"luxury_aesthetic_score": 4, "luxury_fit_score": 4, "first_5_sec_clarity": 5, "visual_trust_impression": "generic_template", "is_already_modern_agency_grade": False, "above_the_fold_clarity": "Dated.", "concrete_visual_flaws": ["Cluttered"], "missing_trust_signals": ["Reviews"], "overlay_obscured_capture": False}, "gemini-4-hydrogen"))
+    assert visual_auditor.run_and_persist_v4_visual_audit(after_fail, base_cfg, db_path=fresh_db) is not None
+    after_ok = database.get_lead_by_id(lid, db_path=fresh_db)
+    aud_ok = json.loads(after_ok["audit_json"])
+    assert aud_ok["vision_status"] == "ok" and aud_ok["vision_error"] is None
+    assert json.loads(after_ok["visual_breakdown_json"])["vision_status"] == "ok"

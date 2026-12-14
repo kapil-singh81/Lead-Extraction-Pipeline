@@ -5,6 +5,7 @@ core/auditor.py - Orchestrates website auditing, Playwright capture, Gate 0,
 
 import asyncio
 import base64
+import copy
 import json
 import logging
 import os
@@ -378,10 +379,13 @@ async def audit_single_site(
             verified_wa_url = whatsapp_url if is_whatsapp_active else (lead.get("whatsapp_url") if lead.get("whatsapp_url") and existing_wa_src != "mobile_registry" and whatsapp_source != "mobile_registry" else None)
 
             is_chain = detect_chain_signals(page_url=page.url, body_text=metrics.get("body_text", ""), raw_links=metrics.get("raw_links", []), chain_cfg=chain_cfg)
+            probe_errors: List[str] = []
             try:
                 raw_v4_dom = await page.evaluate(V4_BUSINESS_HYGIENE_JS)
                 v4_dom = raw_v4_dom if isinstance(raw_v4_dom, dict) else {}
-            except Exception:
+            except Exception as hyg_exc:
+                logging.warning("Business hygiene probe failed for lead #%s: %s", lead_id, hyg_exc)
+                probe_errors.append(f"business_hygiene_eval_failed:{type(hyg_exc).__name__}:{str(hyg_exc)[:120]}")
                 v4_dom = {}
 
             v4_body = v4_dom.get("body_text") if isinstance(v4_dom.get("body_text"), str) else metrics.get("body_text", "")
@@ -403,6 +407,9 @@ async def audit_single_site(
             stack_info = detect_tech_stack_and_agency(html_content, v4_footer, config)
             visual_hygiene = evaluate_visual_hygiene(v4_dom.get("dom_hygiene", {}), v4_body, config)
             conversion_probe = await probe_primary_conversion_flow(page, context, lead, html_content, config)
+            for cp_err in (conversion_probe.get("probe_errors") or []):
+                if cp_err not in probe_errors:
+                    probe_errors.append(str(cp_err))
             maps_cross_check = cross_check_maps_vs_site(lead, v4_title, v4_h1, v4_body, html_content, v4_phones, v4_wa_links, has_call_tracking_js=bool(conversion_probe.get("has_call_tracking_js")))
             resolved_ind = lead.get("industry_key") or v4_classifier.classify_target_industry(lead.get("niche") or lead.get("search_query") or "", lead.get("business_name") or "", lead.get("country_code") or lead.get("country") or "", config)
             industry_proof = evaluate_industry_closing_proof(resolved_ind, v4_body, html_content, v4_img_count, conversion_probe, config)
@@ -436,6 +443,7 @@ async def audit_single_site(
                 "conversion_probe_json": json.dumps(conversion_probe, separators=(",", ":")),
                 "business_faults_json": json.dumps({"faults": business_faults, "visual_hygiene": visual_hygiene, "maps_cross_check": maps_cross_check, "industry_proof": industry_proof, "stack_info": stack_info}, separators=(",", ":")),
                 "ad_signals_json": format_ad_signals_json(matched_ad_signals), "is_chain": is_chain,
+                "probe_errors": list(probe_errors), "probe_partial_failure": bool(probe_errors),
                 **({"heavy_media_slow_load": True} if heavy_media_detected else {}),
             }
             lead_enriched = {**lead, **shared_contact_fields}
@@ -445,6 +453,9 @@ async def audit_single_site(
                 lead_enriched = contact_enrichment.apply_enrichment_to_audit(lead_enriched, audit_payload, enr_res)
             except Exception as enrich_exc:
                 logging.warning("v4 contact enrichment skipped for lead #%s: %s", lead_id, enrich_exc)
+                probe_errors.append(f"contact_enrichment_failed:{type(enrich_exc).__name__}:{str(enrich_exc)[:120]}")
+                audit_payload["probe_errors"] = list(probe_errors)
+                audit_payload["probe_partial_failure"] = True
 
             status, status_reason, priority_score = v4_classifier.classify_lead_v4(lead_enriched, audit_payload, config)
             if _should_preserve_status(lead):
@@ -573,6 +584,120 @@ async def _launch_mobile_browser(playwright_obj: Any, config: Dict[str, Any]) ->
     return browser, context
 
 
+_BULK_NON_CONTACTED_WHERE = (
+    "LOWER(COALESCE(status, 'new')) NOT IN ('contacted', 'replied', 'won', 'lost', 'closed_won', 'closed_lost', 'bounced', 'opted_out') "
+    "AND NOT EXISTS (SELECT 1 FROM outreach_log ol WHERE ol.lead_id = leads.id)"
+)
+
+
+def count_bulk_reaudit_leads(db_path: str) -> Dict[str, int]:
+    """Returns version-independent non-contacted lead counts for Option [8] preview."""
+    if not db_path or not os.path.isfile(db_path):
+        return {"eligible": 0, "with_sites": 0, "no_site": 0, "contacted_protected": 0}
+    database.init_db(db_path)
+    with database.get_connection(db_path) as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0] or 0)
+        eligible = int(conn.execute(f"SELECT COUNT(*) FROM leads WHERE {_BULK_NON_CONTACTED_WHERE}").fetchone()[0] or 0)
+        with_sites = int(conn.execute(f"SELECT COUNT(*) FROM leads WHERE {_BULK_NON_CONTACTED_WHERE} AND NOT {database._NO_URL_FILTER}").fetchone()[0] or 0)
+    return {
+        "eligible": eligible,
+        "with_sites": with_sites,
+        "no_site": max(0, eligible - with_sites),
+        "contacted_protected": max(0, total - eligible),
+    }
+
+
+def get_bulk_reaudit_leads(
+    db_path: str,
+    *,
+    with_sites_only: bool = False,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Fetches version-independent non-contacted leads for Option [8] bulk re-audit."""
+    if not db_path or not os.path.isfile(db_path):
+        return []
+    database.init_db(db_path)
+    clauses = [_BULK_NON_CONTACTED_WHERE]
+    if with_sites_only:
+        clauses.append(f"NOT {database._NO_URL_FILTER}")
+    sql = f"SELECT * FROM leads WHERE {' AND '.join(clauses)} ORDER BY id ASC"
+    params: List[Any] = []
+    if limit is not None and int(limit) > 0:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    with database.get_connection(db_path) as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+async def _close_audit_browser_session(browser: Any, context: Any) -> None:
+    await _safe_close_async(context)
+    await _safe_close_async(browser)
+
+
+async def _audit_leads_in_browser_chunks(
+    leads_to_audit: List[Dict[str, Any]],
+    config: Dict[str, Any],
+    *,
+    screenshots_dir: Optional[str] = None,
+    context_refresh_every: Optional[int] = None,
+) -> List[int]:
+    concurrency = max(1, int((config.get("auditor") or {}).get("concurrency_limit", 5)))
+    semaphore = asyncio.Semaphore(concurrency)
+    recycle_interval = max(
+        1,
+        int(context_refresh_every if context_refresh_every is not None else _get_v4_capture_cfg(config).get("context_recycle_interval", 25)),
+    )
+    audited_ids: List[int] = []
+    async with async_playwright() as p:
+        for start in range(0, len(leads_to_audit), recycle_interval):
+            chunk = leads_to_audit[start : start + recycle_interval]
+            browser, context = await _launch_mobile_browser(p, config)
+            try:
+                results = await asyncio.gather(*(audit_single_site(context, l, config, semaphore, screenshots_dir=screenshots_dir) for l in chunk))
+                audited_ids.extend(int(item["id"]) for item, ok in zip(chunk, results) if ok and isinstance(item, dict) and item.get("id") is not None)
+            finally:
+                await _close_audit_browser_session(browser, context)
+    return audited_ids
+
+
+async def _run_vision_and_reclassify(
+    audited_ids: List[int],
+    config: Dict[str, Any],
+    db_path: str,
+    *,
+    vision_enabled: Optional[bool] = None,
+) -> int:
+    if not audited_ids:
+        return 0
+    from core import visual_auditor
+
+    va_enabled = bool(visual_auditor.get_v4_visual_audit_cfg(config).get("enabled", True))
+    should_vision = va_enabled if vision_enabled is None else (bool(vision_enabled) and va_enabled)
+    if not should_vision:
+        return 0
+
+    succeeded = 0
+    audited_leads = [row for lid in audited_ids if (row := database.get_lead_by_id(lid, db_path=db_path)) is not None]
+    if not audited_leads:
+        return 0
+    try:
+        res = await asyncio.to_thread(visual_auditor.run_pre_cutoff_visual_batch, audited_leads, config, db_path=db_path)
+        succeeded = int((res or {}).get("succeeded", 0) or 0)
+    except Exception as va_exc:
+        logging.warning("v4 visual batch skipped: %s", va_exc)
+        err_msg = f"vision_batch_error:{type(va_exc).__name__}:{str(va_exc)[:120]}"
+        for row in audited_leads:
+            if visual_auditor.is_eligible_for_v4_visual_audit(row, config).get("eligible"):
+                visual_auditor._record_vision_telemetry(row, "failed", err_msg, db_path=db_path)
+    try:
+        refreshed = [row for lid in audited_ids if (row := database.get_lead_by_id(lid, db_path=db_path)) is not None]
+        if refreshed:
+            await asyncio.to_thread(v4_classifier.reclassify_leads_v4_batch, refreshed, config, db_path=db_path)
+    except Exception as v4_exc:
+        logging.warning("v4 reclassification skipped: %s", v4_exc)
+    return succeeded
+
+
 async def run_site_auditor(
     config, re_audit: bool = False, lead_id: Optional[int] = None, screenshots_dir: Optional[str] = None,
     context_refresh_every: Optional[int] = None, vision_enabled: Optional[bool] = None,
@@ -588,42 +713,58 @@ async def run_site_auditor(
         logging.info("No websites pending audit.")
         return
 
-    concurrency = config["auditor"].get("concurrency_limit", 5)
-    logging.info(f"Found {len(leads_to_audit)} websites to audit (re_audit={re_audit}). Concurrency limit: {concurrency}")
-    semaphore = asyncio.Semaphore(concurrency)
-    recycle_interval = max(1, int(context_refresh_every if context_refresh_every is not None else _get_v4_capture_cfg(config).get("context_recycle_interval", 25)))
-    launch_kwargs, context_kwargs = _build_chromium_launch_kwargs(config), _build_mobile_context_kwargs(config)
-
-    audited_ids: List[int] = []
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(**launch_kwargs)
-        try:
-            for start in range(0, len(leads_to_audit), recycle_interval):
-                chunk = leads_to_audit[start : start + recycle_interval]
-                context = await browser.new_context(**context_kwargs)
-                try:
-                    results = await asyncio.gather(*(audit_single_site(context, l, config, semaphore, screenshots_dir=screenshots_dir) for l in chunk))
-                    audited_ids.extend(int(item["id"]) for item, ok in zip(chunk, results) if ok and isinstance(item, dict) and item.get("id") is not None)
-                finally:
-                    await context.close()
-        finally:
-            await browser.close()
-
-    should_vision = _should_run_v4_visual_hook(config, "run_on_single_search")
-    if vision_enabled is not None:
-        should_vision = bool(vision_enabled) and should_vision
-    if audited_ids and should_vision:
-        try:
-            from core import visual_auditor
-            if audited_leads := [row for lid in audited_ids if (row := database.get_lead_by_id(lid, db_path=db_path)) is not None]:
-                await asyncio.to_thread(visual_auditor.run_pre_cutoff_visual_batch, audited_leads, config, db_path=db_path)
-                try:
-                    await asyncio.to_thread(v4_classifier.reclassify_leads_v4_batch, audited_leads, config, db_path=db_path)
-                except Exception as v4_exc:
-                    logging.warning("Single-search v4 reclassification skipped: %s", v4_exc)
-        except Exception as va_exc:
-            logging.warning("Single-search v4 visual batch skipped: %s", va_exc)
+    logging.info(f"Found {len(leads_to_audit)} websites to audit (re_audit={re_audit}). Concurrency limit: {config['auditor'].get('concurrency_limit', 5)}")
+    audited_ids = await _audit_leads_in_browser_chunks(
+        leads_to_audit, config, screenshots_dir=screenshots_dir, context_refresh_every=context_refresh_every,
+    )
+    await _run_vision_and_reclassify(audited_ids, config, db_path, vision_enabled=vision_enabled)
     logging.info("--- Site Audits & Routing Pass Complete ---")
+
+
+async def run_bulk_reaudit(
+    config,
+    *,
+    workspace_id: str = "normal",
+    with_sites_only: bool = False,
+    limit: Optional[int] = None,
+    vision_enabled: Optional[bool] = None,
+    context_refresh_every: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Option [8] version-independent bulk re-audit across all non-contacted leads in a workspace."""
+    from core import workspaces
+
+    resolved_cfg, _ = _resolve_auditor_config(config)
+    ws = workspaces.resolve_workspace(workspace_id, resolved_cfg)
+    scoped_cfg = copy.deepcopy(resolved_cfg)
+    scoped_cfg.setdefault("app", {})["db_path"] = ws["db_path"]
+    scoped_cfg.setdefault("v3_evidence", {}).setdefault("screenshots", {})["dir"] = ws["screenshot_dir"]
+    database.init_db(ws["db_path"])
+
+    leads = get_bulk_reaudit_leads(ws["db_path"], with_sites_only=with_sites_only, limit=limit)
+    path_a_leads = [l for l in leads if v4_classifier.sanitize_url(l.get("website_url"))]
+    path_b_leads = [] if with_sites_only else [l for l in leads if not v4_classifier.sanitize_url(l.get("website_url"))]
+
+    path_b_count = 0
+    for lead in path_b_leads:
+        _audit_no_website_single_lead(lead, scoped_cfg, db_path=ws["db_path"])
+        path_b_count += 1
+
+    audited_ids = (
+        await _audit_leads_in_browser_chunks(
+            path_a_leads, scoped_cfg, screenshots_dir=ws["screenshot_dir"], context_refresh_every=context_refresh_every,
+        )
+        if path_a_leads
+        else []
+    )
+    vision_succeeded = await _run_vision_and_reclassify(audited_ids, scoped_cfg, ws["db_path"], vision_enabled=vision_enabled)
+    return {
+        "workspace_id": ws["id"],
+        "db_path": ws["db_path"],
+        "total_selected": len(leads),
+        "path_a_audited": len(audited_ids),
+        "path_b_classified": path_b_count,
+        "vision_succeeded": vision_succeeded,
+    }
 
 
 async def _reaudit_lead_async(
@@ -686,14 +827,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Site Auditor")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
     parser.add_argument("--re-audit", action="store_true", help="Re-audit all existing leads in the database that have websites")
-    parser.add_argument("--reaudit-upgrade", action="store_true", help="Option [8] version-independent re-audit (rewrite queued for v4.11)")
-    parser.add_argument("--limit", type=int, default=None, help="Max leads to upgrade")
-    parser.add_argument("--with-sites-only", action="store_true", help="Only upgrade leads that have a website URL when running --reaudit-upgrade")
+    parser.add_argument("--reaudit-all", action="store_true", help="Option [8] version-independent bulk re-audit across non-contacted leads")
+    parser.add_argument("--reaudit-upgrade", action="store_true", help="Alias for --reaudit-all")
+    parser.add_argument("--workspace", default="normal", help="Target workspace ID for Option [8] (e.g. normal or test_30day)")
+    parser.add_argument("--limit", type=int, default=None, help="Max leads to re-audit")
+    parser.add_argument("--with-sites-only", action="store_true", help="Only re-audit leads that have a website URL")
+    parser.add_argument("--no-vision", action="store_true", help="Disable Gemini Vision during audit")
     parser.add_argument("--lead-id", type=int, default=None, help="Re-audit a specific lead ID")
     args = parser.parse_args()
 
-    if args.reaudit_upgrade:
-        print("[!] Option [8] bulk re-audit rewrite is queued for v4.11 (see v4.11-bugs.md #20/#34).")
-        sys.exit(2)
     cfg, _ = _resolve_auditor_config(args.config)
-    asyncio.run(run_site_auditor(cfg, re_audit=args.re_audit, lead_id=args.lead_id))
+    vision_ovr = False if args.no_vision else None
+    if args.reaudit_all or args.reaudit_upgrade:
+        asyncio.run(run_bulk_reaudit(cfg, workspace_id=args.workspace, with_sites_only=args.with_sites_only, limit=args.limit, vision_enabled=vision_ovr))
+    else:
+        asyncio.run(run_site_auditor(cfg, re_audit=args.re_audit, lead_id=args.lead_id, vision_enabled=vision_ovr))

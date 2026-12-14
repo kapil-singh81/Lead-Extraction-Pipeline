@@ -313,6 +313,12 @@ def test_run_bat_crlf_requirements_and_shifted_args(tmp_path):
     for label in (":run_qa_cli", ":run_30day_test_cli", ":run_pipeline_args", ":run_reaudit_cli"):
         sec = text.split(label, 1)[1].split("exit /b", 1)[0]
         assert "%REST_ARGS%" in sec and "%*" not in sec
+    # #2 & #20: Option [8] workspace picker + version-independent --reaudit-all wiring (no deleted get_version_upgrade_counts)
+    assert "get_version_upgrade_counts" not in text
+    menu_reaudit_sec = text.split(":menu_reaudit", 1)[1].split(":menu_30day_test", 1)[0]
+    assert "REAUDIT_WS=normal" in menu_reaudit_sec and "REAUDIT_WS=test_30day" in menu_reaudit_sec
+    assert "count_bulk_reaudit_leads" in menu_reaudit_sec and "--reaudit-all --workspace" in menu_reaudit_sec
+    assert "--reaudit-all %REST_ARGS%" in text.split(":run_reaudit_cli", 1)[1].split("exit /b", 1)[0]
 
     if sys.platform == "win32":
         prep = text[text.index(":prep_shifted_args"):text.index(":dispatch_shifted_cmd")].replace("\n", "\r\n").replace("\r\r\n", "\r\n")

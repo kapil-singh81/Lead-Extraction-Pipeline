@@ -593,9 +593,10 @@ def enrich_lead_contacts(
 
     hp_extract = extract_emails_from_html(homepage_html or "", source_page="homepage", website_url=target_url, agency_domains=agency_domains, config=cfg)
     all_candidates = list(hp_extract["candidates"]) + [
-        {"email": v, "source_page": "existing_lead", "source_method": "existing_lead"}
+        {"email": addr, "source_page": "existing_lead", "source_method": "existing_lead"}
         for field in ("dm_email", "generic_email", "email")
-        if (v := str(ld.get(field) or "").strip().lower()) and is_valid_email_syntax(v)
+        for raw_part in re.split(r"[,;]+", str(ld.get(field) or ""))
+        if (addr := raw_part.strip().lower()) and is_valid_email_syntax(addr)
     ]
     html_rejected = len(hp_extract["rejected"])
     wa_nums, in_mobiles, tel_nums = [], [], []

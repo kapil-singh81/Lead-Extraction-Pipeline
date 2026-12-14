@@ -23,7 +23,6 @@ def _load_default_visual_audit() -> Dict[str, Any]:
     fallback: Dict[str, Any] = {
         "enabled": True,
         "run_pre_cutoff": True,
-        "run_on_single_search": False,
         "run_on_reaudit": True,
         "models": ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen"],
         "request_delay_sec": 2.5,
@@ -355,26 +354,89 @@ def _request_gemini_visual_audit(prompt: str, image_parts: List[Dict[str, Any]],
     )
 
 
-def run_v4_visual_audit(lead: Dict[str, Any], config: Optional[Dict[str, Any]], force: bool = False) -> Optional[Dict[str, Any]]:
-    """Runs gated single-lead multimodal Gemini Vision audit and returns normalized dict or None."""
+def _record_vision_telemetry(
+    lead: Any,
+    vision_status: str,
+    vision_error: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Persists vision_status and vision_error onto lead and leads.audit_json without touching visual_breakdown_json."""
+    if not isinstance(lead, dict):
+        return
+    lead["vision_status"] = vision_status
+    lead["vision_error"] = vision_error
+    audit_obj = v4_classifier.safe_parse_json_dict(lead.get("audit_json"))
+    audit_obj["vision_status"] = vision_status
+    audit_obj["vision_error"] = vision_error
+    serialized_audit = json.dumps(audit_obj, separators=(",", ":"))
+    lead["audit_json"] = serialized_audit
+
+    if lead.get("id") is None or not db_path:
+        return
+    conn = None
+    try:
+        conn = database.get_connection(db_path)
+        with conn:
+            conn.execute(
+                "UPDATE leads SET audit_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (serialized_audit, int(lead["id"])),
+            )
+    except Exception as exc:
+        logging.warning("Failed persisting vision telemetry for lead %s: %s", lead.get("id"), exc)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _run_v4_visual_audit_with_telemetry(
+    lead: Dict[str, Any],
+    config: Optional[Dict[str, Any]],
+    force: bool = False,
+) -> tuple:
     gate = is_eligible_for_v4_visual_audit(lead, config, force=force)
     if not gate.get("eligible"):
-        return None
+        return None, None, None
     parts = [p for p in (_encode_screenshot_part(s) for s in (gate.get("screenshots") or [])) if p is not None]
     if not parts:
-        return None
+        return None, "failed", "screenshot_encode_failed"
     cfg = config or {}
     prompt = build_visual_audit_prompt(lead, cfg, has_mobile=bool(gate.get("has_mobile")), has_desktop=bool(gate.get("has_desktop")))
-    normalized, model_used = _request_gemini_visual_audit(prompt, parts, cfg)
+    try:
+        normalized, model_used = _request_gemini_visual_audit(prompt, parts, cfg)
+    except Exception as exc:
+        return None, "failed", f"vision_request_exception:{type(exc).__name__}:{str(exc)[:120]}"
     if normalized is None:
-        return None
-    normalized.update({"model_used": model_used, "images_analyzed": len(parts), "has_mobile_image": bool(gate.get("has_mobile")), "has_desktop_image": bool(gate.get("has_desktop")), "contact_channel": str(gate.get("contact_channel") or "none")})
-    return normalized
+        return None, "failed", "vision_api_or_parse_failed"
+    normalized.update({
+        "model_used": model_used, "images_analyzed": len(parts),
+        "has_mobile_image": bool(gate.get("has_mobile")), "has_desktop_image": bool(gate.get("has_desktop")),
+        "contact_channel": str(gate.get("contact_channel") or "none"),
+        "vision_status": "ok", "vision_error": None,
+    })
+    return normalized, "ok", None
+
+
+def run_v4_visual_audit(lead: Dict[str, Any], config: Optional[Dict[str, Any]], force: bool = False) -> Optional[Dict[str, Any]]:
+    """Runs gated single-lead multimodal Gemini Vision audit and returns normalized dict or None."""
+    result, status, err = _run_v4_visual_audit_with_telemetry(lead, config, force=force)
+    if status == "failed":
+        logging.warning("v4 visual audit failed for lead %s: %s", (lead or {}).get("id"), err)
+        if isinstance(lead, dict):
+            lead["vision_status"] = "failed"
+            lead["vision_error"] = err
+    return result
 
 
 def run_and_persist_v4_visual_audit(lead: Dict[str, Any], config: Optional[Dict[str, Any]], db_path: Optional[str] = None, force: bool = False) -> Optional[Dict[str, Any]]:
-    """Runs gated single-lead Vision audit and immediately persists visual_breakdown_json if non-None."""
-    result = run_v4_visual_audit(lead, config, force=force)
+    """Runs gated single-lead Vision audit and immediately persists visual_breakdown_json or failure telemetry."""
+    result, status, err = _run_v4_visual_audit_with_telemetry(lead, config, force=force)
+    if status == "failed":
+        logging.warning("v4 visual audit failed for lead %s: %s", (lead or {}).get("id"), err)
+        _record_vision_telemetry(lead, "failed", err, db_path=db_path)
+        return None
     if result is None:
         return None
     serialized = json.dumps(result, separators=(",", ":"))
@@ -382,6 +444,7 @@ def run_and_persist_v4_visual_audit(lead: Dict[str, Any], config: Optional[Dict[
         lead["visual_breakdown_json"] = serialized
         if lead.get("id") is not None:
             _persist_visual_breakdown(int(lead["id"]), serialized, db_path=db_path)
+    _record_vision_telemetry(lead, "ok", None, db_path=db_path)
     return result
 
 

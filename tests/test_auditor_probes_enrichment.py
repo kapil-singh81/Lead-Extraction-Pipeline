@@ -12,8 +12,7 @@ import dns.resolver
 from playwright.async_api import async_playwright
 import pytest
 
-from core import auditor, auditor_gate0, auditor_probes, contact_enrichment, database, visual_auditor
-from tests.conftest import REPO_ROOT
+from core import auditor, auditor_gate0, auditor_probes, contact_enrichment, database, v4_classifier, visual_auditor
 
 
 def _encode_cfemail(email: str, key: int = 0x5A) -> str:
@@ -357,3 +356,90 @@ def test_reaudit_unlocks_vision_and_no_website_instagram_preservation(tmp_path, 
     assert auditor_gate0._should_preserve_status({"status": "contacted"}) is True
     assert auditor_gate0._should_preserve_status({"status": "disqualified", "status_reason": "Healthy Website (No Conversion Opportunity)"}) is False
     assert auditor_gate0._should_preserve_status({"status": "disqualified", "status_reason": "Custom operator rejection reason"}) is True
+
+
+@pytest.mark.asyncio
+async def test_comma_emails_probe_telemetry_canonical_vision_toggle_and_bulk_reaudit(tmp_path, fresh_db, isolated_cfg, monkeypatch):
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    cfg = isolated_cfg
+
+    # #17: Comma and semicolon separated existing emails are split, validated, and ranked
+    enr = contact_enrichment.enrich_lead_contacts(
+        {
+            "business_name": "Apex Med Spa", "country_code": "US", "website_url": "https://apexmed.com",
+            "dm_email": "info@apexmed.com, dr.jane@apexmed.com; owner@gmail.com",
+        },
+        homepage_html="<html><body>Welcome</body></html>", config=cfg,
+        mx_resolver=lambda d, t: ["mx.apexmed.com."], mx_cache={},
+    )
+    assert enr["best_email"] == "dr.jane@apexmed.com" and enr["best_tier"] == 1
+    assert {"dr.jane@apexmed.com", "info@apexmed.com", "owner@gmail.com"} == {c["email"] for c in enr["candidates"]}
+
+    # #22: Conversion probe & business hygiene failures emit explicit probe_errors and probe_partial_failure
+    bad_cta_page = AsyncMock(is_closed=MagicMock(return_value=False), goto=AsyncMock(side_effect=TimeoutError("cta timeout")))
+    bad_ctx = MagicMock(new_page=AsyncMock(return_value=bad_cta_page))
+    cp_fail = await auditor_probes.probe_primary_conversion_flow(None, bad_ctx, {"country_code": "US"}, '<a href="https://apexmed.com/book">Book Now</a>', cfg)
+    assert cp_fail["probe_partial_failure"] is True and any("cta_probe_failed" in e for e in cp_fail["probe_errors"])
+
+    cfg["app"]["db_path"] = fresh_db
+    cfg["v4_auditor"]["capture"]["enable_desktop_capture"] = False
+    lid_p = database.insert_lead({"place_id": "p_err_1", "business_name": "Probe Fail Co", "website_url": "https://probefail.com", "dm_email": "a@probefail.com"}, db_path=fresh_db)
+    p_hyg_fail = _build_clean_page("https://probefail.com", '<html><body><a href="https://probefail.com/book">Book Now</a></body></html>', title="Probe Fail Co")
+    orig_eval = p_hyg_fail.evaluate.side_effect
+
+    async def hyg_fail_eval(script, *args, **kw):
+        if "broken_images_count" in script:
+            raise RuntimeError("dom evaluate crashed")
+        return await orig_eval(script, *args, **kw)
+
+    p_hyg_fail.evaluate = AsyncMock(side_effect=hyg_fail_eval)
+    p_hyg_ctx = MagicMock(new_page=AsyncMock(side_effect=[p_hyg_fail, bad_cta_page]))
+    monkeypatch.setattr(auditor, "detect_chain_signals", lambda **kw: 0)
+    monkeypatch.setattr(contact_enrichment, "check_domain_mx", lambda *a, **kw: "valid_mx")
+    assert await auditor.audit_single_site(p_hyg_ctx, database.get_lead_by_id(lid_p, db_path=fresh_db), cfg, asyncio.Semaphore(1), screenshots_dir=str(tmp_path / "shots")) is True
+    p_aud = json.loads(database.get_lead_by_id(lid_p, db_path=fresh_db)["audit_json"])
+    assert p_aud["probe_partial_failure"] is True
+    assert any("business_hygiene_eval_failed" in e for e in p_aud["probe_errors"])
+    assert any("cta_probe_failed" in e for e in p_aud["probe_errors"])
+
+    # #8 & #23 + #21: Canonical Vision toggle (vision_enabled=False disables) + full browser restart per chunk
+    t30_db = cfg["workspaces"]["named"]["test_30day"]["db_path"]
+    database.init_db(t30_db)
+    id_new = database.insert_lead({"place_id": "b_new", "business_name": "New Site", "website_url": "https://newsite.com", "status": "new", "dm_email": "a@newsite.com"}, db_path=t30_db)
+    id_dq = database.insert_lead({"place_id": "b_dq", "business_name": "DQ Site", "website_url": "https://dqsite.com", "status": "disqualified", "dm_email": "a@dqsite.com"}, db_path=t30_db)
+    id_nosite = database.insert_lead({"place_id": "b_ns", "business_name": "No Site", "website_url": None, "status": "new"}, db_path=t30_db)
+    id_con = database.insert_lead({"place_id": "b_con", "business_name": "Contacted", "website_url": "https://consite.com", "status": "contacted"}, db_path=t30_db)
+    counts = auditor.count_bulk_reaudit_leads(t30_db)
+    assert counts == {"eligible": 3, "with_sites": 2, "no_site": 1, "contacted_protected": 1}
+
+    launches, closes = [], []
+
+    class BulkPWCM:
+        async def __aenter__(self):
+            async def mk_launch(**kw):
+                br = MagicMock(new_context=AsyncMock(return_value=AsyncMock(close=AsyncMock())), close=AsyncMock(side_effect=lambda: closes.append("br")))
+                launches.append(br)
+                return br
+            return MagicMock(chromium=MagicMock(launch=AsyncMock(side_effect=mk_launch)))
+
+        async def __aexit__(self, *a): return False
+
+    cfg["v4_auditor"]["capture"]["context_recycle_interval"] = 1
+    vision_spy = MagicMock(return_value={"attempted": 0, "succeeded": 0})
+    monkeypatch.setattr(auditor, "async_playwright", lambda: BulkPWCM())
+    monkeypatch.setattr(auditor, "audit_single_site", AsyncMock(return_value=True))
+    monkeypatch.setattr(visual_auditor, "run_pre_cutoff_visual_batch", vision_spy)
+    monkeypatch.setattr(v4_classifier, "reclassify_leads_v4_batch", lambda *a, **kw: [])
+
+    # vision_enabled=False disables Vision even when config enabled=True
+    bulk_res = await auditor.run_bulk_reaudit(cfg, workspace_id="test_30day", vision_enabled=False)
+    assert bulk_res["workspace_id"] == "test_30day" and bulk_res["path_a_audited"] == 2 and bulk_res["path_b_classified"] == 1
+    assert len(launches) == 2 and len(closes) == 2
+    vision_spy.assert_not_called()
+    assert database.get_lead_by_id(id_con, db_path=t30_db)["status"] == "contacted"
+    assert database.get_lead_by_id(id_nosite, db_path=t30_db)["lead_lane"] == "lane_no_site_or_broken"
+    assert {r["id"] for r in auditor.get_bulk_reaudit_leads(t30_db, with_sites_only=True)} == {id_new, id_dq}
+
+    # With vision_enabled=None and config enabled=True (without run_on_single_search), Vision runs!
+    await auditor.run_bulk_reaudit(cfg, workspace_id="test_30day", with_sites_only=True, limit=1)
+    assert vision_spy.call_count == 1

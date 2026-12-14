@@ -780,8 +780,8 @@
       ]
     },
     "visual_audit": {
+      "enabled": true,
       "run_pre_cutoff": true,
-      "run_on_single_search": false,
       "run_on_reaudit": true,
       "models": [
         "gemini-3.5-flash-lite",

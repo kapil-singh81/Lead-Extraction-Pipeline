@@ -312,7 +312,7 @@ async def test_blank_retry_desktop_clamp_overlays_and_context_recycle(tmp_path, 
     monkeypatch.setattr(auditor, "async_playwright", lambda: FakeCM())
     await auditor.run_site_auditor(cfg)
     assert len(ctxs) == 3 and all(c.close.await_count == 1 for c in ctxs)
-    mock_br.close.assert_awaited_once()
+    assert mock_pw.chromium.launch.await_count == 3 and mock_br.close.await_count == 3
 
 
 @pytest.mark.asyncio

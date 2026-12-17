@@ -150,6 +150,16 @@ def test_streamlined_pages_sidebar_settings_and_removed_legacy_ui(dash_env):
     for removed in ("All Cards Grid", "Cards Grid", "All Tiers", "Pipeline Breakdown", "v4-top-controls-strip"):
         assert removed not in r_q.text
 
+    # Review count=None (hidden by Maps Limited View) renders cleanly without 'None' or '0 reviews'
+    with database.get_connection(dash_env["db_path"]) as conn:
+        conn.execute("UPDATE leads SET review_count = NULL WHERE id = ?", (q_id,))
+    r_hidden = client.get("/")
+    assert r_hidden.status_code == 200 and "reviews hidden" in r_hidden.text and "(hidden)" in r_hidden.text and "(None" not in r_hidden.text
+    r_tbl_hidden = client.get("/leads?status=all")
+    assert r_tbl_hidden.status_code == 200 and "(hidden)" in r_tbl_hidden.text and "(None" not in r_tbl_hidden.text
+    with database.get_connection(dash_env["db_path"]) as conn:
+        conn.execute("UPDATE leads SET review_count = 120 WHERE id = ?", (q_id,))
+
     # Dedicated Follow-Ups Today (Split Workspace with HTMX tile loading, strictly today-only)
     r_fu = client.get("/followups")
     assert r_fu.status_code == 200 and "Jaipur Glow Clinic" in r_fu.text and "Blocked WAF Site" not in r_fu.text
@@ -257,15 +267,49 @@ def test_unified_card_drawer_pitch_tabs_crm_and_followup_mutations(dash_env, mon
     assert r_ai.status_code == 200
     assert "Day 1" in r_ai.text and "Follow-Up 1" in r_ai.text and "Model / API" in r_ai.text
 
+    # When AI generation falls back due to API error, UI shows exact error banner and preserves prior AI pitch
+    def _fake_fallback_pitches(*a, **kw):
+        return {
+            "ok": True,
+            "blocked": False,
+            "model": "deterministic_v4_fallback",
+            "key_slot": "fallback",
+            "source": "deterministic_v4_fallback",
+            "used_screenshot": False,
+            "error_detail": "Gemini API HTTP 404 on gemini-bad-model (NOT_FOUND)",
+            "validation_fallback_reasons": ["gemini_request_failed"],
+            "pitches": _fake_ai_pitches()["pitches"],
+        }
+
+    with monkeypatch.context() as mp:
+        mp.setattr(v4_outreach, "generate_ai_pitches_for_lead", _fake_fallback_pitches)
+        mp.setattr(dashboard, "generate_ai_pitches_for_lead", _fake_fallback_pitches)
+        r_fb = client.post(f"/leads/{q_id}/generate-ai-pitch", data={"is_drawer": "true", "force": "1"})
+        assert r_fb.status_code == 200
+        assert "HTTP 404" in r_fb.text and "ai-pitch-warning" in r_fb.text
+        saved_after = json.loads(database.get_lead_by_id(q_id, db_path=db_path)["ai_pitches_json"])
+        assert saved_after["model"] == "gemini-2.5-flash"
+
+    # Frontend template enforces 30s timeout, XHR abort on watchdog, .htmx-request cleanup, and error display
+    base_html = (Path(__file__).resolve().parent.parent / "templates" / "base.html").read_text(encoding="utf-8")
+    assert "AI_PITCH_REQUEST_TIMEOUT_MS = 30000" in base_html
+    assert "xhr.abort()" in base_html and "htmx-request" in base_html and "loadend" in base_html
+
     # Inline Contact Update & Quick Actions
     r_upd = client.post(f"/api/leads/{q_id}/update", data={"dm_email": "ceo@apexspa.com", "phone": "(512) 555-0199"})
     assert r_upd.status_code == 200 and database.get_lead_by_id(q_id, db_path=db_path)["dm_email"] == "ceo@apexspa.com"
 
+    pre_prime_cnt = client.get("/api/v4/lanes").json()["lane_counts"]["lane_prime_rebuild"]
     assert client.post(f"/api/leads/{q_id}/action", data={"action": "defer"}).status_code == 200
     assert database.get_lead_by_id(q_id, db_path=db_path)["status"] == "deferred"
+    assert "Apex Med Spa" not in client.get("/?lane=lane_prime_rebuild").text
+    assert client.get("/api/v4/lanes").json()["lane_counts"]["lane_prime_rebuild"] == max(0, pre_prime_cnt - 1)
     assert client.post(f"/api/leads/{q_id}/action", data={"action": "disqualified", "reason": "Test"}).status_code == 200
     row_dq = database.get_lead_by_id(q_id, db_path=db_path)
     assert row_dq["status"] == "disqualified" and row_dq["is_top10_selected"] == 0
+    assert "Apex Med Spa" not in client.get("/?lane=lane_prime_rebuild").text
+    assert client.get("/api/v4/lanes").json()["lane_counts"]["lane_prime_rebuild"] == max(0, pre_prime_cnt - 1)
+    assert "Apex Med Spa" in client.get("/leads?status=disqualified").text
 
     # Channel status log + Delete outreach log
     assert client.post(f"/leads/{q_id}/channel-status", data={"channel": "whatsapp", "outcome": "sent", "mode": "log", "notes": "Test WA"}).status_code == 200

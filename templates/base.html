@@ -220,12 +220,15 @@
 
   <!-- Shared Screenshot Lightbox Modal (Click outside frame or Esc to return) -->
   <div id="screenshot-lightbox-modal" class="screenshot-lightbox-backdrop" onclick="handleScreenshotBackdropClick(event)" role="dialog" aria-modal="true" aria-label="Screenshot preview">
-    <div class="screenshot-lightbox-frame" onclick="event.stopPropagation()">
+    <div id="screenshot-lightbox-frame" class="screenshot-lightbox-frame" onclick="event.stopPropagation()">
       <div class="screenshot-lightbox-header">
         <span id="screenshot-lightbox-title" class="screenshot-lightbox-title">Mobile Screenshot</span>
-        <button type="button" class="screenshot-lightbox-close" onclick="closeScreenshotModal()" aria-label="Close screenshot preview">✕</button>
+        <div class="screenshot-lightbox-actions">
+          <button type="button" id="screenshot-zoom-toggle" class="screenshot-lightbox-zoom-btn" onclick="toggleScreenshotZoom()" title="Toggle between Fit Width and 100% Native Size">100% Zoom</button>
+          <button type="button" class="screenshot-lightbox-close" onclick="closeScreenshotModal()" aria-label="Close screenshot preview">✕</button>
+        </div>
       </div>
-      <div class="screenshot-lightbox-body">
+      <div id="screenshot-lightbox-body" class="screenshot-lightbox-body">
         <img id="screenshot-lightbox-img" src="" alt="Full website screenshot" class="screenshot-lightbox-img">
       </div>
     </div>
@@ -355,13 +358,19 @@
       formBody.set('ai_model', modelVal);
       formBody.set('ai_key_slot', keyVal);
 
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var fetchTimer = controller ? setTimeout(function() { controller.abort(); }, 30000) : null;
+      if (controller && window.__registerAiAbortController) {
+        window.__registerAiAbortController(controller);
+      }
       fetch('/leads/' + encodeURIComponent(cleanId) + '/generate-ai-pitch', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'HX-Request': 'true'
         },
-        body: formBody.toString()
+        body: formBody.toString(),
+        signal: controller ? controller.signal : undefined
       })
         .then(function(resp) {
           return resp.text().then(function(html) {
@@ -396,8 +405,18 @@
         })
         .catch(function(err) {
           console.error('Failed to generate AI DM before opening WhatsApp:', err);
+          var msg = (err && err.name === 'AbortError')
+            ? 'AI pitch request timed out after 30s and was cancelled.'
+            : ('AI pitch request failed: ' + ((err && err.message) || 'network error'));
+          if (typeof window.__showAiPitchErrorBanner === 'function') {
+            window.__showAiPitchErrorBanner(btn, msg);
+          }
         })
         .finally(function() {
+          if (fetchTimer) clearTimeout(fetchTimer);
+          if (controller && window.__unregisterAiAbortController) {
+            window.__unregisterAiAbortController(controller);
+          }
           if (document.body.contains(btn)) {
             delete btn.dataset.generating;
             btn.classList.remove('is-generating');
@@ -607,19 +626,46 @@
     function openScreenshotModal(triggerEl) {
       if (!triggerEl) return;
       var modal = document.getElementById('screenshot-lightbox-modal');
+      var frame = document.getElementById('screenshot-lightbox-frame');
+      var body = document.getElementById('screenshot-lightbox-body');
       var img = document.getElementById('screenshot-lightbox-img');
       var titleEl = document.getElementById('screenshot-lightbox-title');
+      var zoomBtn = document.getElementById('screenshot-zoom-toggle');
       var shotUrl = triggerEl.getAttribute('data-shot-url') || '';
+      var shotKind = (triggerEl.getAttribute('data-shot-kind') || '').toLowerCase();
       var shotTitle = triggerEl.getAttribute('data-shot-title') || 'Mobile Screenshot';
+      var isDesktop = shotKind === 'desktop' || shotUrl.indexOf('/desktop-screenshot') !== -1 || shotTitle.toLowerCase().indexOf('desktop') !== -1;
+
+      if (frame) {
+        frame.classList.toggle('is-desktop', isDesktop);
+        frame.classList.remove('is-native-zoom');
+      }
+      if (zoomBtn) {
+        zoomBtn.textContent = '100% Zoom';
+      }
       if (img && shotUrl) {
         img.src = shotUrl;
-        img.alt = shotTitle + ' mobile screenshot';
+        img.alt = shotTitle + (isDesktop ? ' desktop screenshot' : ' mobile screenshot');
       }
       if (titleEl) {
         titleEl.textContent = shotTitle;
       }
+      if (body) {
+        body.scrollTop = 0;
+        body.scrollLeft = 0;
+      }
       if (modal) {
         modal.classList.add('open');
+      }
+    }
+
+    function toggleScreenshotZoom() {
+      var frame = document.getElementById('screenshot-lightbox-frame');
+      var zoomBtn = document.getElementById('screenshot-zoom-toggle');
+      if (!frame) return;
+      var zoomed = frame.classList.toggle('is-native-zoom');
+      if (zoomBtn) {
+        zoomBtn.textContent = zoomed ? 'Fit Width' : '100% Zoom';
       }
     }
 
@@ -782,10 +828,61 @@
       window._aiPitchLockControllerAttached = true;
 
       var AI_PITCH_COOLDOWN_MS = 2500;
+      var AI_PITCH_REQUEST_TIMEOUT_MS = 30000;
       window.__aiPitchLockActive = false;
       window.__aiPitchCooldownUntil = 0;
       window.__aiPitchCooldownTimer = null;
+      window.__aiPitchLockWatchdog = null;
       var activeXhrs = new Set();
+      var activeAbortControllers = new Set();
+      var activeTriggerElt = null;
+
+      window.__registerAiAbortController = function(ctrl) {
+        if (ctrl) activeAbortControllers.add(ctrl);
+      };
+      window.__unregisterAiAbortController = function(ctrl) {
+        if (ctrl) activeAbortControllers.delete(ctrl);
+      };
+
+      function showAiPitchClientError(triggerElt, message) {
+        if (!message) return;
+        var modalBody = document.getElementById('email-modal-body');
+        if (triggerElt && triggerElt.closest && triggerElt.closest('#email-modal-body') && modalBody) {
+          var existingWarn = modalBody.querySelector('.ai-pitch-client-error');
+          if (existingWarn) existingWarn.remove();
+          var warn = document.createElement('div');
+          warn.className = 'ai-pitch-warning ai-pitch-client-error';
+          warn.setAttribute('role', 'alert');
+          warn.innerHTML = '<span>⚠️</span><span></span>';
+          warn.lastElementChild.textContent = message;
+          modalBody.prepend(warn);
+          return;
+        }
+        if (modalBody && modalBody.querySelector('.email-modal-loading') && document.getElementById('email-confirm-modal') && document.getElementById('email-confirm-modal').classList.contains('open')) {
+          modalBody.innerHTML = '<div class="email-modal-header"><div class="email-modal-title-wrap"><h3>✉️ Review &amp; Confirm Email</h3></div><button type="button" class="btn-close-modal" onclick="closeEmailModal()" title="Close modal">✕</button></div>' +
+            '<div class="ai-pitch-warning ai-pitch-client-error" role="alert"><span>⚠️</span><span></span></div>';
+          modalBody.querySelector('.ai-pitch-client-error').lastElementChild.textContent = message;
+          return;
+        }
+        var section = (triggerElt && triggerElt.closest)
+          ? (triggerElt.closest('.ai-pitch-section') || (triggerElt.closest('.lead-card') && triggerElt.closest('.lead-card').querySelector('.ai-pitch-section')))
+          : document.querySelector('.ai-pitch-section');
+        if (!section) return;
+        var prev = section.querySelector('.ai-pitch-client-error');
+        if (prev) prev.remove();
+        var box = document.createElement('div');
+        box.className = 'ai-pitch-warning ai-pitch-client-error';
+        box.setAttribute('role', 'alert');
+        box.innerHTML = '<span>⚠️</span><span></span>';
+        box.lastElementChild.textContent = message;
+        var lockNotice = section.querySelector('.ai-pitch-lock-inline');
+        if (lockNotice && lockNotice.parentNode === section) {
+          lockNotice.insertAdjacentElement('afterend', box);
+        } else {
+          section.appendChild(box);
+        }
+      }
+      window.__showAiPitchErrorBanner = showAiPitchClientError;
 
       function isAiButton(elt) {
         return !!(elt && elt.classList && (
@@ -824,9 +921,10 @@
             }
           } else {
             btn.disabled = false;
+            btn.removeAttribute('disabled');
             btn.removeAttribute('aria-disabled');
             btn.removeAttribute('aria-busy');
-            btn.classList.remove('is-generating', 'is-cooldown');
+            btn.classList.remove('htmx-request', 'is-generating', 'is-cooldown');
           }
         });
         document.querySelectorAll('.btn-wa-launcher[data-has-ai-dm="0"]').forEach(function(waBtn) {
@@ -878,11 +976,20 @@
         }, remaining);
       };
 
-      var AI_PITCH_REQUEST_TIMEOUT_MS = 45000;
-      window.__aiPitchLockWatchdog = null;
+      function abortLingeringAiRequests() {
+        activeXhrs.forEach(function(xhr) {
+          try { xhr.abort(); } catch (e) {}
+        });
+        activeXhrs.clear();
+        activeAbortControllers.forEach(function(ctrl) {
+          try { ctrl.abort(); } catch (e) {}
+        });
+        activeAbortControllers.clear();
+      }
 
       function lockLeadPageForAiPitch(triggerElt) {
         window.__aiPitchLockActive = true;
+        activeTriggerElt = triggerElt || null;
         document.body.classList.add('ai-pitch-locked');
         setAllAiButtonsDisabled(true, false);
         if (isAiButton(triggerElt)) {
@@ -895,11 +1002,13 @@
         }
         window.__aiPitchLockWatchdog = setTimeout(function() {
           window.__aiPitchLockWatchdog = null;
+          var timedOutElt = activeTriggerElt;
+          abortLingeringAiRequests();
           if (window.__aiPitchLockActive) {
-            activeXhrs.clear();
             unlockLeadPageForAiPitch();
+            showAiPitchClientError(timedOutElt, 'AI pitch request timed out after 30s and was cancelled. Please try again.');
           }
-        }, AI_PITCH_REQUEST_TIMEOUT_MS + 2000);
+        }, AI_PITCH_REQUEST_TIMEOUT_MS + 500);
       }
 
       function unlockLeadPageForAiPitch() {
@@ -907,6 +1016,7 @@
           clearTimeout(window.__aiPitchLockWatchdog);
           window.__aiPitchLockWatchdog = null;
         }
+        activeTriggerElt = null;
         window.__aiPitchLockActive = false;
         document.body.classList.remove('ai-pitch-locked');
         toggleInlineLockNotices(null, false);
@@ -953,6 +1063,26 @@
         }
       });
 
+      function trackAiXhr(xhr, elt) {
+        if (!xhr) return;
+        xhr.timeout = AI_PITCH_REQUEST_TIMEOUT_MS;
+        activeXhrs.add(xhr);
+        xhr.addEventListener('loadend', function() {
+          if (activeXhrs.has(xhr)) {
+            activeXhrs.delete(xhr);
+            if (activeXhrs.size === 0 && window.__aiPitchLockActive) {
+              unlockLeadPageForAiPitch();
+            }
+          }
+        });
+        xhr.addEventListener('timeout', function() {
+          showAiPitchClientError(elt, 'AI pitch request timed out after 30s and was cancelled. Please try again.');
+        });
+        xhr.addEventListener('error', function() {
+          showAiPitchClientError(elt, 'AI pitch request failed: server unreachable or connection interrupted.');
+        });
+      }
+
       document.addEventListener('htmx:beforeRequest', function(evt) {
         var detail = evt.detail || {};
         var path = (detail.pathInfo && detail.pathInfo.requestPath) || '';
@@ -960,10 +1090,7 @@
         var isExplicitAi = isAiButton(elt) || path.indexOf('/generate-ai-pitch') !== -1 || path.indexOf('/email-modal-ai') !== -1;
         if (!isExplicitAi) {
           if (isAiPitchPath(path) && !window.__aiPitchLockActive && Date.now() >= window.__aiPitchCooldownUntil) {
-            if (detail.xhr) {
-              detail.xhr.timeout = AI_PITCH_REQUEST_TIMEOUT_MS;
-              activeXhrs.add(detail.xhr);
-            }
+            trackAiXhr(detail.xhr, elt);
             lockLeadPageForAiPitch(elt);
           }
           return;
@@ -972,16 +1099,23 @@
           evt.preventDefault();
           return;
         }
-        if (detail.xhr) {
-          detail.xhr.timeout = AI_PITCH_REQUEST_TIMEOUT_MS;
-          activeXhrs.add(detail.xhr);
-        }
+        trackAiXhr(detail.xhr, elt);
         lockLeadPageForAiPitch(elt);
       });
 
       function handleAiRequestEnd(evt) {
         var detail = evt.detail || {};
         var xhr = detail.xhr;
+        var elt = detail.elt || activeTriggerElt;
+        if (evt.type === 'htmx:responseError' && xhr && (activeXhrs.has(xhr) || isAiButton(elt) || isAiPitchPath((detail.pathInfo && detail.pathInfo.requestPath) || ''))) {
+          var status = xhr.status || 0;
+          var errMsg = status ? ('AI pitch request failed (HTTP ' + status + ').') : 'AI pitch request failed: empty response from server.';
+          showAiPitchClientError(elt, errMsg);
+        } else if (evt.type === 'htmx:timeout' && xhr && activeXhrs.has(xhr)) {
+          showAiPitchClientError(elt, 'AI pitch request timed out after 30s and was cancelled.');
+        } else if (evt.type === 'htmx:sendError' && xhr && activeXhrs.has(xhr)) {
+          showAiPitchClientError(elt, 'AI pitch request failed: could not reach dashboard server.');
+        }
         if (xhr && activeXhrs.has(xhr)) {
           activeXhrs.delete(xhr);
           if (activeXhrs.size === 0) {

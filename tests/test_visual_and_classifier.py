@@ -213,6 +213,23 @@ def test_v4_classifier_lanes_multiplicative_scoring_weights_and_diagnoses(fresh_
     # Diagnosis precedence + DB persistence
     paid_leak = v4_classifier.evaluate_v4_classification({"business_name": "Ads", "country_code": "US", "industry_key": "us_med_spas", "website_url": "https://p.com", "dm_email": "a@p.com", "maps_sponsored": 1, "audit_confidence": "clean", "conversion_probe_json": json.dumps({"dead_cta": True}), "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 4})}, base_cfg)
     assert paid_leak["opportunity_diagnosis"] == "paid_ad_conversion_leak" and paid_leak["fault_confidence"] == "high_verified"
+
+    # Legacy YouTube-embed false positive (doubleclick/pagead only) must NOT flag paid_ad_conversion_leak
+    yt_false_pos = v4_classifier.evaluate_v4_classification({
+        "business_name": "DPS", "country_code": "IN", "industry_key": "in_luxury_interiors",
+        "website_url": "https://dps.example.in", "clean_phone": "+919811012345", "maps_sponsored": 0,
+        "audit_confidence": "clean", "ad_signals_json": json.dumps({"platforms": ["google_ads"], "signals": {"google_ads": ["googleads.g.doubleclick.net/pagead"]}}),
+        "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 4}),
+    }, base_cfg)
+    assert yt_false_pos["opportunity_diagnosis"] != "paid_ad_conversion_leak"
+    # Real Google Ads tag (gtag AW / conversion) STILL flags paid_ad_conversion_leak
+    real_ad_lead = v4_classifier.evaluate_v4_classification({
+        "business_name": "Goenka", "country_code": "IN", "industry_key": "in_luxury_interiors",
+        "website_url": "https://goenka.example.in", "clean_phone": "+919811012345", "maps_sponsored": 0,
+        "audit_confidence": "clean", "ad_signals_json": json.dumps({"platforms": ["google_ads"], "signals": {"google_ads": ["gtag/js?id=AW-"]}}),
+        "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 4}),
+    }, base_cfg)
+    assert real_ad_lead["opportunity_diagnosis"] == "paid_ad_conversion_leak"
     assert v4_classifier.evaluate_v4_classification({"business_name": "SSL", "website_url": "https://s.com", "audit_confidence": "ssl_warning"}, base_cfg)["opportunity_diagnosis"] == "audit_quarantined"
     assert v4_classifier.evaluate_v4_classification({"business_name": "Practo", "website_url": "https://practo.com/c", "audit_confidence": "directory_or_social_only"}, base_cfg)["opportunity_diagnosis"] == "directory_only_upgrade"
 
@@ -220,6 +237,47 @@ def test_v4_classifier_lanes_multiplicative_scoring_weights_and_diagnoses(fresh_
     assert database.update_lead_v4_classification(lid, paid_leak, db_path=fresh_db) is True
     assert database.get_lead_by_id(lid, db_path=fresh_db)["opportunity_diagnosis"] == "paid_ad_conversion_leak"
     assert database.update_lead_v4_classification(None, paid_leak, db_path=fresh_db) is False
+
+    # Scoring scale: Prime Rebuild without Vision / unrated Maps stats / landline-only should NOT collapse to 1-19 or 0
+    prime_no_vision = v4_classifier.evaluate_v4_classification({
+        "business_name": "MRG School", "country_code": "IN", "website_url": "https://mrgschool.edu.in",
+        "dm_email": "info@mrgschool.edu.in", "clean_phone": "+919818030602", "rating": 4.4, "review_count": 0,
+        "tech_stack": "GoDaddy Builder", "redesign_score": 65, "audit_confidence": "clean",
+        "ad_signals_json": json.dumps({"platforms": ["google_ads"], "signals": {"google_ads": ["gtag/js?id=AW-"]}}),
+        "conversion_probe_json": json.dumps({"primary_cta_found": True, "after_hours_capture_present": False}),
+        "business_faults_json": json.dumps({"visual_hygiene": {"broken_logo_or_hero": True}, "industry_proof": {"missing_proofs": []}, "maps_cross_check": {}}),
+    }, base_cfg)
+    assert prime_no_vision["lead_lane"] == "lane_prime_rebuild"
+    assert prime_no_vision["deal_opportunity_score"] >= 60.0
+
+    # High-viability Conversion Fix lead scores proportionally out of 100 (not compressed to ~31)
+    conv_high = v4_classifier.evaluate_v4_classification({
+        "business_name": "Stars On Earth", "country_code": "IN", "website_url": "https://starsonearth.in",
+        "dm_email": "a@stars.in", "clean_phone": "+919711845820", "rating": 4.8, "review_count": 281,
+        "audit_confidence": "clean",
+        "ad_signals_json": json.dumps({"platforms": ["google_ads"], "signals": {"google_ads": ["gtag/js?id=AW-"]}}),
+        "conversion_probe_json": json.dumps({"interrogation_form_wall": True, "after_hours_capture_present": False}),
+        "business_faults_json": json.dumps({"visual_hygiene": {}, "industry_proof": {"missing_proofs": []}, "maps_cross_check": {}}),
+    }, base_cfg)
+    assert conv_high["lead_lane"] == "lane_conversion_fix"
+    assert conv_high["deal_opportunity_score"] >= 65.0
+
+    # Reachable landline-only / unrated flawed leads should NOT collapse to 0.0
+    landline_conv = v4_classifier.evaluate_v4_classification({
+        "business_name": "German School", "country_code": "IN", "website_url": "http://www.dsnd.de",
+        "clean_phone": "+911126112193", "line_type": "International / Other", "rating": 0.0, "review_count": 0,
+        "audit_confidence": "clean",
+        "conversion_probe_json": json.dumps({"primary_cta_found": False, "after_hours_capture_present": False}),
+        "business_faults_json": json.dumps({"visual_hygiene": {"stale_copyright_year": True}, "industry_proof": {"missing_proofs": []}, "maps_cross_check": {}}),
+    }, base_cfg)
+    assert landline_conv["deal_opportunity_score"] > 10.0
+
+    landline_nosite = v4_classifier.evaluate_v4_classification({
+        "business_name": "Tulip School", "country_code": "IN", "website_url": None,
+        "clean_phone": "+911127934610", "line_type": "International / Other", "rating": 0.0, "review_count": 0,
+    }, base_cfg)
+    assert landline_nosite["lead_lane"] == "lane_no_site_or_broken"
+    assert landline_nosite["deal_opportunity_score"] > 10.0
 
 
 def test_option_b_top10_partitioning_and_30day_ordering(fresh_db, isolated_cfg, monkeypatch):
@@ -377,3 +435,45 @@ def test_fault_confidence_downgrades_and_batch_top_n_persistence(fresh_db, base_
     assert rows[ids[0]]["is_top10_selected"] == 1 and rows[ids[0]]["status"] == "outreach_ready"
     assert rows[ids[1]]["is_top10_selected"] == 1 and rows[ids[1]]["status"] == "outreach_ready"
     assert rows[ids[2]]["is_top10_selected"] == 0 and rows[ids[2]]["status"] == "deprioritized_cutoff"
+
+
+def test_classify_lead_v4_respects_v4_conversion_lanes_and_reclaims_false_disqualification(fresh_db, base_cfg):
+    # Fast-loading site (flaw_codes=[]) with verified v4 conversion leak must be outreach_ready, NOT Healthy Website disqualified
+    conv_lead = {
+        "business_name": "Stars On Earth", "country_code": "IN", "website_url": "https://starsonearth.in",
+        "dm_email": "stars@starsonearth.in", "rating": 4.8, "review_count": 281, "maps_sponsored": 1,
+        "conversion_probe_json": json.dumps({"primary_cta_found": False, "interrogation_form_wall": True, "form_field_count": 10, "after_hours_capture_present": True}),
+    }
+    aud_conv = {"audit_completed": True, "audit_confidence": "clean", "flaw_codes": [], "failed_major_test": 0}
+    st, reason, sc = v4_classifier.classify_lead_v4(conv_lead, aud_conv, base_cfg)
+    assert aud_conv["lead_lane"] == "lane_conversion_fix"
+    assert st == "outreach_ready" and "Healthy Website" not in reason and sc >= 65.0
+
+    # Modern clean site with no flaws & no v4 opportunity still becomes Healthy Website disqualified
+    healthy_lead = {
+        "business_name": "Modern Studio", "country_code": "US", "website_url": "https://modern.com", "dm_email": "hi@modern.com",
+        "visual_breakdown_json": json.dumps({"luxury_aesthetic_score": 9, "is_already_modern_agency_grade": True}),
+        "conversion_probe_json": json.dumps({"primary_cta_found": True, "after_hours_capture_present": True}),
+    }
+    aud_healthy = {"audit_completed": True, "audit_confidence": "clean", "flaw_codes": [], "failed_major_test": 0}
+    st_h, reason_h, sc_h = v4_classifier.classify_lead_v4(healthy_lead, aud_healthy, base_cfg)
+    assert st_h == "disqualified" and reason_h == "Healthy Website (No Conversion Opportunity)" and sc_h == 0.0
+
+    # Batch reclassification reclaims stale auto-disqualified v4 conversion leads while preserving manual disqualifications
+    id_auto = database.insert_lead({
+        **conv_lead, "place_id": "auto_dq_1", "status": "disqualified",
+        "status_reason": "Healthy Website (No Conversion Opportunity)", "audit_confidence": "clean",
+    }, db_path=fresh_db)
+    id_manual = database.insert_lead({
+        **conv_lead, "business_name": "Manual DQ", "place_id": "man_dq_1", "status": "disqualified",
+        "status_reason": "Manual Disqualification", "audit_confidence": "clean",
+    }, db_path=fresh_db)
+    v4_classifier.reclassify_leads_v4_batch(
+        [database.get_lead_by_id(id_auto, db_path=fresh_db), database.get_lead_by_id(id_manual, db_path=fresh_db)],
+        base_cfg, db_path=fresh_db, top_n=10,
+    )
+    assert database.get_lead_by_id(id_auto, db_path=fresh_db)["status"] == "outreach_ready"
+    assert database.get_lead_by_id(id_manual, db_path=fresh_db)["status"] == "disqualified"
+    assert v4_classifier._resolve_batch_top_n(base_cfg, "data/sandboxes/_temp_1.db", [], None) is None
+    assert v4_classifier._resolve_batch_top_n(base_cfg, "data/lead_pipeline.db", [], None) is None
+    assert v4_classifier._resolve_batch_top_n(base_cfg, "data/test_30day.db", [], None) == 10

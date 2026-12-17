@@ -84,7 +84,7 @@
                 <td>
                   <strong style="color: var(--text-primary); font-size: 14px; display: block;">{{ lead.business_name }}</strong>
                   {% if lead.rating and lead.rating > 0 %}
-                    <div class="tbl-rating-meta">★ {{ "%.1f"|format(lead.rating) }} ({{ lead.review_count | default(0) }})</div>
+                    <div class="tbl-rating-meta">★ {{ "%.1f"|format(lead.rating) }} ({% if lead.review_count is not none %}{{ lead.review_count }}{% else %}hidden{% endif %})</div>
                   {% endif %}
                 </td>
                 <td>

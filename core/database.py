@@ -217,6 +217,9 @@ def init_db(db_path: Optional[str] = None) -> None:
         """)
         _ensure_columns(c, "leads", _LEADS_MIGRATIONS)
         _ensure_columns(c, "outreach_log", _OUTREACH_MIGRATIONS)
+        lead_cols = {r["name"] if hasattr(r, "keys") else r[1] for r in c.execute("PRAGMA table_info(leads);").fetchall()}
+        if "rating" in lead_cols and "review_count" in lead_cols:
+            c.execute("UPDATE leads SET review_count = NULL WHERE rating > 0 AND review_count = 0;")
         for idx_sql in (
             "CREATE INDEX IF NOT EXISTS idx_leads_place_id ON leads(place_id);",
             "CREATE INDEX IF NOT EXISTS idx_leads_status_priority ON leads(status, priority_score DESC);",

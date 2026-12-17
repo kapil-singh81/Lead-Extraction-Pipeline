@@ -38,7 +38,7 @@ from core.auditor_probes import (
     build_site_metrics_cfg, cross_check_maps_vs_site, detect_cms, detect_tech_stack_and_agency,
     discover_key_subpages, evaluate_industry_closing_proof, evaluate_visual_hygiene,
     extract_linkedin, extract_social_links, extract_whatsapp_info, format_ad_signals_json,
-    match_ad_tracker, parse_json_ld, probe_primary_conversion_flow, synthesize_business_faults,
+    is_first_party_ad_frame, match_ad_tracker, parse_json_ld, probe_primary_conversion_flow, synthesize_business_faults,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -253,6 +253,13 @@ async def audit_single_site(
 
         def on_request(request):
             try:
+                frame_url = ""
+                try:
+                    frame_url = request.frame.url if request.frame else ""
+                except Exception:
+                    frame_url = ""
+                if not is_first_party_ad_frame(frame_url, url, getattr(page, "url", None)):
+                    return
                 if hit := match_ad_tracker(request.url, ad_trackers_cfg):
                     matched_ad_signals.setdefault(hit[0], set()).add(hit[1])
             except Exception:

@@ -73,9 +73,15 @@
     },
     "ad_trackers": {
       "google_ads": [
-        "googleadservices.com",
-        "googleads.g.doubleclick.net/pagead",
-        "google.com/pagead",
+        "googleadservices.com/pagead/conversion",
+        "googleadservices.com/ccm/conversion",
+        "googleads.g.doubleclick.net/pagead/viewthroughconversion",
+        "googleads.g.doubleclick.net/pagead/conversion",
+        "googleads.g.doubleclick.net/pagead/1p-conversion",
+        "google.com/pagead/1p-conversion",
+        "google.com/pagead/1p-user-list",
+        "google.com/pagead/viewthroughconversion",
+        "google.com/pagead/conversion",
         "gtag/js?id=AW-"
       ],
       "meta_pixel": [
@@ -283,7 +289,7 @@
       "listing_card": "div[role='feed'] div.Nv2PK, div[role='feed'] div[role='article']",
       "business_name": ".qBF1Pd, div.fontHeadlineSmall",
       "rating_aria": "span[role='img'][aria-label*='stars'], span[aria-label*='stars']",
-      "review_count": "span.UY7F9, span[aria-label*='reviews'], span[aria-label*='review']",
+      "review_count": "span.UY7F9, button[aria-label*='reviews' i], button[aria-label*='review' i], [role='tab'][aria-label*='reviews' i], span[aria-label*='reviews' i], span[aria-label*='review' i]",
       "website_button": "a[data-value='Website'], a[aria-label*='website' i], a[aria-label*='Website']",
       "phone_button": "span.UsdlK, button[data-tooltip*='phone'], button[data-item-id*='phone']",
       "phone_button_aria": "button[aria-label*='Phone:' i]",
@@ -871,8 +877,10 @@
     "min_reviews_for_claim": 30,
     "limits": {
       "max_subject_chars": 55,
-      "max_initial_email_words": 115,
-      "max_dm_words": 60,
+      "min_initial_email_words": 45,
+      "max_initial_email_words": 105,
+      "min_dm_words": 25,
+      "max_dm_words": 65,
       "max_followup_words": 65
     },
     "banned_subject_prefixes": [
@@ -903,54 +911,54 @@
       "seo score"
     ],
     "cta_offers": {
-      "teardown": "60-second screen recording showing the exact issue we spotted on your site",
-      "concept": "quick homepage concept showing a cleaner, higher-converting version for your business"
+      "teardown": "60-second screen video showing the exact problem on your site and how to fix it",
+      "concept": "quick homepage mockup showing a cleaner look that helps more visitors reach out"
     },
     "diagnoses": {
       "paid_ad_conversion_leak": {
         "cta_style": "teardown",
-        "day1_focus": "Paid ad traffic is landing on a page with verified conversion friction that drops ready buyers before they inquire.",
-        "followup1_focus": "Highlight a second verified friction point or missing proof element compounding ad drop-off."
+        "day1_focus": "People clicking your paid ads land on a page that makes it hard to inquire, wasting your ad budget.",
+        "followup1_focus": "Point out one more problem on the page that causes paid visitors to leave without calling or messaging."
       },
       "ota_commission_leak": {
         "cta_style": "teardown",
-        "day1_focus": "Booking CTA redirects direct visitors to a third-party OTA instead of capturing commission-free direct inquiries.",
-        "followup1_focus": "Direct group, repeat, or event inquiries leaking margin on every booking."
+        "day1_focus": "Your booking button sends interested guests to another booking site instead of taking direct inquiries on your own page.",
+        "followup1_focus": "Direct group, repeat, or event bookings cost extra third-party fees instead of coming straight to you."
       },
       "broken_booking_or_intake": {
         "cta_style": "teardown",
-        "day1_focus": "Primary booking or inquiry path hits a verified blocker (dead link, login wall, oversized form, obscured button, or missing after-hours capture).",
-        "followup1_focus": "Mention a second verified gap (missing trust proof or contact mismatch) hurting mobile inquiries."
+        "day1_focus": "Ready visitors hit a clear roadblock when trying to reach you (broken link, login screen, long form, hidden button, or no quick inquiry form).",
+        "followup1_focus": "Mention a second gap on the page that makes phone visitors leave before reaching your team."
       },
       "luxury_perception_gap": {
         "cta_style": "concept",
-        "day1_focus": "Strong real-world reputation sits behind a dated or generic website presentation that undercuts high-ticket positioning.",
-        "followup1_focus": "Point out a specific missing niche proof asset (gallery, portfolio, credentials, or client reviews)."
+        "day1_focus": "Your strong real-world reputation sits behind an outdated website look that makes first-time visitors hesitate.",
+        "followup1_focus": "Point out a simple missing detail (real photos, credentials, or reviews) that helps new visitors trust you faster."
       },
       "missing_closing_proof": {
         "cta_style": "concept",
-        "day1_focus": "Website lacks specific niche closing proof buyers look for before reaching out.",
-        "followup1_focus": "Mention secondary mobile clarity or inquiry friction spotted on the page."
+        "day1_focus": "Your website hides the key details people look for before picking up the phone or filling out a form.",
+        "followup1_focus": "Mention a second thing on your phone layout that makes it slower for ready visitors to reach you."
       },
       "ssl_trust_warning": {
         "cta_style": "teardown",
-        "day1_focus": "Visitors opening the website hit a browser security warning before the page loads.",
-        "followup1_focus": "Note how quickly prospective clients bounce when a security warning blocks the site."
+        "day1_focus": "Anyone opening your website sees a browser security warning instead of your business page.",
+        "followup1_focus": "Almost every new visitor leaves right away when a security warning blocks the screen."
       },
       "parked_or_dead_site": {
         "cta_style": "teardown",
-        "day1_focus": "Listed website domain currently lands on a dead or parked page instead of a live business site.",
-        "followup1_focus": "Strong reputation has nowhere online to capture prospective inquiries directly."
+        "day1_focus": "Your listed website link opens an inactive error screen instead of a working business page.",
+        "followup1_focus": "People looking up your strong local name have nowhere online to check your work or reach out."
       },
       "directory_only_upgrade": {
         "cta_style": "concept",
-        "day1_focus": "Listed website sends prospects to a third-party directory or social profile instead of a dedicated brand website.",
-        "followup1_focus": "A dedicated site captures direct inquiries without competitor listings alongside it."
+        "day1_focus": "Your website link sends interested people to a listing directory next to your competitors instead of your own page.",
+        "followup1_focus": "Having your own simple website keeps ready customers focused on you instead of competing listings."
       },
       "no_website_greenfield": {
         "cta_style": "concept",
-        "day1_focus": "Established local reputation has no dedicated website yet to convert prospective clients comparing options.",
-        "followup1_focus": "Highlight simple mobile and direct-inquiry capture for prospects searching after hours."
+        "day1_focus": "You have a strong local name, but no dedicated website yet to turn online searches into direct calls and inquiries.",
+        "followup1_focus": "Even a simple one-page site lets people message you after closing hours instead of calling competitors."
       }
     }
   },

@@ -22,18 +22,29 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core import auditor_gate0, database, email_sender
+from core import auditor_gate0, auditor_probes, database, email_sender
 from core.v4_classifier import QUARANTINE_CONFIDENCES, safe_parse_json_dict
 
 _SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,80}$")
 _KEY_ERROR_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED"})
 _DEFAULT_MODELS: Tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash")
-_EMAIL_MIN_WORDS = 80
-_EMAIL_MAX_WORDS = 90
-_DM_MIN_WORDS = 50
-_DM_MAX_WORDS = 60
+_EMAIL_MIN_WORDS = 45
+_EMAIL_MAX_WORDS = 105
+_EMAIL_PROMPT_MIN_WORDS = 80
+_EMAIL_PROMPT_MAX_WORDS = 90
+_DM_MIN_WORDS = 25
+_DM_MAX_WORDS = 65
+_DM_PROMPT_MIN_WORDS = 50
+_DM_PROMPT_MAX_WORDS = 60
 _FOLLOWUP_MAX_WORDS = 65
-_EXTRA_JARGON_TOKENS: Tuple[str, ...] = ("DOM", "LCP", "TTFB", "CLS", "INP", "UX", "UI", "UX/UI", "SEO", "conversion optimization", "digital presence")
+_EXTRA_JARGON_TOKENS: Tuple[str, ...] = (
+    "DOM", "LCP", "TTFB", "CLS", "INP", "UX", "UI", "UX/UI", "SEO",
+    "conversion optimization", "digital presence", "tech stack",
+    "CTA", "call-to-action", "call to action",
+    "after hours capture", "after-hours capture", "above the fold",
+    "WordPress", "Elementor", "GoDaddy", "Weebly", "Wix", "Blogger",
+    "iframe", "OTA", "friction point",
+)
 _DEFAULT_LIMITS: Dict[str, int] = {
     "max_subject_chars": 55,
     "min_initial_email_words": _EMAIL_MIN_WORDS,
@@ -44,9 +55,9 @@ _DEFAULT_LIMITS: Dict[str, int] = {
 }
 _DEFAULT_PLAYBOOK: Dict[str, str] = {
     "cta_style": "concept",
-    "day1_focus": "Website presentation or inquiry path can convert local visitors more clearly.",
-    "followup1_focus": "Highlight another verified visitor friction or trust gap spotted on the site.",
-    "followup2_focus": "Short closing note leaving the offer open without pressure.",
+    "day1_focus": "Website visitors struggle to see what makes you trustworthy and how to reach you quickly.",
+    "followup1_focus": "Highlight one more simple website problem that makes interested people leave before calling or writing.",
+    "followup2_focus": "Short closing note leaving the offer open with zero pressure.",
 }
 
 
@@ -248,7 +259,9 @@ def extract_v4_evidence_packet(lead: Dict[str, Any], config: Optional[Dict[str, 
     biz_blob = safe_parse_json_dict(ld.get("business_faults_json"))
     audit_obj = safe_parse_json_dict(ld.get("audit_json"))
     visual = safe_parse_json_dict(ld.get("visual_breakdown_json"))
-    ad_signals = safe_parse_json_dict(ld.get("ad_signals_json"))
+    ad_signals = auditor_probes.filter_verified_ad_signals(safe_parse_json_dict(ld.get("ad_signals_json")))
+    fallback_audit_ads = auditor_probes.filter_verified_ad_signals(safe_parse_json_dict(audit_obj.get("ad_signals_json"))) if not str(ld.get("ad_signals_json") or "").strip() else {}
+    eff_ad_signals = ad_signals or fallback_audit_ads
 
     as_d = lambda v: v if isinstance(v, dict) else {}
     hygiene, maps_cc, proof = as_d(biz_blob.get("visual_hygiene")), as_d(biz_blob.get("maps_cross_check")), as_d(biz_blob.get("industry_proof"))
@@ -280,7 +293,7 @@ def extract_v4_evidence_packet(lead: Dict[str, Any], config: Optional[Dict[str, 
         "booking_destination": booking_dest, "booking_provider": conv_probe.get("booking_provider"),
         "obscured_cta": bool(hygiene.get("obscured_cta")), "phone_mismatch": bool(maps_cc.get("phone_mismatch")),
         "reputation_silence": bool(maps_cc.get("reputation_silence")), "broken_logo_or_hero": bool(hygiene.get("broken_logo_or_hero")),
-        "has_active_paid_ads": bool((ad_signals.get("platforms") if isinstance(ad_signals.get("platforms"), list) else []) or int(ld.get("maps_sponsored") or 0) == 1 or audit_obj.get("ad_signals_detected")),
+        "has_active_paid_ads": bool((eff_ad_signals.get("platforms") if isinstance(eff_ad_signals.get("platforms"), list) else []) or int(ld.get("maps_sponsored") or 0) == 1),
         "missing_proof_labels": [str(i.get("label") or "").strip() for i in (proof.get("missing_proofs") or []) if isinstance(i, dict) and str(i.get("label") or "").strip()],
     }
 
@@ -396,13 +409,23 @@ _DM_EMAIL_ADDR_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]
 _DM_EMAIL_BOILERPLATE_RE = re.compile(r"(?:^\s*subject\s*:|(?:^|\n)\s*best\s*,?\s*(?:\n|\Z))", flags=re.IGNORECASE)
 _WHATSAPP_EMAIL_REF_RE = re.compile(r"\b(?:e-?mail(?:ed|ing|s)?|inbox)\b", flags=re.IGNORECASE)
 _UNIT_METRIC_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:px|ms|kb|mb)\b", flags=re.IGNORECASE)
-_URL_SCHEME_RE = re.compile(r"https?://\S+", flags=re.IGNORECASE)
+_URL_SCHEME_RE = re.compile(r"(?:https?://\S+|\bwww\.\S+)", flags=re.IGNORECASE)
+_ATTACHMENT_CLAIM_RE = re.compile(r"\b(?:attached|attachment|see\s+attached|find\s+attached|i['’]?ve\s+attached)\b", flags=re.IGNORECASE)
 _PLACEHOLDER_RE = re.compile(r"\{\{[^}]+\}\}|\[[A-Za-z][A-Za-z0-9 _/-]{1,40}\]")
 
 
 def _resolve_outreach_sender(ev: Dict[str, Any], cfg: Dict[str, Any], raw_config: Optional[Dict[str, Any]] = None) -> str:
     explicit = str(((raw_config or {}).get("v4_outreach") or {}).get("sender_name") or "").strip() if isinstance(raw_config, dict) else ""
     return explicit or str(ev.get("sender_name") or cfg.get("sender_name") or "Kapil").strip() or "Kapil"
+
+
+def _trim_subject_cleanly(subj: str, max_chars: int) -> str:
+    """Trims a slightly-over-limit subject cleanly at a word boundary when within reasonable length."""
+    text = re.sub(r"\s+", " ", str(subj or "")).strip()
+    if not text or len(text) <= max_chars or len(text) > max_chars + 25:
+        return text
+    cut = text[: max_chars + 1].rsplit(" ", 1)[0].rstrip(" ,;:-|–—")
+    return cut if len(cut) >= 12 else text[:max_chars].rstrip(" ,;:-|–—")
 
 
 def validate_and_clean_v4_pitch(
@@ -412,8 +435,11 @@ def validate_and_clean_v4_pitch(
     """Cleans benign formatting and deterministically validates outreach slots against v4 rules."""
     cfg, ev, raw_pitch = get_v4_outreach_cfg(config), (evidence_packet if isinstance(evidence_packet, dict) else {}), (pitch_dict if isinstance(pitch_dict, dict) else {})
     limits = cfg.get("limits") or _DEFAULT_LIMITS
+    max_subj_chars = int(limits.get("max_subject_chars", 55))
     sender = _resolve_outreach_sender(ev, cfg, config)
     subject, email_body, subj_opts, dm_text, followup_1, followup_2 = _extract_pitch_slots(raw_pitch, sender_name=sender)
+    subject = _trim_subject_cleanly(subject, max_subj_chars)
+    subj_opts = list(dict.fromkeys(trimmed for o in subj_opts if (trimmed := _trim_subject_cleanly(o, max_subj_chars))))
     cleaned_pitch: Dict[str, Any] = {
         "initial_email": {"subject": subject, "body": email_body, **({"subject_options": subj_opts} if subj_opts else {})},
         "initial_dm_sms": dm_text, "followup_1": followup_1, "followup_2": followup_2,
@@ -423,7 +449,6 @@ def validate_and_clean_v4_pitch(
     reasons: List[str] = []
     slots = (("initial_email.subject", subject), ("initial_email.body", email_body), ("initial_dm_sms", dm_text), ("followup_1", followup_1), ("followup_2", followup_2))
     reasons.extend(f"missing_required_slot:{n}" for n, v in slots if not v)
-    max_subj_chars = int(limits.get("max_subject_chars", 55))
     banned_prefs = [p for pref in (cfg.get("banned_subject_prefixes") or []) if (p := str(pref or "").strip().lower())]
     subj_entries: List[Tuple[str, str]] = [("initial_email.subject", subject)] if subject else []
     if subj_opts:
@@ -483,6 +508,8 @@ def validate_and_clean_v4_pitch(
         reasons.extend(f"banned_ai_phrase:{name}:{ph}" for ph in ai_phrases if ph.lower() in low)
         if _URL_SCHEME_RE.search(val):
             reasons.append(f"raw_url_forbidden:{name}")
+        if name in ("initial_email.body", "initial_dm_sms") and _ATTACHMENT_CLAIM_RE.search(val):
+            reasons.append(f"attachment_claim_forbidden:{name}")
         if _PLACEHOLDER_RE.search(val):
             reasons.append(f"unresolved_placeholder:{name}")
         if _PRICING_CLAIM_RE.search(val):
@@ -548,8 +575,8 @@ def _fit_word_window(
             out = cand
     if _word_count(out) < min_words:
         for clause in (
-            "Local buyers comparing options on a phone rarely wait once friction shows up.",
-            "Tightening that first impression helps more ready visitors follow through right away.",
+            "People comparing local options on their phone rarely wait once a page feels confusing.",
+            "Making that first screen clear helps more ready visitors call or message right away.",
         ):
             if _word_count(out) >= min_words:
                 break
@@ -578,15 +605,15 @@ def _fit_subject_options(options: List[str], short_fallbacks: List[str], cfg: Di
 
 
 _SECONDARY_DEFAULTS = {
-    "paid_ad_conversion_leak": "putting clear social proof and a clean inquiry path above the fold so paid clicks convert",
-    "ota_commission_leak": "making repeat, group, and direct inquiries effortless on your own site without marketplace fees",
-    "broken_booking_or_intake": "showing clear trust proof right beside the primary action so ready buyers finish booking",
-    "luxury_perception_gap": "making the main services and next step effortless to scan on a phone screen",
-    "missing_closing_proof": "tightening the page opening so first-time visitors grasp your specialty within seconds",
-    "ssl_trust_warning": "making sure first-time mobile visitors reach your services and phone number immediately",
-    "parked_or_dead_site": "giving after-hours searchers one reliable page to verify your services and reach your team",
-    "directory_only_upgrade": "controlling your first impression instead of sitting alongside competing listings",
-    "no_website_greenfield": "capturing after-hours inquiries directly without prospects having to call during work hours",
+    "paid_ad_conversion_leak": "showing real proof and a simple contact button right at the top so your ad clicks bring real inquiries",
+    "ota_commission_leak": "making it easy for repeat and group inquiries to reach you directly without paying extra booking fees",
+    "broken_booking_or_intake": "showing clear trust details right beside your main button so ready visitors finish reaching out",
+    "luxury_perception_gap": "making your main services and next step easy to read on a phone screen",
+    "missing_closing_proof": "cleaning up the page opening so new visitors immediately see why they should choose you",
+    "ssl_trust_warning": "making sure first-time mobile visitors reach your services and phone number right away",
+    "parked_or_dead_site": "giving people searching after closing hours one working page to see your services and reach your team",
+    "directory_only_upgrade": "owning your first impression instead of sitting next to competing businesses on another site",
+    "no_website_greenfield": "letting interested people send an inquiry anytime without waiting for office hours",
 }
 
 
@@ -594,119 +621,119 @@ def _pick_secondary_detail(ev: Dict[str, Any], cfg: Dict[str, Any], diagnosis: s
     facts, contradictions, primary_low = (ev.get("verified_facts") or {}), set(ev.get("forbidden_contradictions") or []), (primary_used or "").strip().lower()
     for lbl in facts.get("missing_proof_labels") or []:
         if (clean := _strip_banned_terms(lbl, cfg, max_words=10)) and clean.lower() not in primary_low:
-            return f"adding clear {clean.lower()} right where prospects compare options"
+            return f"adding clear {clean.lower()} right where people compare options"
     for fault in ev.get("top_faults") or []:
         if (clean := _strip_banned_terms(fault, cfg, max_words=14)) and clean.lower() not in primary_low:
             return _lc(clean)
     if facts.get("phone_mismatch") and "phone" not in primary_low:
-        return "aligning the phone number shown on your website with your main business contact"
+        return "making sure the phone number on your website matches your main business number"
     if facts.get("after_hours_capture_present") is False and "no_after_hours_capture" not in contradictions and "after-hours" not in primary_low and "after hours" not in primary_low:
-        return "giving after-hours visitors a simple way to request a callback before moving on"
+        return "giving after-hours visitors a simple form to request a callback before they move on"
     if facts.get("reputation_silence") and ev.get("show_reviews_proof") and "review" not in primary_low:
-        return f"featuring your {ev.get('reviews_count')} client reviews closer to your main call to action"
-    return _SECONDARY_DEFAULTS.get(diagnosis, "making your main call to action clear and effortless for visitors ready to reach out")
+        return f"showing your {ev.get('reviews_count')} customer reviews right beside your main button"
+    return _SECONDARY_DEFAULTS.get(diagnosis, "making your main button clear and easy for ready visitors who want to reach out")
 
 
 _EMAIL_PAD_CLAUSES: Tuple[str, ...] = (
-    "When visitors compare two or three nearby businesses on a phone, small delays in clarity push ready buyers back to search.",
-    "Fixing that first-screen moment stops ready prospects from backing out right before they call or inquire.",
-    "Everything else stays intact — it just makes the path to reach your team obvious from the very first tap.",
+    "When people compare a few local businesses on their phone, any small delay makes them go back and pick someone else.",
+    "Fixing that opening screen stops ready visitors from leaving right before they call or message you.",
+    "Everything else stays the same — it just makes contacting your team effortless from the very first tap.",
 )
 _DM_PAD_CLAUSES: Tuple[str, ...] = (
-    "Takes under a minute to watch right on your phone.",
-    "Worth dropping the link here if helpful?",
+    "Takes less than a minute to watch on your phone.",
+    "Happy to drop the link here if helpful?",
 )
 
 _FALLBACK_SPECS: Dict[str, Tuple[str, Tuple[str, str, str], Tuple[str, str, str], str, str, str, str]] = {
     "paid_ad_conversion_leak": (
         "fault_detail",
-        ("{biz} landing page drop-off", "Paid traffic leak on {site_ref}", "60s clip for {biz}"),
-        ("Landing page drop-off note", "Quick note on your paid traffic", "60-second site teardown"),
-        "On Chrome, clicking your ad to {site_ref} drops {biz_loc} visitors into a spot where {fault_detail}. {reputation_clause}losing paid clicks before people even see how to reach your team cuts straight into ad return. Simplifying that first screen gives every paid click a clear path to turn into a real inquiry.",
-        "I recorded a 60-second clip showing the exact drop-off point. Want me to send it over?",
-        "On Chrome, clicking your ad to {site_ref} lands visitors where {fault_detail}. Losing paid clicks before prospects reach your team adds up fast, so I recorded a 60-second clip pointing straight to the drop-off. Want me to send it here?",
-        "On Chrome, clicking {site_ref} from your ad shows {fault_detail}. Losing paid clicks right there cuts into ad return. I recorded a 60-second clip pointing out the exact drop-off — want me to send it over?",
+        ("{biz} ad traffic note", "Ad clicks on {biz}", "60s video for {biz}"),
+        ("Quick note on your paid ads", "Ad visitors leaving your site", "60-second website video"),
+        "People clicking your ads for {biz_loc} land on a website spot where {fault_detail}. {reputation_clause}losing paid visitors before they can reach your team wastes ad money you already paid for. Making that first step simple turns more ad clicks into real calls and inquiries.",
+        "I recorded a quick 60-second video showing the exact spot on your website. Want me to send it over?",
+        "People clicking your ad for {biz} land where {fault_detail}. Losing paid visitors before they contact your team wastes ad budget fast, so I recorded a 60-second video showing the exact spot. Want me to send it here?",
+        "Clicking your website from an ad shows {fault_detail}. Losing paid clicks right there wastes your ad budget. I recorded a 60-second video showing how to fix it — want me to send it?",
     ),
     "ota_commission_leak": (
         "ota_label",
-        ("Booking button sends guests to {ota_label}", "Direct bookings on {site_ref}", "{biz}: 60s booking teardown"),
-        ("Direct booking teardown", "Quick note on direct bookings", "60-second booking teardown"),
-        "On Safari, tapping book on {site_ref} sends {biz_loc} visitors out to {ota_label} instead of letting them confirm directly on your site. {reputation_clause}handing repeat and direct searchers over to a third-party portal quietly chips away at margin every month when a direct inquiry path keeps them with you.",
-        "I recorded a 60-second clip showing how direct capture fits right on your page. Worth a look?",
-        "On Safari, tapping book on {site_ref} sends {biz} guests straight over to {ota_label} instead of capturing them on your own site. Paying portal fees on ready traffic adds up, so I recorded a 60-second clip on fixing it. Want a look?",
-        "On Safari, tapping book on {site_ref} pushes guests to {ota_label} instead of keeping them direct. Paying portal fees on your own traffic adds up. I recorded a 60-second clip on capturing bookings directly — want to see it?",
+        ("Bookings leaving {biz}", "Direct bookings on {biz}", "{biz}: 60s video note"),
+        ("Quick note on direct bookings", "Bookings leaving your site", "60-second booking video"),
+        "Clicking book on {biz_loc}'s website sends visitors out to {ota_label} instead of letting them contact you directly. {reputation_clause}sending repeat and direct visitors to another booking site takes money out of every order when a simple form keeps those bookings with you.",
+        "I recorded a 60-second video showing how direct bookings fit cleanly on your own page. Worth a look?",
+        "Clicking book on {biz}'s website sends visitors over to {ota_label} instead of booking on your own site. Paying extra booking fees on your own visitors adds up, so I recorded a 60-second video on keeping them direct. Want a look?",
+        "Clicking book on {biz}'s website sends guests to {ota_label} instead of booking directly with you. Paying fees on your own traffic adds up. I recorded a 60-second video on keeping bookings direct — want to see it?",
     ),
     "broken_booking_or_intake": (
         "blocker_desc",
-        ("Clicking book on {site_ref}", "Scheduling friction on {site_ref}", "{biz}: booking step teardown"),
-        ("Booking flow friction note", "Quick scheduling flow note", "60-second booking teardown"),
-        "Opening {site_ref} on iPhone, visitors trying to schedule with {biz_loc} run straight into friction: {blocker_desc}. {reputation_clause}prospects who are ready to book right now rarely push through an unexpected roadblock when another local option is one tap away on search.",
-        "I recorded a 60-second screen clip showing what happens at that step and how to clear it. Send it over?",
-        "Opening {site_ref} on iPhone, visitors trying to book with {biz} run into a snag: {blocker_desc}. Ready prospects usually bounce instead of pushing through an extra step. I recorded a 60-second clip showing the exact spot — want it here?",
-        "Opening {site_ref} on iPhone, prospects trying to book run into a wall: {blocker_desc}. People ready to schedule usually leave fast. I recorded a 60-second screen clip of that exact step and the quick fix — want it?",
+        ("Inquiry snag on {biz}", "Booking step on {biz}", "{biz}: quick website video"),
+        ("Quick website fix note", "Inquiry step on your site", "60-second website video"),
+        "Opening {biz_loc}'s website on a phone, visitors trying to contact you run straight into a snag: {blocker_desc}. {reputation_clause}people who are ready to book or inquire right now rarely fight through a broken step when another local option is one tap away.",
+        "I recorded a 60-second screen video showing what happens on that step and how to clear it. Send it over?",
+        "Opening {biz}'s website on a phone, visitors trying to reach you run into a snag: {blocker_desc}. Ready prospects usually leave instead of dealing with an extra hurdle. I recorded a 60-second video showing the exact spot — want it here?",
+        "Opening {biz}'s website on a phone, people trying to inquire run into a wall: {blocker_desc}. Ready visitors usually leave fast. I recorded a 60-second screen video of that step and how to clear it — want it?",
     ),
     "luxury_perception_gap": (
         "visual_obs_or_issue",
-        ("First screen on {site_ref}", "Homepage concept for {biz}", "iPhone view of {site_ref}"),
-        ("Homepage concept for your team", "First-screen design idea", "Quick website concept note"),
-        "Opening {site_ref} on iPhone, {opening_issue}. {reputation_clause}first-time buyers size up caliber in the first three seconds from that top screen, long before reading service details or calling your front desk for pricing or availability.",
-        "I put together a quick homepage concept showing a sharper direction that fits {biz}. Want me to send it?",
-        "Opening {site_ref} on iPhone, {opening_issue}. Prospects judge quality in seconds from that initial screen before reaching out, so I mocked up a quick homepage concept tailored to {biz}. Want me to share it right here?",
-        "Opening {site_ref} on iPhone, {opening_issue}. First-time buyers judge caliber from that initial screen before ever calling, so I put together a quick homepage concept showing a cleaner look for {biz}. Worth sending over?",
+        ("First screen on {biz}", "Homepage idea for {biz}", "Phone view of {biz}"),
+        ("Homepage idea for your team", "Cleaner homepage idea", "Quick website mockup"),
+        "Opening {biz_loc}'s website on a phone, {opening_issue}. {reputation_clause}new visitors judge your quality in the first three seconds from that top screen, long before they read your details or call your team to ask about prices or next steps.",
+        "I put together a quick homepage mockup showing a cleaner, more trustworthy look for {biz}. Want me to send it?",
+        "Opening {biz}'s website on a phone, {opening_issue}. New visitors judge trust in seconds from that first screen before reaching out, so I put together a quick homepage mockup for {biz}. Want me to share it here?",
+        "Opening {biz}'s website on a phone, {opening_issue}. New customers decide if they trust you from that top screen before calling, so I put together a quick homepage mockup for {biz}. Worth sending over?",
     ),
     "missing_closing_proof": (
         "missing_or_proof",
-        ("Missing buyer proof on {site_ref}", "Trust signals on {site_ref}", "Homepage concept for {biz}"),
-        ("Quick trust-proof idea", "Quick homepage concept", "Conversion idea for your site"),
-        "Scrolling {site_ref} on Safari, high-intent {biz_loc} buyers comparing local options don't immediately see {proof_focus} beside your main action button. {reputation_clause}placing that proof right where decisions happen gives hesitant visitors the confidence to inquire rather than keep comparing.",
-        "I sketched a quick homepage concept showing how that proof and clearer flow fit cleanly together. Want to see it?",
-        "Scrolling {site_ref} on Safari, visitors comparing {biz} don't see {proof_focus} near your main button. Placing clear proof right beside that first step helps hesitant prospects reach out, so I mocked up a quick homepage concept. Want a look?",
-        "Scrolling {site_ref} on Safari, visitors on {site_ref} don't see {proof_focus} beside your main call to action. Adding that proof right there turns browsers into inquiries. I put together a quick homepage concept — want to see it?",
+        ("Missing details on {biz}", "Trust details for {biz}", "Homepage idea for {biz}"),
+        ("Quick website trust idea", "Cleaner homepage idea", "Idea to get more inquiries"),
+        "Looking at {biz_loc}'s website, visitors comparing local choices do not see {proof_focus} right near your main button. {reputation_clause}putting those details right where people decide gives unsure visitors the confidence to contact you instead of leaving.",
+        "I put together a quick homepage mockup showing how those details fit cleanly on the page. Want to see it?",
+        "Looking at {biz}'s website, people checking you out do not see {proof_focus} near your main button. Showing clear proof right beside that button helps more visitors reach out, so I made a quick homepage mockup. Want a look?",
+        "Looking at {biz}'s website, visitors do not see {proof_focus} beside your main contact button. Showing that right there turns more readers into real inquiries. I put together a quick homepage mockup — want to see it?",
     ),
     "ssl_trust_warning": (
         "const_ssl",
-        ("Browser warning on {site_ref}", "Security alert blocks {site_ref}", "{biz}: visitor alert clip"),
+        ("Browser warning on {biz}", "Security alert for {biz}", "{biz}: visitor alert video"),
         ("Security warning on your site", "Heads up on your website", "Quick website fix note"),
-        "Opening {site_ref} in Chrome for {biz_loc} triggers a full-screen browser security alert before your page ever appears. {reputation_clause}almost every first-time prospect backs right out at that warning instead of clicking through advanced settings to reach you.",
-        "I recorded a 60-second screen clip showing what visitors currently see and how to clear it cleanly. Want it?",
-        "Opening {site_ref} in Chrome triggers a browser security alert before your site loads for {biz}. Nearly every first-time prospect backs away at that warning screen, so I recorded a 60-second clip showing what appears. Want me to send it here?",
-        "Opening {site_ref} in Chrome shows a security warning before your {biz} page even loads. First-time prospects rarely click past a browser alert, so I recorded a 60-second clip showing how to clear it cleanly. Want me to send it?",
+        "Opening {biz_loc}'s website shows a full-screen browser security warning before your page even loads. {reputation_clause}almost every new visitor backs right out when they see that warning instead of risking it or clicking further to reach you.",
+        "I recorded a 60-second video showing what visitors see right now and how to clear that warning. Want it?",
+        "Opening {biz}'s website triggers a security warning before your page loads. Almost every first-time visitor backs away at that screen, so I recorded a 60-second video showing what appears. Want me to send it here?",
+        "Opening {biz}'s website shows a security warning before your page even loads. New visitors rarely click past a browser alert, so I recorded a 60-second video showing how to clear it cleanly. Want me to send it?",
     ),
     "parked_or_dead_site": (
         "const_parked",
-        ("Domain error on {site_ref}", "{biz} website link dead-end", "Heads up on {site_ref}"),
-        ("Heads up on your domain", "Quick website link issue", "Quick note on your website"),
-        "Clicking {site_ref} on Google Maps for {biz_loc} lands prospects on an inactive parked page instead of a working business website. {reputation_clause}interested buyers checking your services or hours hit a dead end and move directly to the next listing.",
-        "I recorded a 60-second clip showing what loads right now alongside a simple replacement direction. Send it over?",
-        "Clicking {site_ref} on Google Maps lands {biz} prospects on an inactive parked screen instead of a live website. Ready searchers hit a dead end and call the next listing instead, so I recorded a 60-second clip on getting it fixed. Want a look?",
-        "Clicking {site_ref} on Google Maps sends {biz} prospects to an inactive parked screen instead of your services. Buyers move straight to the next listing when a link fails, so I recorded a 60-second clip showing what loads. Want to see it?",
+        ("Website error for {biz}", "{biz} website link down", "Heads up on {biz}"),
+        ("Heads up on your website", "Quick website link issue", "Quick note on your website"),
+        "Clicking the website link for {biz_loc} takes visitors to an inactive parked page instead of your real website. {reputation_clause}interested people checking your services or hours hit a dead end and call the next listing instead.",
+        "I recorded a 60-second video showing what loads right now plus a simple way to replace it. Send it over?",
+        "Clicking the website link for {biz} takes visitors to a parked screen instead of a live website. Ready customers hit a dead end and call the next place instead, so I recorded a 60-second video on fixing it. Want a look?",
+        "Clicking the website link for {biz} sends visitors to an inactive parked screen instead of your page. Customers move straight to the next listing when a link fails, so I recorded a 60-second video showing it. Want to see it?",
     ),
     "directory_only_upgrade": (
         "const_dir",
-        ("Google Maps sends buyers away", "Own site concept for {biz}", "Profile vs own site for {biz}"),
-        ("Dedicated website concept", "Quick homepage concept", "Website idea for your team"),
-        "Tapping website on Google Maps sends {biz_loc} searchers to a third-party directory packed with competing businesses instead of a page you own. {reputation_clause}giving ready buyers your own focused homepage keeps attention squarely on your team and services.",
-        "I mocked up a quick homepage concept showing what a clean dedicated site for {biz} could look like. Want to see it?",
-        "Tapping website on Google Maps sends {biz} searchers to a third-party listing right beside competing businesses. Having your own clean page keeps high-intent buyers focused solely on your team, so I mocked up a quick homepage concept. Want a look?",
-        "Tapping website on Google Maps drops {biz} searchers onto a third-party directory next to competitors. Your own dedicated site keeps ready prospects focused strictly on you, so I mocked up a quick homepage concept. Want me to send it over?",
+        ("Listing sends buyers away", "Own site idea for {biz}", "Own website for {biz}"),
+        ("Simple website mockup", "Cleaner homepage idea", "Website idea for your team"),
+        "Clicking your listed link sends {biz_loc} searchers to a public directory full of competitors instead of a website you control. {reputation_clause}having your own simple homepage keeps ready visitors focused strictly on your team and your services.",
+        "I put together a quick homepage mockup showing what a clean site for {biz} could look like. Want to see it?",
+        "Clicking your listed link sends {biz} searchers to a public directory sitting right next to competitors. Having your own clean page keeps ready visitors focused on you, so I made a quick homepage mockup. Want a look?",
+        "Clicking your listed link drops {biz} searchers onto a directory next to competing businesses. Your own dedicated website keeps ready visitors focused only on you, so I made a quick homepage mockup. Want me to send it over?",
     ),
     "no_website_greenfield": (
         "const_nosite",
-        ("No site button on Google Maps", "First homepage idea for {biz}", "{biz}: simple website mockup"),
-        ("Homepage concept for your team", "Quick website concept", "First website preview"),
-        "Finding {biz_loc} on Google Maps leaves prospects with no website button to preview services, hours, or an inquiry form. {reputation_clause}even a clean one-page homepage helps hesitant local searchers trust your team quickly and reach out after hours.",
-        "I built a quick homepage concept tailored to {biz} with zero obligation so you can picture it. Want a look?",
-        "Finding {biz_loc} on Google Maps shows no website link for prospects wanting to check services before calling. Having a clear one-page homepage captures ready inquiries anytime, so I put together a quick concept for your team. Want to see it here?",
-        "Finding {biz_loc} on Google Maps leaves ready prospects with no website to review services or submit an inquiry after hours. I put together a quick homepage concept tailored to {biz} so you can picture it right away. Want a look?",
+        ("No website for {biz}", "First website idea for {biz}", "{biz}: simple website mockup"),
+        ("Simple website mockup", "Quick website mockup", "First website preview"),
+        "Searching {biz_loc} leaves interested people with no dedicated website link to see your work, hours, or a quick contact form. {reputation_clause}even a clean one-page site helps new people trust your team fast and send inquiries after closing hours.",
+        "I built a quick homepage mockup for {biz} with zero obligation so you can see how it looks. Want a look?",
+        "Searching {biz_loc} shows no website link for people wanting to check your services before calling. Having a clear one-page site brings in inquiries anytime, so I put together a quick mockup for your team. Want to see it here?",
+        "Searching {biz_loc} leaves interested people with no website to review your services or message you after hours. I put together a quick homepage mockup for {biz} so you can picture it right away. Want a look?",
     ),
     "_default": (
         "obs_or_flow",
-        ("iPhone view of {site_ref}", "Conversion note on {site_ref}", "{default_subj_lead}"),
-        ("Quick website idea", "Conversion note for your site", "Quick homepage concept"),
-        "Opening {site_ref} on iPhone for {biz_loc}, {obs_clause}. {reputation_clause}cleaning up that first-screen flow removes guesswork for high-intent buyers and turns more local visits into direct inquiries.",
+        ("Phone view of {biz}", "Website note for {biz}", "{default_subj_lead}"),
+        ("Quick website idea", "Simple note for your site", "Quick homepage mockup"),
+        "Opening {biz_loc}'s website on a phone, {obs_clause}. {reputation_clause}making that top screen simple removes guesswork for ready visitors and turns more local visits into direct calls and inquiries.",
         "{default_email_cta}",
-        "Opening {site_ref} on iPhone for {biz}, {obs_clause}. Tightening that first-screen step makes it far easier for ready buyers to reach out, so I put together a {cta_noun} showing the exact change. Want me to share it here?",
-        "Opening {site_ref} on iPhone for {biz}, {obs_clause}. Tightening that initial flow helps ready visitors convert without extra back-and-forth, so I put together a {cta_noun} for your team. Want me to send it over?",
+        "Opening {biz}'s website on a phone, {obs_clause}. Making that first step simple helps more ready visitors reach your team, so I put together a {cta_noun} showing the exact change. Want me to share it here?",
+        "Opening {biz}'s website on a phone, {obs_clause}. Cleaning up that top screen brings in more inquiries without extra back-and-forth, so I put together a {cta_noun} for your team. Want me to send it over?",
     ),
 }
 
@@ -740,26 +767,27 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
     )
 
     visual_obs = top_fault or vision_clarity
-    opening_issue = f"{site_ref} shows an outdated first impression ({_lc(visual_obs)})" if visual_obs else f"{site_ref} feels noticeably older than the high-end service {biz_loc} delivers"
-    obs, cta_noun = (top_fault or missing_proof or vision_clarity), ("60-second screen recording" if cta_style == "teardown" else "quick homepage concept")
+    opening_issue = f"your homepage looks outdated at the top ({_lc(visual_obs)})" if visual_obs else f"your website looks noticeably older than the quality service {biz_loc} delivers"
+    obs, cta_noun = (top_fault or missing_proof or vision_clarity), ("60-second screen video" if cta_style == "teardown" else "quick homepage mockup")
     ctx = {
         "biz": biz, "biz_loc": biz_loc, "site_ref": site_ref, "reputation_clause": reputation_clause,
-        "fault_detail": _lc(top_fault) if top_fault else "visitors hit extra friction before seeing a clear inquiry path",
-        "ota_label": _extract_domain(facts.get("ota_domain")) or "a third-party booking portal",
+        "fault_detail": _lc(top_fault) if top_fault else "visitors run into confusion before seeing how to reach out",
+        "ota_label": "another booking website",
         "blocker_desc": blocker_desc, "opening_issue": opening_issue, "visual_obs_or_issue": visual_obs or opening_issue,
-        "proof_focus": missing_proof.lower() if missing_proof else "clear client trust proof", "missing_or_proof": missing_proof or "clear client trust proof",
-        "obs_clause": f"that {_lc(obs)}" if obs else "there is a clear opportunity to simplify the path for ready buyers",
-        "obs_or_flow": obs or "initial flow", "const_ssl": "security warning", "const_parked": "parked domain", "const_dir": "third-party listing", "const_nosite": "no dedicated website", "cta_noun": cta_noun,
-        "default_subj_lead": f"Homepage concept for {biz}" if cta_style == "concept" else f"Quick teardown for {biz}",
-        "default_email_cta": "I recorded a 60-second screen recording showing the exact spot and how to tighten it. Want me to send it?" if cta_style == "teardown" else "I put together a quick homepage concept showing a cleaner layout for your visitors. Want me to send it over?",
+        "proof_focus": missing_proof.lower() if missing_proof else "clear customer trust details", "missing_or_proof": missing_proof or "clear customer trust details",
+        "obs_clause": f"that {_lc(obs)}" if obs else "there is a simple way to make contacting you easier for ready visitors",
+        "obs_or_flow": obs or "first screen", "const_ssl": "security warning", "const_parked": "parked domain", "const_dir": "third-party listing", "const_nosite": "no dedicated website", "cta_noun": cta_noun,
+        "default_subj_lead": f"Homepage idea for {biz}" if cta_style == "concept" else f"Quick video for {biz}",
+        "default_email_cta": "I recorded a 60-second video showing the exact spot and how to fix it. Want me to send it?" if cta_style == "teardown" else "I put together a quick homepage mockup showing a cleaner look for your visitors. Want me to send it over?",
     }
 
     primary_key, subj_cands, subj_fbs, email_core_t, email_cta_t, dm_wa_t, dm_sms_t = _FALLBACK_SPECS.get(diagnosis, _FALLBACK_SPECS["_default"])
     subject_options = _fit_subject_options([s.format(**ctx) for s in subj_cands], list(subj_fbs), cfg)
+    email_core = re.sub(r"([.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), email_core_t.format(**ctx))
     email_body = _fit_word_window(
-        email_core_t.format(**ctx),
-        int(limits.get("min_initial_email_words", _EMAIL_MIN_WORDS)),
-        int(limits.get("max_initial_email_words", _EMAIL_MAX_WORDS)),
+        email_core,
+        _EMAIL_PROMPT_MIN_WORDS,
+        _EMAIL_PROMPT_MAX_WORDS,
         _EMAIL_PAD_CLAUSES,
         cta_line=email_cta_t.format(**ctx),
         sender_name=sender,
@@ -767,8 +795,8 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
     dm_raw = (dm_wa_t if str(channel_mode or "").strip().lower() == "whatsapp_first" else dm_sms_t).format(**ctx)
     dm_text = _fit_word_window(
         dm_raw,
-        int(limits.get("min_dm_words", _DM_MIN_WORDS)),
-        int(limits.get("max_dm_words", _DM_MAX_WORDS)),
+        _DM_PROMPT_MIN_WORDS,
+        _DM_PROMPT_MAX_WORDS,
         _DM_PAD_CLAUSES,
     )
     secondary = _pick_secondary_detail(ev, cfg, diagnosis, primary_used=str(ctx.get(primary_key) or ""))
@@ -786,21 +814,31 @@ def build_v4_fallback_pitch(evidence_packet: Dict[str, Any], channel_mode: str =
 
 def _describe_active_facts(ev: Dict[str, Any]) -> List[str]:
     facts, contradictions = (ev.get("verified_facts") or {}), set(ev.get("forbidden_contradictions") or [])
-    items = [f"{k}=True" for k in ("has_active_paid_ads", "login_wall_detected", "obscured_cta", "phone_mismatch", "reputation_silence", "broken_logo_or_hero") if facts.get(k)]
+    items: List[str] = []
+    if facts.get("has_active_paid_ads"):
+        items.append("has_active_paid_ads=True")
+    plain_flags = (
+        ("login_wall_detected", "visitors must log in before seeing details or booking"),
+        ("obscured_cta", "main button is covered up by popups or banners"),
+        ("phone_mismatch", "phone number on site does not match Google listing"),
+        ("reputation_silence", "strong local reviews are not shown on the website"),
+        ("broken_logo_or_hero", "logo or main top photo fails to load"),
+    )
+    items.extend(desc for key, desc in plain_flags if facts.get(key))
     if facts.get("ota_commission_leak"):
-        items.append(f"ota_commission_leak=True (ota_domain={_extract_domain(facts.get('ota_domain')) or 'unknown'})")
+        items.append(f"booking button sends guests out to another booking website ({_extract_domain(facts.get('ota_domain')) or 'external site'}) instead of keeping inquiries direct")
     if facts.get("dead_cta"):
-        items.append(f"dead_cta=True (status={facts.get('cta_http_status') or 'error'})")
+        items.append(f"main booking or inquiry button leads to a broken page (error {facts.get('cta_http_status') or 'page failed'})")
     if facts.get("interrogation_form_wall"):
-        items.append(f"interrogation_form_wall=True (form_field_count={facts.get('form_field_count') or 'many'})")
+        items.append(f"inquiry form asks too many questions upfront ({facts.get('form_field_count') or 'many'} fields)")
     if facts.get("has_valid_booking_iframe"):
-        items.append("has_valid_booking_iframe=True" + (f" (booking_provider={p})" if (p := str(facts.get("booking_provider") or "").strip()) else ""))
+        items.append("online booking is already available on the site")
     if facts.get("after_hours_capture_present") is True:
-        items.append("after_hours_capture_present=True")
+        items.append("site already has a working inquiry/contact form")
     elif facts.get("after_hours_capture_present") is False and "no_after_hours_capture" not in contradictions:
-        items.append("after_hours_capture_present=False")
+        items.append("site has no quick contact form for people visiting after hours")
     if missing_lbls := [str(x).strip() for x in (facts.get("missing_proof_labels") or []) if str(x).strip()]:
-        items.append(f"missing_proof_labels={json.dumps(missing_lbls)}")
+        items.append(f"missing_trust_details={json.dumps(missing_lbls)}")
     return items
 
 
@@ -819,10 +857,9 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
         f"- city: {city or 'unknown'} (DO NOT append 'in {city}' if business_name already contains '{city}')",
         f"- country_code: {str(ev.get('country_code') or 'US').strip()}",
         f"- industry_key: {str(ev.get('industry_key') or '').strip() or 'general'}",
-        f"- website_domain: {_extract_domain(ev.get('website_domain') or ev.get('website_url') or '') or 'none'} (plain domain only, never http:// or https://)",
+        f"- website_domain: {_extract_domain(ev.get('website_domain') or ev.get('website_url') or '') or 'none'} (context reference only — do NOT include clickable URLs, domain names, or file attachments in initial_email_body or initial_dm_sms; say 'your website' or their business name so the first message stays out of spam folders)",
         f"- lead_lane: {str(ev.get('lead_lane') or '').strip() or 'active'}",
         f"- opportunity_diagnosis: {str(ev.get('opportunity_diagnosis') or '').strip() or 'general'}",
-        f"- tech_stack: {str(ev.get('tech_stack') or '').strip() or 'unknown'}",
         f"- sender_name: {sender}", f"- channel_mode: {channel_mode}",
     ]
     if ev.get("show_reviews_proof"):
@@ -835,30 +872,33 @@ def build_v4_outreach_prompt(evidence_packet: Dict[str, Any], channel_mode: str 
     ) or ["- verified_facts: focus strictly on opportunity_diagnosis and playbook above."]
     contradiction_map = {
         "no_online_booking": "DO NOT CLAIM the business has no online booking or cannot book online (a verified booking system exists).",
-        "no_after_hours_capture": "DO NOT CLAIM the business has no contact form or no way to reach them after hours (after-hours capture is present).",
+        "no_after_hours_capture": "DO NOT CLAIM the business has no contact form or no way to reach them after hours (a working contact form is present).",
         "reviews_claim": "DO NOT CLAIM or invent any review count or rating number (review proof is below threshold or suppressed).",
     }
     guard_lines = [f"- {contradiction_map[c]}" for c in (ev.get("forbidden_contradictions") or []) if c in contradiction_map] or ["- Only state facts explicitly verified in the context above; never invent numbers."]
     dm_guidance = (
-        "WhatsApp/DM (whatsapp_first): 50-60 words, conversational 1-to-1 message. NO greetings/self-intros, NO email addresses, NO email/inbox words, NO closing/signature."
+        "WhatsApp/DM (whatsapp_first): 50-60 words, warm everyday 1-to-1 message. NO greetings/self-intros, NO email addresses, NO email/inbox words, NO closing/signature."
         if str(channel_mode).strip().lower() == "whatsapp_first"
-        else "WhatsApp/DM (email_first): 50-60 words, direct standalone opener. NO greetings/self-intros, NO email addresses, NO closing/signature."
+        else "WhatsApp/DM (email_first): 50-60 words, direct plain-English opener. NO greetings/self-intros, NO email addresses, NO closing/signature."
     )
     max_subj = int(limits.get("max_subject_chars", 55))
-    min_email, max_email = int(limits.get("min_initial_email_words", _EMAIL_MIN_WORDS)), int(limits.get("max_initial_email_words", _EMAIL_MAX_WORDS))
-    min_dm, max_dm = int(limits.get("min_dm_words", _DM_MIN_WORDS)), int(limits.get("max_dm_words", _DM_MAX_WORDS))
+    min_email, max_email = _EMAIL_PROMPT_MIN_WORDS, _EMAIL_PROMPT_MAX_WORDS
+    min_dm, max_dm = _DM_PROMPT_MIN_WORDS, _DM_PROMPT_MAX_WORDS
     max_fu = int(limits.get("max_followup_words", _FOLLOWUP_MAX_WORDS))
     return (
-        f"Write B2B web-conversion outreach on behalf of {sender}.\n\n"
+        f"Write simple, practical business outreach on behalf of {sender}.\n\n"
         "Verified Lead Context:\n" + "\n".join(ctx_lines) + "\n\nActive Playbook:\n" + "\n".join(playbook_lines)
         + "\n\nVerified Findings:\n" + "\n".join(findings_lines) + "\n\nDO NOT CLAIM:\n" + "\n".join(guard_lines)
         + "\n\nRules:\n"
-        "- Opening Hook: ZERO greetings or self-intros (NEVER start with Hi, Hello, Hey, Dear, Good morning/afternoon, This is..., My name is..., I'm...). First 3-4 words (30-40 chars) of EVERY message must be a real, concrete 'Picture It' observation (using recognizable proper nouns like iPhone, Safari, Google Maps, Chrome, or the exact visible customer friction) to earn the open in inbox preview.\n"
+        "- Simple Everyday Language (7th-Grade Level): Use short, easy, natural sentences that a busy business owner or school principal immediately understands. Never sound formal, academic, or technical.\n"
+        "- Business Outcomes First: Always explain the real business result (more families inquiring, more calls/bookings, stopping wasted ad money, fewer visitors giving up) — never talk about how the site is built.\n"
+        "- Opening Hook: ZERO greetings or self-intros (NEVER start with Hi, Hello, Hey, Dear, Good morning/afternoon, This is..., My name is..., I'm...). Start directly with what a real visitor sees on their website and what business it costs them.\n"
         f"- Word Windows: initial_email_body STRICTLY {min_email}-{max_email} words; initial_dm_sms STRICTLY {min_dm}-{max_dm} words; followup_1 & followup_2 45-{max_fu} words each.\n"
-        f"- Subjects: 3 distinct concrete 'Picture It' hooks <= {max_subj} chars each matching styles (1) visual_hook, (2) internal_note, (3) direct_curiosity. NEVER start with Re:, Fwd:, Fw:, Urgent:, or hype.\n"
-        "- Plain English Only: customer-screen impact only. Ban dev/marketing jargon (DOM, LCP, TTFB, CLS, INP, UX/UI, SEO, conversion optimization, digital presence, px, ms, kb, mb), AI slop phrases, parenthetical business names, city repetition, http(s):// URLs, placeholders like [Name], pricing/quotes, and invented claims.\n"
+        f"- Subjects: 3 distinct, simple subject lines <= {max_subj} chars each matching styles (1) visual_hook, (2) internal_note, (3) direct_curiosity. NEVER start with Re:, Fwd:, Fw:, Urgent:, or hype.\n"
+        "- ZERO Technical or Marketing Jargon: STRICTLY BAN website/tech names (WordPress, Elementor, Wix, GoDaddy, Blogger, HTML, CSS, iframe, px, ms, kb, mb), acronyms (CTA, SEO, UX, UI, OTA, DOM, LCP, TTFB, CLS, INP), and robotic agency words (call-to-action, call to action, after hours capture, above the fold, friction point, conversion optimization/leak, positioning, high-intent, high-ticket, funnel, digital presence). Say 'button' or 'link' instead of 'CTA/call-to-action', 'contact form' instead of 'after hours capture', and 'website' instead of platform names. Ban AI fluff, city repetition, placeholders like [Name], pricing/quotes, and invented claims.\n"
+        "- Deliverability / Anti-Spam First Message Rule: NEVER include clickable links, bare web domains, or attachments (no http://, https://, www., domain names, or 'attached'/'attachment') inside initial_email_body or initial_dm_sms. Use their business name or 'your website' instead, and offer to send the video or mockup only if they reply.\n"
         f"- {dm_guidance}\n"
-        "- Follow-ups: followup_1 introduces a SECOND verified finding (never 'just checking in', 'circling back', 'bumping this', 'following up'); followup_2 is a calm zero-pressure close.\n"
+        "- Follow-ups: followup_1 points out a SECOND simple problem on the page (never 'just checking in', 'circling back', 'bumping this', 'following up'); followup_2 is a calm zero-pressure close.\n"
         f"- Sign-off: end email slots with AT MOST ONE clean 'Best,\\n{sender}'. Never add any closing/signature to initial_dm_sms.\n\n"
         "Return STRICT JSON ONLY:\n"
         f'{{\n  "subject": "<hook <= {max_subj} chars>",\n  "subject_options": ["<opt 1>", "<opt 2>", "<opt 3>"],\n'
@@ -949,7 +989,7 @@ def request_gemini_json(
     parts: List[Dict[str, Any]], models: List[str], config: Optional[Dict[str, Any]] = None,
     timeout_sec: float = 30.0, temperature: float = 0.4, model_override: Optional[str] = None,
     api_key_override: Optional[str] = None, response_parser: Optional[Callable[[str], Any]] = None, caller_label: str = "v4",
-    max_total_sec: Optional[float] = None,
+    max_total_sec: Optional[float] = None, error_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[Any], Optional[str]]:
     """Shared Gemini REST generateContent helper with key rotation and model cascading."""
     loaded_keys, override_key = load_gemini_api_keys(config or {}), str(api_key_override or "").strip()
@@ -957,6 +997,8 @@ def request_gemini_json(
         keys = rotated_keys = [override_key] + [k for k in loaded_keys if k != override_key]
     elif not (keys := list(loaded_keys)):
         logging.warning("%s skipped: no Gemini API keys configured.", caller_label)
+        if error_out is not None:
+            error_out["error"] = "No Gemini API keys configured in .env."
         return None, None
     else:
         start = _next_key_start_offset(len(keys))
@@ -964,7 +1006,7 @@ def request_gemini_json(
 
     base_models = [str(m).strip() for m in (models or _DEFAULT_MODELS) if str(m).strip()] or list(_DEFAULT_MODELS)
     ovr_model = str(model_override or "").strip()
-    resolved_models = ([ovr_model] + [m for m in base_models if m != ovr_model]) if ovr_model else base_models
+    resolved_models = [ovr_model] if ovr_model else base_models
     payload_bytes = json.dumps({"contents": [{"parts": parts}], "generationConfig": {"temperature": temperature, "responseMimeType": "application/json"}}).encode("utf-8")
 
     outreach_cfg = get_v4_outreach_cfg(config or {})
@@ -976,17 +1018,20 @@ def request_gemini_json(
     deadline = time.monotonic() + budget_sec
     for model in resolved_models:
         if time.monotonic() >= deadline:
-            last_error = f"Wall-clock budget ({budget_sec:.0f}s) exceeded"
+            last_error = last_error or f"Wall-clock budget ({budget_sec:.0f}s) exceeded"
             break
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for api_key in rotated_keys:
-            if time.monotonic() >= deadline:
+            remaining_sec = deadline - time.monotonic()
+            if remaining_sec <= 0:
+                last_error = last_error or f"Wall-clock budget ({budget_sec:.0f}s) exceeded"
                 break
             if api_key in dead_keys or _is_key_in_cooldown(api_key, model=model):
                 continue
+            eff_timeout = min(float(timeout_sec or 30.0), max(0.5, remaining_sec))
             req = urllib.request.Request(url, data=payload_bytes, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=float(timeout_sec or 30.0)) as resp:
+                with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                     raw = resp.read()
                 raw_body = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
             except urllib.error.HTTPError as http_err:
@@ -1025,25 +1070,41 @@ def request_gemini_json(
             logging.warning("%s received empty/malformed response from %s; cascading.", caller_label, model)
             break
 
-    logging.warning("%s exhausted all models/keys: %s", caller_label, last_error or "no valid response")
+    final_err = last_error or "no valid response (all configured keys/models failed or on cooldown)"
+    if error_out is not None:
+        error_out["error"] = final_err
+    logging.warning("%s exhausted all models/keys: %s", caller_label, final_err)
     return None, None
 
 
-def _request_gemini_v4_outreach(prompt: str, config: Dict[str, Any], model_override: Optional[str] = None, api_key_override: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+def _request_gemini_v4_outreach(
+    prompt: str, config: Dict[str, Any], model_override: Optional[str] = None,
+    api_key_override: Optional[str] = None, temperature: float = 0.4,
+    exclude_first_model: Optional[str] = None, max_total_sec_override: Optional[float] = None,
+    error_out: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
     outreach_cfg = get_v4_outreach_cfg(config or {})
     per_req = float(outreach_cfg.get("timeout_sec", 10) or 10)
+    models = list(outreach_cfg.get("models") or _DEFAULT_MODELS)
+    if exclude_first_model and not model_override and len(models) > 1 and models[0] == exclude_first_model:
+        models = [models[1], models[0]] + models[2:]
+    if model_override:
+        per_req = min(15.0, max(per_req, 15.0))
+    cfg_budget = min(25.0, float(outreach_cfg.get("max_total_sec", 25.0) or 25.0))
+    budget = min(cfg_budget, float(max_total_sec_override)) if max_total_sec_override is not None else cfg_budget
     return request_gemini_json(
-        parts=[{"text": prompt}], models=outreach_cfg.get("models") or list(_DEFAULT_MODELS), config=config or {},
-        timeout_sec=per_req, temperature=0.4, model_override=model_override,
+        parts=[{"text": prompt}], models=models, config=config or {},
+        timeout_sec=per_req, temperature=temperature, model_override=model_override,
         api_key_override=api_key_override, caller_label="v4 outreach",
-        max_total_sec=float(outreach_cfg.get("max_total_sec", max(per_req * 2.5, 25.0))),
+        max_total_sec=max(0.5, budget), error_out=error_out,
     )
 
 
-def _outreach_envelope(*, blocked: bool, source: str, meta: Dict[str, Any], pitch: Optional[Dict[str, Any]] = None, model_used: Optional[str] = None, reasons: Optional[List[str]] = None, can_override: bool = False, block_reason: Optional[str] = None) -> Dict[str, Any]:
+def _outreach_envelope(*, blocked: bool, source: str, meta: Dict[str, Any], pitch: Optional[Dict[str, Any]] = None, model_used: Optional[str] = None, reasons: Optional[List[str]] = None, can_override: bool = False, block_reason: Optional[str] = None, error_detail: Optional[str] = None) -> Dict[str, Any]:
     return {
         "blocked": blocked, "can_override": can_override, "block_reason": block_reason, "source": source,
         "model_used": model_used, "validation_fallback_reasons": reasons or [],
+        "error_detail": error_detail,
         "lead_lane": meta.get("lead_lane"), "opportunity_diagnosis": meta.get("opportunity_diagnosis"), "channel_mode": meta.get("channel_mode"), "pitch": pitch,
     }
 
@@ -1064,6 +1125,7 @@ def generate_ai_pitches_for_lead(
         "lead_lane": v4_res.get("lead_lane"), "opportunity_diagnosis": v4_res.get("opportunity_diagnosis"),
         "channel_mode": v4_res.get("channel_mode"), "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "used_screenshot": False, "model_used": v4_res.get("model_used"), "validation_fallback_reasons": list(v4_res.get("validation_fallback_reasons") or []),
+        "error_detail": v4_res.get("error_detail"),
     }
     if v4_res.get("blocked"):
         can_ovr = bool(v4_res.get("can_override"))
@@ -1073,29 +1135,72 @@ def generate_ai_pitches_for_lead(
     return {**shared, "ok": True, "blocked": False, "model": model_used or "deterministic_v4_fallback", "key_slot": key_slot if model_used else "fallback", "source": str(v4_res.get("source") or "gemini_v4"), "pitches": v4_res.get("pitch")}
 
 
+def _try_parse_and_validate_ai_pitch(
+    raw_text: Optional[str], evidence: Dict[str, Any], config: Optional[Dict[str, Any]], channel_mode: str,
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    if not raw_text:
+        return None, []
+    parsed_pitch = parse_v4_gemini_pitch_response(raw_text, evidence, config=config)
+    if parsed_pitch is None:
+        return None, ["unparseable_json"]
+    v_res = validate_and_clean_v4_pitch(parsed_pitch, evidence, config=config, channel_mode=channel_mode)
+    if v_res["valid"]:
+        return v_res["cleaned_pitch"], []
+    return None, list(v_res.get("reasons") or ["validation_failed"])
+
+
 def generate_v4_outreach(
     lead: Dict[str, Any], config: Optional[Dict[str, Any]] = None, allow_modern_override: bool = False,
     require_contact: bool = True, use_ai: bool = True, model_override: Optional[str] = None, api_key_override: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Single-lead v4 outreach pipeline: gate check -> Gemini cascade -> validation -> deterministic fallback."""
+    """Single-lead v4 outreach pipeline: gate check -> Gemini cascade -> validation -> repair retry -> deterministic fallback."""
     gate = check_v4_outreach_eligibility(lead, config, allow_modern_override=allow_modern_override, require_contact=require_contact)
     if not gate["allowed"]:
         return _outreach_envelope(blocked=True, source="blocked", meta=gate, can_override=gate["can_override"], block_reason=gate["reason"])
 
     evidence = extract_v4_evidence_packet(lead, config)
     fb_reasons: List[str] = []
+    api_error_detail: Optional[str] = None
     if use_ai:
+        outreach_cfg = get_v4_outreach_cfg(config or {})
+        total_budget = min(25.0, float(outreach_cfg.get("max_total_sec", 25.0) or 25.0))
+        shared_deadline = time.monotonic() + total_budget
         prompt = build_v4_outreach_prompt(evidence, channel_mode=gate["channel_mode"], config=config)
-        raw_text, model_used = _request_gemini_v4_outreach(prompt, config or {}, model_override=model_override, api_key_override=api_key_override)
+        err_box: Dict[str, Any] = {}
+        raw_text, model_used = _request_gemini_v4_outreach(
+            prompt, config or {}, model_override=model_override, api_key_override=api_key_override,
+            max_total_sec_override=total_budget, error_out=err_box,
+        )
         if not raw_text:
-            fb_reasons.append("gemini_request_failed")
-        elif (parsed_pitch := parse_v4_gemini_pitch_response(raw_text, evidence, config=config)) is None:
-            fb_reasons.append("unparseable_json")
+            api_error_detail = err_box.get("error")
+            if not (api_key_override and str(api_key_override).strip()) and not load_gemini_api_keys(config or {}):
+                fb_reasons.append("no_gemini_api_keys")
+            else:
+                fb_reasons.append("gemini_request_failed")
         else:
-            v_res = validate_and_clean_v4_pitch(parsed_pitch, evidence, config=config, channel_mode=gate["channel_mode"])
-            if v_res["valid"]:
-                return _outreach_envelope(blocked=False, source="gemini_v4", meta=gate, pitch=v_res["cleaned_pitch"], model_used=model_used)
-            fb_reasons.extend(v_res.get("reasons") or ["validation_failed"])
+            cleaned, attempt_reasons = _try_parse_and_validate_ai_pitch(raw_text, evidence, config, gate["channel_mode"])
+            if cleaned is not None:
+                return _outreach_envelope(blocked=False, source="gemini_v4", meta=gate, pitch=cleaned, model_used=model_used)
+            remaining = shared_deadline - time.monotonic()
+            if remaining >= 1.5:
+                repair_notes = "; ".join(attempt_reasons[:6])
+                repair_prompt = (
+                    f"{prompt}\n\nYour previous JSON failed these checks ({repair_notes}). "
+                    "Return strict valid JSON with 3 distinct subject_options fixing ONLY those issues."
+                )
+                retry_err: Dict[str, Any] = {}
+                retry_raw, retry_model = _request_gemini_v4_outreach(
+                    repair_prompt, config or {}, model_override=model_override,
+                    api_key_override=api_key_override, temperature=0.2, exclude_first_model=model_used,
+                    max_total_sec_override=remaining, error_out=retry_err,
+                )
+                retry_cleaned, retry_reasons = _try_parse_and_validate_ai_pitch(retry_raw, evidence, config, gate["channel_mode"])
+                if retry_cleaned is not None:
+                    return _outreach_envelope(blocked=False, source="gemini_v4", meta=gate, pitch=retry_cleaned, model_used=retry_model)
+                api_error_detail = retry_err.get("error")
+                fb_reasons.extend(retry_reasons or attempt_reasons)
+            else:
+                fb_reasons.extend(attempt_reasons)
 
     fb_res = validate_and_clean_v4_pitch(build_v4_fallback_pitch(evidence, channel_mode=gate["channel_mode"], config=config), evidence, config=config, channel_mode=gate["channel_mode"])
-    return _outreach_envelope(blocked=False, source="deterministic_v4_fallback", meta=gate, pitch=fb_res["cleaned_pitch"], reasons=fb_reasons)
+    return _outreach_envelope(blocked=False, source="deterministic_v4_fallback", meta=gate, pitch=fb_res["cleaned_pitch"], reasons=fb_reasons, error_detail=api_error_detail)

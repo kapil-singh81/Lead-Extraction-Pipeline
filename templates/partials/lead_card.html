@@ -69,7 +69,7 @@
       <span class="tag-badge location" style="white-space: nowrap;">📍 {{ lead.city }}{% if lead.country %}, {{ lead.country }}{% endif %}</span>
       {% endif %}
       {% if lead.rating and lead.rating > 0 %}
-      <span class="tag-badge rating" style="white-space: nowrap;">★ {{ "%.1f"|format(lead.rating) }} ({{ lead.review_count | default(0) }} reviews)</span>
+      <span class="tag-badge rating" style="white-space: nowrap;">★ {{ "%.1f"|format(lead.rating) }} ({% if lead.review_count is not none %}{{ lead.review_count }} reviews{% else %}reviews hidden{% endif %})</span>
       {% endif %}
       {% if lead.tech_stack and (lead.tech_stack | string | lower) != 'unknown' %}
       <span class="tag-badge" style="white-space: nowrap;">⚙️ {{ lead.tech_stack }}</span>
@@ -124,6 +124,7 @@
           <button type="button"
                   class="screenshot-trigger-btn v4-capture-btn"
                   data-shot-url="/leads/{{ lead.id }}/screenshot?v={{ shot_ver }}"
+                  data-shot-kind="mobile"
                   data-shot-title="{{ lead.business_name }} — Mobile"
                   onclick="openScreenshotModal(this)"
                   title="Open mobile screenshot preview">
@@ -146,6 +147,7 @@
           <button type="button"
                   class="screenshot-trigger-btn v4-capture-btn"
                   data-shot-url="{{ lead.v4_desktop_screenshot_url }}?v={{ shot_ver }}"
+                  data-shot-kind="desktop"
                   data-shot-title="{{ lead.business_name }} — Desktop Full Page"
                   onclick="openScreenshotModal(this)"
                   title="Open full-height desktop screenshot">
@@ -153,7 +155,7 @@
                  alt="{{ lead.business_name }} desktop screenshot"
                  class="v4-desktop-capture-img"
                  loading="lazy">
-            <span class="v4-zoom-hint">Click to zoom</span>
+            <span class="v4-zoom-hint">Click to scroll &amp; zoom</span>
           </button>
           {% else %}
           <div class="screenshot-placeholder">

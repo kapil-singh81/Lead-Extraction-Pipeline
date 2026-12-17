@@ -10,7 +10,7 @@ import threading
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, Union, List
+from typing import Optional, Dict, Any, Union, List, Tuple
 from urllib.parse import quote, quote_plus, urlparse
 
 from fastapi import FastAPI, Request, Form, HTTPException
@@ -703,7 +703,12 @@ _V4_SMART_ORDER_SQL = (
     "COALESCE(priority_score, 0) DESC"
 )
 _V4_TERMINAL_CONTACTED_SQL = (
-    "('contacted', 'replied', 'mockup_sent', 'call_booked', 'closed_won', 'closed_lost')"
+    "('contacted', 'replied', 'mockup_sent', 'call_booked', 'closed_won', 'closed_lost', 'disqualified', 'bounced', 'opted_out')"
+)
+_V4_QUEUE_ACTIVE_WHERE_SQL = (
+    f"COALESCE(LOWER(status), '') NOT IN {_V4_TERMINAL_CONTACTED_SQL}"
+    " AND COALESCE(TRIM(suppression_reason), '') = ''"
+    " AND (LOWER(COALESCE(status, '')) != 'deferred' OR (deferred_until IS NOT NULL AND deferred_until <= datetime('now')))"
 )
 
 
@@ -830,7 +835,7 @@ def _query_v4_lane_and_diagnosis_counts(
             f"""
             SELECT TRIM(lead_lane) AS lane, COUNT(*) AS cnt
             FROM leads
-            WHERE lead_lane IS NOT NULL AND TRIM(lead_lane) != '' {country_where}
+            WHERE lead_lane IS NOT NULL AND TRIM(lead_lane) != '' AND {_V4_QUEUE_ACTIVE_WHERE_SQL} {country_where}
             GROUP BY TRIM(lead_lane)
             """,
             country_params,
@@ -842,7 +847,7 @@ def _query_v4_lane_and_diagnosis_counts(
             f"""
             SELECT TRIM(opportunity_diagnosis) AS diag, COUNT(*) AS cnt
             FROM leads
-            WHERE opportunity_diagnosis IS NOT NULL AND TRIM(opportunity_diagnosis) != '' {country_where}
+            WHERE opportunity_diagnosis IS NOT NULL AND TRIM(opportunity_diagnosis) != '' AND {_V4_QUEUE_ACTIVE_WHERE_SQL} {country_where}
             GROUP BY TRIM(opportunity_diagnosis)
             """,
             country_params,
@@ -863,7 +868,7 @@ def _query_v4_queue_leads(
     country: Optional[str] = "ALL",
 ) -> List[Dict[str, Any]]:
     """Fetches non-contacted leads matching active v4 lane, diagnosis, and country filters."""
-    where_clauses: List[str] = [f"COALESCE(LOWER(status), '') NOT IN {_V4_TERMINAL_CONTACTED_SQL}"]
+    where_clauses: List[str] = [_V4_QUEUE_ACTIVE_WHERE_SQL]
     params: List[Any] = []
 
     if lane in _V4_LANE_LABELS:
@@ -1241,7 +1246,9 @@ _NON_BUSINESS_HOSTS = {
 
 def parse_ad_platforms(ad_signals_json: Any) -> List[Dict[str, str]]:
     """Extracts detected ad platform entries [{'key': ..., 'label': ...}] from ad_signals_json."""
-    data = _safe_parse_json_dict(ad_signals_json)
+    from core.auditor_probes import filter_verified_ad_signals
+
+    data = filter_verified_ad_signals(_safe_parse_json_dict(ad_signals_json))
     raw_platforms = data.get("platforms")
     if not isinstance(raw_platforms, list):
         signals = data.get("signals")
@@ -1768,6 +1775,21 @@ def _resolve_v4_block_notice(blocked_payload: Optional[Dict[str, Any]]) -> str:
     return "Pitch blocked: site audit is quarantined. Re-audit cleanly before generating outreach."
 
 
+def _resolve_v4_fallback_notice(generated: Optional[Dict[str, Any]]) -> Tuple[Optional[str], Optional[str]]:
+    """Returns (error_banner, notice_pill) when AI generation fell back to deterministic backup."""
+    if not isinstance(generated, dict) or str(generated.get("source") or "").strip() != "deterministic_v4_fallback":
+        return None, None
+    reasons = [str(r).strip() for r in (generated.get("validation_fallback_reasons") or []) if str(r).strip()]
+    detail = str(generated.get("error_detail") or "").strip()
+    if "no_gemini_api_keys" in reasons:
+        return "No Gemini API key configured in .env.", None
+    if "gemini_request_failed" in reasons or detail:
+        return (detail or "Gemini API request timed out or failed."), None
+    if reasons:
+        return None, f"AI output failed checks ({', '.join(reasons[:2])}) — showing backup template."
+    return "AI generation unavailable — showing backup template.", None
+
+
 def _run_ai_pitch_guarded(
     lead_id: int,
     raw_lead: Dict[str, Any],
@@ -1797,8 +1819,14 @@ def _run_ai_pitch_guarded(
         if isinstance(generated, dict) and generated.get("blocked"):
             notice = _resolve_v4_block_notice(generated)
             return {"ok": False, "lead": target_lead, "error": notice, "notice": notice, "blocked": generated}
+        api_err, fallback_notice = _resolve_v4_fallback_notice(generated)
+        existing_ai = target_lead.get("ai_pitches") if isinstance(target_lead, dict) else None
+        has_existing_real_ai = isinstance(existing_ai, dict) and str(existing_ai.get("model") or "") not in ("", "deterministic_v4_fallback")
+        if api_err and has_existing_real_ai:
+            return {"ok": False, "lead": target_lead, "error": f"{error_prefix}{api_err}", "notice": None, "blocked": None}
         updated_lead = database.update_lead_ai_pitches(lead_id, json.dumps(generated, separators=(",", ":")), db_path=db_path) or raw_lead
-        return {"ok": True, "lead": unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path), "error": None, "notice": None, "blocked": None}
+        hydrated = unpack_audit(updated_lead, include_pitches=True, include_history=False, db_path=db_path)
+        return {"ok": api_err is None, "lead": hydrated, "error": f"{error_prefix}{api_err}" if api_err else None, "notice": fallback_notice, "blocked": None}
     except GeminiAPIError as exc:
         return {"ok": False, "lead": target_lead, "error": f"{error_prefix}{exc}", "notice": None, "blocked": None}
     except Exception:
@@ -2082,7 +2110,7 @@ def get_email_confirm_modal(
             error_prefix="AI pitch auto-generation skipped; ",
         )
         unpacked = res["lead"]
-        auto_ai_warning = res["error"]
+        auto_ai_warning = res["error"] or res["notice"]
 
     presets = _build_email_presets(unpacked)
     active_preset_key = req_preset if req_preset in presets else ("ai_email" if "ai_email" in presets else "manual")
@@ -2146,7 +2174,7 @@ def post_email_modal_regenerate_ai(
         busy_msg="AI pitch generation is already in progress. Please wait until it finishes.",
         error_prefix="AI pitch generation failed: ",
     )
-    unpacked, generated_ok, auto_ai_warning = res["lead"], res["ok"], res["error"]
+    unpacked, generated_ok, auto_ai_warning = res["lead"], res["ok"], (res["error"] or res["notice"])
 
     presets = _build_email_presets(unpacked)
     if generated_ok and "ai_email" in presets:

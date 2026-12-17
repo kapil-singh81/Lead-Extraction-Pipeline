@@ -71,7 +71,7 @@ class _MockLocator:
         return None
 
 
-def _make_feed_card(*, name, maps_url, inner_text, website_href, phone_text="(214) 555-0199", badge_text="", on_click=None):
+def _make_feed_card(*, name, maps_url, inner_text, website_href, phone_text="(214) 555-0199", badge_text="", on_click=None, review_count_hidden=False):
     card = MagicMock()
     card.get_attribute = AsyncMock(side_effect=lambda k: maps_url if k == "href" else (name if k == "aria-label" else None))
     card.inner_text = AsyncMock(return_value=inner_text)
@@ -119,7 +119,7 @@ def _make_feed_card(*, name, maps_url, inner_text, website_href, phone_text="(21
         if "star" in sel:
             return _MockLocator([rating_elem])
         if "UY7F9" in sel or "review" in sel:
-            return _MockLocator([review_elem])
+            return _MockLocator([] if review_count_hidden else [review_elem])
         if "authority" in sel or "data-tooltip='Open website'" in sel or "Website" in sel:
             return _MockLocator([web_elem] if website_href else [])
         if "UsdlK" in sel or "Phone" in sel:
@@ -141,6 +141,8 @@ def _make_feed_card(*, name, maps_url, inner_text, website_href, phone_text="(21
     ("3.8 (1,500)", 1500),
     ("1,240 reviews", 1240),
     ("4.8 · 35 Reviews · Roofing Contractor", 35),
+    ("4.4 (1.2K)", 1200),
+    ("2.5K reviews", 2500),
     ("1 review", 1),
     ("", 0),
     (None, 0),
@@ -373,7 +375,62 @@ def test_probe_page_leak_guard_and_browser_launch_behavior(fresh_db):
         mock_page.locator.side_effect = loc_side
         cfg = {"scraper_c1": {"selectors": {}, "default_phone_prefix": "+1"}, "app": {"db_path": fresh_db, "target_country": "US"}, "auditor": {"mobile_user_agent": "TestUA"}}
         await c1_scraper.extract_single_result(mock_page, "leak guard query", cfg)
-        assert mock_probe.close.called and database.get_lead_by_id(1, db_path=fresh_db)["review_count"] == 0
+        assert mock_probe.close.called and database.get_lead_by_id(1, db_path=fresh_db)["review_count"] is None
+        assert c1_scraper._resolve_stored_review_count(0.0, 0) == 0
+        assert c1_scraper._resolve_stored_review_count(4.4, 0) is None
+        assert c1_scraper._resolve_stored_review_count(4.4, 320) == 320
+
+        # Limited-view detection triggers warning + stats_out flags across >=3 hidden-review rated cards
+        metrics = {}
+        assert c1_scraper._dedup_or_save_lead(
+            run_id=None, place_id="lv_0", business_name="Zero Stars", niche="school", city="Delhi",
+            target_country="IN", maps_url="https://maps.google.com/?cid=0", rating=0.0,
+            review_count=c1_scraper._resolve_stored_review_count(0.0, 0), clean_domain="z.in", website_url="https://z.in",
+            phone=None, clean_phone=None, lead_origin="c1_google_maps", query="q", maps_sponsored=0, social_links={}, db_path=fresh_db,
+        ) is True
+        assert database.get_lead_by_id(2, db_path=fresh_db)["review_count"] == 0
+
+        # Database init_db migration converts legacy impossible rating>0 + review_count=0 rows to NULL
+        with database.get_connection(fresh_db) as conn:
+            conn.execute(
+                "INSERT INTO leads (place_id, business_name, rating, review_count) VALUES ('lv_legacy', 'Legacy Zero', 4.6, 0)"
+            )
+        database.init_db(fresh_db)
+        with database.get_connection(fresh_db) as conn:
+            row_mig = conn.execute("SELECT review_count FROM leads WHERE place_id = 'lv_legacy'").fetchone()
+            assert row_mig["review_count"] is None
+
+        # Limited-view behavioral detector flags 3+ hidden-review rated cards in stats_out
+        lv_cards = [
+            _make_feed_card(name=f"LV School {i}", maps_url=f"https://www.google.com/maps/place/LV{i}/data=!1s0x1:0x{i+10}", inner_text=f"LV School {i}\n4.8\nNo reviews", website_href=f"https://lv{i}.in", phone_text=f"+91981100000{i}", review_count_hidden=True)
+            for i in range(1, 4)
+        ]
+        lv_feed = MagicMock(count=AsyncMock(return_value=1), is_visible=AsyncMock(return_value=True))
+        lv_end = MagicMock(count=AsyncMock(return_value=1), is_visible=AsyncMock(return_value=True))
+        lv_probe = MagicMock(is_closed=MagicMock(return_value=False), close=AsyncMock(), set_extra_http_headers=AsyncMock(), goto=AsyncMock(), wait_for_timeout=AsyncMock(), inner_text=AsyncMock(return_value="No reviews"))
+        lv_ctx = MagicMock(new_page=AsyncMock(return_value=lv_probe))
+        lv_page = MagicMock(context=lv_ctx, goto=AsyncMock(), wait_for_selector=AsyncMock(), wait_for_timeout=AsyncMock(), evaluate=AsyncMock(), keyboard=MagicMock(press=AsyncMock()))
+        lv_cfg = load_repo_config()
+        lv_cfg["app"]["db_path"] = fresh_db
+        lv_cfg["scraper_c1"]["scroll_delay_min_ms"] = 1
+        lv_cfg["scraper_c1"]["scroll_delay_max_ms"] = 1
+
+        def lv_loc(sel):
+            if sel == lv_cfg["scraper_c1"]["selectors"]["feed_container"]:
+                return _MockLocator([lv_feed])
+            if sel == lv_cfg["scraper_c1"]["selectors"]["listing_card"]:
+                return _MockLocator(lv_cards)
+            if "end of the list" in sel or "HlvSq" in sel:
+                return _MockLocator([lv_end])
+            return _MockLocator([])
+
+        lv_page.locator.side_effect = lv_loc
+        lv_stats = {}
+        assert await c1_scraper.scrape_single_query(lv_page, "schools Delhi IN", lv_cfg, stats_out=lv_stats) == 3
+        assert lv_stats["rated_leads"] == 3 and lv_stats["hidden_reviews"] == 3 and lv_stats["limited_view_suspected"] is True
+        with database.get_connection(fresh_db) as conn:
+            lv_vals = [r[0] for r in conn.execute("SELECT review_count FROM leads WHERE business_name LIKE 'LV School%'").fetchall()]
+            assert lv_vals == [None, None, None]
 
         # Channel fallback vs profile lock error propagation
         mock_chrom = MagicMock(launch_persistent_context=AsyncMock(side_effect=[Exception("distribution 'chrome' is not found"), mock_ctx]))

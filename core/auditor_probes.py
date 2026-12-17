@@ -328,10 +328,78 @@ V4_SUBPAGE_METRICS_JS = r"""(cfg) => {""" + _JS_SHARED_FORM_CREDIT + r"""
 }"""
 
 
+_AD_NOISE_SUBSTRINGS: Tuple[str, ...] = (
+    "googlesyndication.com",
+    "adsbygoogle",
+    "/pagead/id",
+    "instream/ad_status.js",
+)
+_LEGACY_UNSPECIFIC_GOOGLE_ADS_SIGNALS = frozenset({"googleads.g.doubleclick.net/pagead", "google.com/pagead"})
+
+
+def _registrable_host(host: str) -> str:
+    parts = [p for p in str(host or "").strip().lower().split(".") if p]
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in {"co", "org", "ac", "gov", "edu", "net", "com", "in", "uk", "au"}:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:]) if len(parts) >= 2 else ".".join(parts)
+
+
+def is_first_party_ad_frame(frame_url: Optional[str], target_url: str, current_url: Optional[str] = None) -> bool:
+    """Returns True for main-frame/same-site requests; False for third-party embeds (e.g., YouTube iframes)."""
+    raw_frame = str(frame_url or "").strip()
+    if not raw_frame or raw_frame.startswith("about:") or not raw_frame.startswith(("http://", "https://")):
+        return True
+    frame_host = _extract_host(raw_frame)
+    if not frame_host:
+        return True
+    frame_reg = _registrable_host(frame_host)
+    for ref in (target_url, current_url):
+        ref_host = _extract_host(str(ref or "").strip())
+        if ref_host and (_registrable_host(ref_host) == frame_reg or frame_host == ref_host):
+            return True
+    return False
+
+
+def filter_verified_ad_signals(ad_dict: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Filters out legacy unspecific doubleclick/pagead-only noise while keeping verified paid ad signals."""
+    if not isinstance(ad_dict, dict) or not ad_dict:
+        return {}
+    raw_signals = ad_dict.get("signals")
+    signals: Dict[str, List[str]] = {}
+    if isinstance(raw_signals, dict):
+        for plat, items in raw_signals.items():
+            pkey = str(plat or "").strip().lower()
+            if not pkey or not isinstance(items, list):
+                continue
+            cleaned = [str(x).strip() for x in items if str(x).strip()]
+            if pkey == "google_ads" and cleaned and all(tok in _LEGACY_UNSPECIFIC_GOOGLE_ADS_SIGNALS for tok in cleaned):
+                continue
+            if cleaned:
+                signals[pkey] = cleaned
+    raw_platforms = ad_dict.get("platforms")
+    if isinstance(raw_platforms, list):
+        platforms = [str(p).strip().lower() for p in raw_platforms if str(p).strip()]
+        if isinstance(raw_signals, dict):
+            platforms = [p for p in platforms if not (p == "google_ads" and "google_ads" not in signals)]
+    else:
+        platforms = list(signals.keys())
+    out: Dict[str, Any] = {}
+    if platforms:
+        out["platforms"] = platforms
+    if signals:
+        out["signals"] = signals
+    for k in ("google_ads", "meta_pixel", "bing_ads", "tiktok_pixel"):
+        if k in ad_dict and ad_dict[k] and not (k == "google_ads" and isinstance(raw_signals, dict) and "google_ads" not in signals):
+            out[k] = ad_dict[k]
+    return out
+
+
 def match_ad_tracker(request_url: str, ad_trackers_cfg: Optional[Dict[str, List[str]]] = None) -> Optional[Tuple[str, str]]:
     if not request_url:
         return None
     url_lower = request_url.lower()
+    if any(noise in url_lower for noise in _AD_NOISE_SUBSTRINGS):
+        return None
     for platform, patterns in (ad_trackers_cfg if ad_trackers_cfg is not None else DEFAULT_AD_TRACKERS).items():
         if isinstance(patterns, list):
             for pat in (str(p).strip() for p in patterns):
@@ -341,7 +409,52 @@ def match_ad_tracker(request_url: str, ad_trackers_cfg: Optional[Dict[str, List[
 
 
 def format_ad_signals_json(matched_signals: Dict[str, Set[str]]) -> str:
-    return json.dumps({"platforms": sorted(matched_signals.keys()), "signals": {k: sorted(v) for k, v in sorted(matched_signals.items())}}, separators=(",", ":"))
+    raw = {"platforms": sorted(matched_signals.keys()), "signals": {k: sorted(v) for k, v in sorted(matched_signals.items())}}
+    verified = filter_verified_ad_signals(raw)
+    return json.dumps(
+        {
+            "platforms": sorted(verified.get("platforms") or []),
+            "signals": {k: sorted(v) for k, v in sorted((verified.get("signals") or {}).items())},
+        },
+        separators=(",", ":"),
+    )
+
+
+def scrub_stale_ad_signals_db(db_path: Optional[str] = None) -> int:
+    """Filters unspecific legacy ad signals already persisted in leads.ad_signals_json."""
+    from core import database
+
+    updated = 0
+    conn = database.get_connection(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, ad_signals_json FROM leads WHERE ad_signals_json IS NOT NULL AND TRIM(ad_signals_json) != ''"
+        ).fetchall()
+        with conn:
+            for row in rows:
+                lid = row["id"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+                raw_str = row["ad_signals_json"] if isinstance(row, dict) or hasattr(row, "keys") else row[1]
+                try:
+                    parsed = json.loads(raw_str)
+                except Exception:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                verified = filter_verified_ad_signals(parsed)
+                if sorted(parsed.get("platforms") or []) == sorted(verified.get("platforms") or []):
+                    continue
+                cleaned_str = json.dumps(
+                    {
+                        "platforms": sorted(verified.get("platforms") or []),
+                        "signals": {k: sorted(v) for k, v in sorted((verified.get("signals") or {}).items())},
+                    },
+                    separators=(",", ":"),
+                )
+                conn.execute("UPDATE leads SET ad_signals_json = ? WHERE id = ?", (cleaned_str, int(lid)))
+                updated += 1
+    finally:
+        conn.close()
+    return updated
 
 
 def detect_tech_stack_and_agency(html: Any, footer_text: Any, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

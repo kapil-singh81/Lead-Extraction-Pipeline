@@ -129,13 +129,41 @@ def test_grounded_copy_validator_all_9_diagnoses_and_parser(base_cfg):
             assert not p["initial_dm_sms"].rstrip().endswith(sender)
             assert "in austin" not in (p["initial_email"]["subject"] + p["initial_email"]["body"]).lower()
             assert "http://" not in p["initial_email"]["body"].lower()
+            assert "apexdental.com" not in (p["initial_email"]["body"] + p["initial_dm_sms"]).lower()
             assert v4_outreach.validate_and_clean_v4_pitch(p, e, base_cfg, channel_mode=mode)["valid"] is True
+            combined_fb = (p["initial_email"]["subject"] + " " + p["initial_email"]["body"] + " " + p["initial_dm_sms"]).lower()
+            for forced_noun in ("on chrome", "on safari", "on iphone", "in chrome", "iphone view"):
+                assert forced_noun not in combined_fb
 
-    # Prompt & parser + Maps-ads evidence signal integration
-    ads_ev = v4_outreach.extract_v4_evidence_packet({"business_name": "Lone Star HVAC", "city": "Dallas TX", "maps_sponsored": 1, "website_url": "https://lonestar.com", "review_count": 90, "lead_lane": "lane_conversion_fix", "opportunity_diagnosis": "paid_ad_conversion_leak"}, base_cfg)
+    # Prompt & parser + Maps-ads evidence signal integration + plain-English non-technical guards
+    ads_ev = v4_outreach.extract_v4_evidence_packet({"business_name": "Lone Star HVAC", "city": "Dallas TX", "maps_sponsored": 1, "website_url": "https://lonestar.com", "tech_stack": "WordPress/Elementor", "review_count": 90, "lead_lane": "lane_conversion_fix", "opportunity_diagnosis": "paid_ad_conversion_leak", "conversion_probe_json": json.dumps({"dead_cta": True, "after_hours_capture_present": True})}, base_cfg)
     prompt = v4_outreach.build_v4_outreach_prompt(ads_ev, channel_mode="email_first", config=base_cfg)
     assert ads_ev["verified_facts"]["has_active_paid_ads"] is True and "has_active_paid_ads=True" in prompt and "DO NOT CLAIM" in prompt
     assert "80-90 words" in prompt and "50-60 words" in prompt
+    assert "picture it" not in prompt.lower() and "iphone" not in prompt.lower() and "safari" not in prompt.lower()
+    assert "tech_stack:" not in prompt and "WordPress/Elementor" not in prompt and "after_hours_capture_present" not in prompt
+    assert "7th-Grade Level" in prompt and "Business Outcomes First" in prompt and "Anti-Spam First Message Rule" in prompt
+    spam_reasons = " | ".join(v4_outreach.validate_and_clean_v4_pitch({
+        "initial_email": {"subject": "Quick note", "subject_options": ["Quick note", "Ad note", "Video note"], "body": "Check www.lonestar.com — I attached the mockup for you.\n\nBest,\nKapil"},
+        "initial_dm_sms": "See attached video at www.lonestar.com right now.",
+        "followup_1": "Second detail spotted helps get more inquiries.",
+        "followup_2": "Happy to share anytime.\n\nBest,\nKapil",
+    }, ads_ev, base_cfg)["reasons"])
+    assert "raw_url_forbidden:initial_email.body" in spam_reasons and "attachment_claim_forbidden:initial_email.body" in spam_reasons and "attachment_claim_forbidden:initial_dm_sms" in spam_reasons
+
+    jargon_pitch = {
+        "initial_email": {
+            "subject": "Note on your website",
+            "subject_options": ["Note on your website", "Quick ad check", "60s video note"],
+            "body": "Visitors hit a broken primary call-to-action link on your WordPress setup even with your after hours capture active, creating a friction point.\n\nBest,\nKapil",
+        },
+        "initial_dm_sms": "Clicking your ad shows a friction point on your WordPress setup with call-to-action and after hours capture.",
+        "followup_1": "Your CTA and OTA still leak bookings.",
+        "followup_2": "Happy to send anytime.\n\nBest,\nKapil",
+    }
+    j_reasons = " | ".join(v4_outreach.validate_and_clean_v4_pitch(jargon_pitch, ads_ev, base_cfg)["reasons"])
+    for tok in ("WordPress", "call-to-action", "after hours capture", "friction point", "CTA", "OTA"):
+        assert f"dev_jargon:" in j_reasons and tok in j_reasons
     parsed = v4_outreach.parse_v4_gemini_pitch_response(json.dumps({"subject": "Quick note on apexdental.com booking", "subject_options": ["Quick note on apexdental.com booking", "Alt 2", "Alt 3"], "initial_email_body": clean_body, "initial_dm_sms": clean_dm, "followup_1": "Second detail on apexdental.com helps hesitant patients inquire.", "followup_2": "Keeping that clip saved for anytime timing fits.\n\nBest,\nKapil"}), _sample_lead_for_diag("broken_booking_or_intake"), config=base_cfg)
     assert parsed["approach_used"] == "v4_broken_booking_or_intake_teardown" and parsed["initial_email"]["body"].endswith(str(base_cfg["v4_outreach"]["sender_name"]).strip())
     assert v4_outreach.parse_v4_gemini_pitch_response("not json", ev, base_cfg) is None
@@ -199,6 +227,98 @@ def test_gemini_cascade_validation_fallback_and_generate_ai_wiring(base_cfg, mon
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=30: FakeHTTPResponse(gemini_envelope({"subject": "Re: Hi", "subject_options": ["Re: Hi", "B", "C"], "initial_email_body": "Your LCP and DOM on iPhone hurt apexdental.com.", "initial_dm_sms": "Bad DOM", "followup_1": "x", "followup_2": "y"})))
     res_fb = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
     assert res_fb["blocked"] is False and res_fb["source"] == "deterministic_v4_fallback" and res_fb["validation_fallback_reasons"]
+
+    # Concise real-world Gemini output (~68w email, ~42w DM) succeeds without falling back
+    concise_email = (
+        "On Safari, clicking book on apexdental.com sends ready patients straight to booking.com instead of keeping inquiries on your own site. "
+        "Paying third-party fees on patients already searching your clinic adds up every month. "
+        "I recorded a 60-second screen clip showing how direct capture fits on your page. Want me to send it?\n\nBest,\nKapil"
+    )
+    concise_dm = (
+        "On Safari, tapping book on apexdental.com routes ready guests to booking.com instead of confirming directly on your site. "
+        "I recorded a 60-second clip showing how direct capture fits right on your homepage. Want a look?"
+    )
+    v4_outreach.reset_gemini_key_cooldowns()
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=30: FakeHTTPResponse(gemini_envelope({
+        "subject": "Booking button sends guests to booking.com",
+        "subject_options": ["Booking button sends guests to booking.com", "Direct bookings on apexdental.com", "60s booking teardown"],
+        "initial_email_body": concise_email,
+        "initial_dm_sms": concise_dm,
+        "followup_1": "Second thing noticed on apexdental.com: adding a quick callback form captures after-hours inquiries directly. Happy to share that clip?",
+        "followup_2": "Keeping that recording saved on my end in case timing works better later.\n\nBest,\nKapil",
+    })))
+    res_concise = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
+    assert res_concise["source"] == "gemini_v4" and res_concise["model_used"] == "gemini-3.5-flash-lite"
+
+    # Transient parse/validation slip on attempt 1 triggers 1 repair retry and succeeds as gemini_v4
+    v4_outreach.reset_gemini_key_cooldowns()
+    retry_attempts = []
+
+    def fake_retry_urlopen(req, timeout=30):
+        retry_attempts.append(req.full_url)
+        if len(retry_attempts) == 1:
+            return FakeHTTPResponse(gemini_envelope({
+                "subject": "Booking note for apexdental.com",
+                "subject_options": ["Booking note for apexdental.com"],  # < 3 options triggers parse failure
+                "initial_email_body": concise_email,
+                "initial_dm_sms": concise_dm,
+                "followup_1": "Second detail on apexdental.com captures after-hours inquiries.",
+                "followup_2": "Keeping that recording saved if useful later.\n\nBest,\nKapil",
+            }))
+        return FakeHTTPResponse(gemini_envelope({
+            "subject": "Booking button sends guests to booking.com",
+            "subject_options": ["Booking button sends guests to booking.com", "Direct bookings on apexdental.com", "60s booking teardown"],
+            "initial_email_body": concise_email,
+            "initial_dm_sms": concise_dm,
+            "followup_1": "Second thing noticed on apexdental.com: adding a quick callback form captures after-hours inquiries directly. Happy to share that clip?",
+            "followup_2": "Keeping that recording saved on my end in case timing works better later.\n\nBest,\nKapil",
+        }))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_retry_urlopen)
+    res_retried = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
+    assert res_retried["source"] == "gemini_v4" and len(retry_attempts) == 2
+
+    # Missing API keys surfaces explicit no_gemini_api_keys reason
+    clear_gemini_env(monkeypatch)
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: [])
+    res_nokey = v4_outreach.generate_v4_outreach(lead, base_cfg, require_contact=False)
+    assert res_nokey["source"] == "deterministic_v4_fallback" and "no_gemini_api_keys" in res_nokey["validation_fallback_reasons"]
+
+    # Explicit model_override HTTP 404 fails fast with exact HTTP 404 error detail (no blind cascade)
+    v4_outreach.reset_gemini_key_cooldowns()
+    monkeypatch.setattr(v4_outreach, "load_gemini_api_keys", lambda c: ["fake-key-1"])
+    seen_404_models = []
+
+    def fake_404_urlopen(req, timeout=30):
+        seen_404_models.append((req.full_url, timeout))
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_404_urlopen)
+    res_404 = v4_outreach.generate_ai_pitches_for_lead(lead, base_cfg, preferred_model="gemini-nonexistent", require_contact=False)
+    assert res_404["source"] == "deterministic_v4_fallback"
+    assert len(seen_404_models) == 1
+    assert "404" in str(res_404.get("error_detail") or "")
+
+    # Shared wall-clock deadline clamps urlopen timeout and caps total time across Attempt 1 + Retry
+    v4_outreach.reset_gemini_key_cooldowns()
+    clock_now = [100.0]
+    seen_timeouts = []
+    monkeypatch.setattr(v4_outreach.time, "monotonic", lambda: clock_now[0])
+
+    def fake_slow_validation_urlopen(req, timeout=30):
+        seen_timeouts.append(timeout)
+        clock_now[0] += 18.0  # Simulate slow 18s first response on a 25s total budget
+        return FakeHTTPResponse(gemini_envelope({
+            "subject": "Re: Bad subject", "subject_options": ["Re: Bad subject", "B", "C"],
+            "initial_email_body": "Your LCP and DOM on iPhone hurt apexdental.com.",
+            "initial_dm_sms": "Bad DOM", "followup_1": "x", "followup_2": "y",
+        }))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_slow_validation_urlopen)
+    budget_cfg = {**base_cfg, "v4_outreach": {**base_cfg["v4_outreach"], "timeout_sec": 10, "max_total_sec": 25}}
+    res_budget = v4_outreach.generate_v4_outreach(lead, budget_cfg, require_contact=False)
+    assert res_budget["source"] == "deterministic_v4_fallback"
+    assert len(seen_timeouts) == 2 and seen_timeouts[0] <= 10.0 and seen_timeouts[1] <= 7.5
 
 
 def test_smtp_account_loading_validation_send_and_safety(tmp_path, fresh_db, base_cfg, monkeypatch):

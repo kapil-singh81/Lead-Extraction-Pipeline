@@ -5,6 +5,7 @@ core/v4_classifier.py - Unified v4 Lead Sanitization, 5-Lane Router, Multiplicat
 import copy
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -200,11 +201,16 @@ def get_v4_classifier_cfg(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _has_active_paid_ads(lead: Dict[str, Any], audit_dict: Dict[str, Any]) -> bool:
+    from core.auditor_probes import filter_verified_ad_signals
+
     if bool(lead.get("maps_sponsored")) or bool(audit_dict.get("maps_sponsored")):
         return True
+    raw_primary = lead.get("ad_signals_json")
+    raw_sources = (raw_primary,) if str(raw_primary or "").strip() else (audit_dict.get("ad_signals_json"),)
     return any(
-        ad and (ad.get("platforms") or ad.get("signals") or any(ad.get(k) for k in ("google_ads", "meta_pixel", "bing_ads", "tiktok_pixel")))
-        for raw in (lead.get("ad_signals_json"), audit_dict.get("ad_signals_json"))
+        (filtered := filter_verified_ad_signals(ad))
+        and (filtered.get("platforms") or filtered.get("signals") or any(filtered.get(k) for k in ("google_ads", "meta_pixel", "bing_ads", "tiktok_pixel")))
+        for raw in raw_sources
         if (ad := safe_parse_json_dict(raw))
     )
 
@@ -379,13 +385,23 @@ def score_commercial_viability(lead: Dict[str, Any], audit_dict: Dict[str, Any],
     rating = _first_num([ld.get("rating"), aud.get("rating")], float, 0.0)
     contact_eligible = bool(lane.get("contact_eligible"))
     ch = str(lane.get("contact_channel") or "none").strip().lower()
+    review_pts = next((pts for t, pts in _REVIEW_TIERS if reviews >= t), 0.0) if reviews > 0 else (12.0 if rating >= 3.5 else 0.0)
+    unrated_baseline = 20.0 if (reviews == 0 and rating == 0.0 and contact_eligible) else 0.0
     total = (
-        next((pts for t, pts in _REVIEW_TIERS if reviews >= t), 0.0)
+        review_pts
         + next((pts for t, pts in _RATING_TIERS if rating >= t), 0.0)
         + (22.0 if _has_active_paid_ads(ld, aud) else 0.0)
         + ((20.0 if ch == "email" else (16.0 if ch == "mobile_whatsapp" else 0.0)) if contact_eligible else 0.0)
+        + unrated_baseline
     )
+    if not contact_eligible and total == 0.0 and any(sanitize_text(ld.get(k)) for k in ("website_url", "clean_phone", "phone", "form_url", "facebook_url", "instagram_url")):
+        total = 16.0
     return _clamp_score(total if contact_eligible else min(total, 40.0))
+
+
+_FLAW_VISUAL_PENALTIES: Tuple[Tuple[str, float], ...] = (
+    ("mobile_broken", 16.0), ("missing_viewport", 12.0), ("slow_load", 10.0), ("heavy_page", 8.0), ("excessive_dom", 8.0),
+)
 
 
 def score_visual_luxury_gap(lead: Dict[str, Any], audit_dict: Dict[str, Any], lane_info: Dict[str, Any], config: Optional[Dict[str, Any]] = None, _signals: Optional[Dict[str, Any]] = None) -> float:
@@ -402,10 +418,17 @@ def score_visual_luxury_gap(lead: Dict[str, Any], audit_dict: Dict[str, Any], la
 
     tech_low = str(ld.get("tech_stack") or aud.get("tech_stack") or "").strip().lower()
     legacy_builders = {str(b).strip().lower() for b in (get_v4_classifier_cfg(config).get("legacy_builders") or ("Wix", "GoDaddy Builder", "Weebly", "Blogger")) if str(b).strip()}
-    total = (28.0 if tech_low and tech_low in legacy_builders else (10.0 if tech_low.startswith("wordpress") else 0.0)) + sum(w for _, _, w in hits) + (8.0 if aud.get("heavy_media_slow_load") else 0.0)
-    if not sig["biz_blob"]:
-        total += min(50.0, _first_num([ld.get("redesign_score"), aud.get("redesign_score")], float, 0.0) * 0.6)
-    return _clamp_score(min(75.0, total))
+    flaw_codes = {str(c).strip().lower() for c in (aud.get("flaw_codes") or ld.get("flaw_codes") or ()) if str(c or "").strip()}
+    flaw_pts = min(28.0, sum(pts for code, pts in _FLAW_VISUAL_PENALTIES if code in flaw_codes))
+    redesign_pts = min(32.0, _first_num([ld.get("redesign_score"), aud.get("redesign_score")], float, 0.0) * 0.4)
+    total = (
+        (32.0 if tech_low and tech_low in legacy_builders else (12.0 if tech_low.startswith("wordpress") else 0.0))
+        + sum(w for _, _, w in hits)
+        + (10.0 if aud.get("heavy_media_slow_load") else 0.0)
+        + flaw_pts
+        + redesign_pts
+    )
+    return _clamp_score(min(85.0, total))
 
 
 def score_conversion_flow_pain(lead: Dict[str, Any], audit_dict: Dict[str, Any], lane_info: Dict[str, Any], config: Optional[Dict[str, Any]] = None, _signals: Optional[Dict[str, Any]] = None) -> float:
@@ -498,16 +521,44 @@ def evaluate_v4_classification(lead: Dict[str, Any], config: Optional[Dict[str, 
         industry_key = inferred if inferred and inferred != "other" else "default"
 
     w = _get_industry_weights(industry_key, cfg)
-    weighted_pain = _clamp_score(w["visual"] * axis_scores["visual_luxury_gap"] + w["conversion"] * axis_scores["conversion_flow_pain"] + w["trust"] * axis_scores["industry_trust_gap"])
+    has_trust_eval = (
+        axis_scores["industry_trust_gap"] > 0.0
+        or bool(sig["proof"].get("missing_proofs"))
+        or bool(sig["visual"].get("missing_trust_signals"))
+    )
+    eff_w = dict(w)
+    if not has_trust_eval and industry_key in ("default", "other", "") and (w["visual"] + w["conversion"]) > 0.0:
+        vc_sum = w["visual"] + w["conversion"]
+        eff_w = {"visual": round(w["visual"] / vc_sum, 6), "conversion": round(w["conversion"] / vc_sum, 6), "trust": 0.0}
+    active_weighted_avg = (
+        eff_w["visual"] * axis_scores["visual_luxury_gap"]
+        + eff_w["conversion"] * axis_scores["conversion_flow_pain"]
+        + eff_w["trust"] * axis_scores["industry_trust_gap"]
+    )
+    lane_name = lane_info["lead_lane"]
+    if lane_name == "lane_prime_rebuild":
+        lane_primary = axis_scores["visual_luxury_gap"]
+    elif lane_name == "lane_conversion_fix":
+        lane_primary = max(axis_scores["conversion_flow_pain"], axis_scores["industry_trust_gap"])
+    else:
+        lane_primary = active_weighted_avg
+    weighted_pain = _clamp_score(0.45 * lane_primary + 0.55 * active_weighted_avg)
     if lane_info["is_top10_eligible_lane"]:
-        score = round(axis_scores["commercial_viability"] * (weighted_pain / 100.0), 2)
-    elif lane_info["lead_lane"] == "lane_no_site_or_broken":
-        weighted_pain, score = 75.0, round(axis_scores["commercial_viability"] * 0.75, 2)
+        if axis_scores["commercial_viability"] > 0.0 and weighted_pain > 0.0:
+            raw_score = math.sqrt(axis_scores["commercial_viability"] * weighted_pain)
+            if lane_name == "lane_prime_rebuild":
+                raw_score += 6.0
+            score = _clamp_score(raw_score)
+        else:
+            score = 0.0
+    elif lane_name == "lane_no_site_or_broken":
+        weighted_pain = 65.0
+        score = _clamp_score(math.sqrt(axis_scores["commercial_viability"] * weighted_pain)) if axis_scores["commercial_viability"] > 0.0 else 0.0
     else:
         score = 0.0
 
     breakdown = {
-        "lane_reason": lane_info["lane_reason"], "industry_key": industry_key, "weights_used": w, "axes": axis_scores,
+        "lane_reason": lane_info["lane_reason"], "industry_key": industry_key, "weights_used": eff_w, "axes": axis_scores,
         "weighted_business_pain": weighted_pain, "contact_eligible": lane_info["contact_eligible"],
         "contact_channel": lane_info["contact_channel"], "is_top10_eligible_lane": lane_info["is_top10_eligible_lane"],
         "is_separate_outreach_lane": lane_info["is_separate_outreach_lane"],
@@ -560,8 +611,10 @@ def classify_lead_v4(lead: Dict[str, Any], audit_data: Dict[str, Any], config: O
         aud.setdefault("is_whatsapp_active", True)
         aud.setdefault("whatsapp_source", "india_direct")
 
-    has_contact = any(bool(ch) for ch in (dm_email, generic_email, clean_phone if phone_ok else None, form_url, fb_url, ig_url))
+    has_contact = any(bool(ch) for ch in (dm_email, generic_email, clean_phone if phone_ok else None, wa_url, form_url, fb_url, ig_url))
     _attach_v4_fields(ld, aud, cfg)
+    v4_lane = str(aud.get("lead_lane") or "").strip()
+    v4_diag = str(aud.get("opportunity_diagnosis") or "").strip()
     v4_score = round(max(0.0, float(aud.get("deal_opportunity_score") or 0.0)), 2)
     ch_label = "Email" if (dm_email or generic_email) else ("WhatsApp" if wa_url else ("Phone" if phone_ok else ("Social" if (fb_url or ig_url) else "Web Form")))
     flaw_codes = aud.get("flaw_codes", []) or []
@@ -572,9 +625,18 @@ def classify_lead_v4(lead: Dict[str, Any], audit_data: Dict[str, Any], config: O
         return ("outreach_ready", f"No Website ({ch_label} Available)", v4_score) if has_contact else ("missing_info", "No Website & No Actionable Contact", 0.0)
     if "render_incomplete" in flaw_codes:
         return "missing_info", "Render Incomplete / Unrendered Shell (Manual Check Required)", 0.0
-    if not flaw_codes and not aud.get("failed_major_test", 0):
+    if v4_lane == "lane_quarantine_blocked":
+        conf_tag = str(aud.get("audit_confidence") or ld.get("audit_confidence") or "blocked").strip()
+        return "missing_info", f"Audit Quarantined ({conf_tag})", 0.0
+    has_v4_opportunity = v4_lane in {"lane_prime_rebuild", "lane_conversion_fix", "lane_no_site_or_broken"}
+    if not flaw_codes and not aud.get("failed_major_test", 0) and not has_v4_opportunity:
         return "disqualified", "Healthy Website (No Conversion Opportunity)", 0.0
-    return ("outreach_ready", f"{'Host Security Gated' if 'bot_challenge_gated' in flaw_codes else 'Flawed Site'} ({ch_label} Available)", v4_score) if has_contact else ("missing_info", "Opportunity Detected (Missing Actionable Contact)", 0.0)
+    site_tag = (
+        "Host Security Gated"
+        if "bot_challenge_gated" in flaw_codes
+        else ("Flawed Site" if (flaw_codes or aud.get("failed_major_test", 0)) else (v4_diag.replace("_", " ").title() if v4_diag else "Conversion Opportunity"))
+    )
+    return ("outreach_ready", f"{site_tag} ({ch_label} Available)", v4_score) if has_contact else ("missing_info", "Opportunity Detected (Missing Actionable Contact)", 0.0)
 
 
 def reclassify_single_lead_v4(lead: Dict[str, Any], config: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
@@ -583,11 +645,36 @@ def reclassify_single_lead_v4(lead: Dict[str, Any], config: Dict[str, Any], db_p
         for k in ("lead_lane", "deal_opportunity_score", "opportunity_diagnosis", "fault_confidence", "v4_score_breakdown_json"):
             lead[k] = res[k]
         if lead.get("id") is not None:
-            database.update_lead_v4_classification(int(lead["id"]), res, db_path=db_path)
+            lid = int(lead["id"])
+            database.update_lead_v4_classification(lid, res, db_path=db_path)
+            is_stale_auto_healthy_dq = (
+                str(lead.get("status") or "").strip().lower() == "disqualified"
+                and str(lead.get("status_reason") or "").strip().lower() == "healthy website (no conversion opportunity)"
+                and res.get("lead_lane") in {"lane_prime_rebuild", "lane_conversion_fix", "lane_no_site_or_broken"}
+                and float(res.get("deal_opportunity_score") or 0.0) > 0.0
+            )
+            if is_stale_auto_healthy_dq:
+                audit_obj = {**safe_parse_json_dict(lead.get("audit_json")), "audit_completed": True}
+                new_status, new_reason, new_score = classify_lead_v4(lead, audit_obj, config)
+                if new_status != "disqualified":
+                    lead["status"], lead["status_reason"], lead["priority_score"] = new_status, new_reason, new_score
+                    conn = database.get_connection(db_path)
+                    try:
+                        with conn:
+                            conn.execute(
+                                "UPDATE leads SET status = ?, status_reason = ?, priority_score = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                (new_status, new_reason, new_score, lid),
+                            )
+                    finally:
+                        conn.close()
     return res
 
 
 _TERMINAL_CUTOFF_STATUSES = "('contacted', 'replied', 'bounced', 'opted_out', 'disqualified', 'won', 'closed_won', 'lost', 'closed_lost', 'deferred')"
+_PROTECTED_TERMINAL_SQL = (
+    f"(LOWER(COALESCE(status, '')) IN {_TERMINAL_CUTOFF_STATUSES} "
+    "AND NOT (LOWER(COALESCE(status, '')) = 'disqualified' AND LOWER(TRIM(COALESCE(status_reason, ''))) = 'healthy website (no conversion opportunity)'))"
+)
 
 
 def persist_v4_top_n_partition(db_path: Optional[str], partition: Dict[str, List[Dict[str, Any]]]) -> None:
@@ -598,7 +685,7 @@ def persist_v4_top_n_partition(db_path: Optional[str], partition: Dict[str, List
             for lead in (partition.get("selected") or []):
                 if (lid := lead.get("id")) is not None:
                     conn.execute(
-                        f"UPDATE leads SET is_top10_selected = 1, status = CASE WHEN LOWER(COALESCE(status, '')) IN {_TERMINAL_CUTOFF_STATUSES} THEN status ELSE 'outreach_ready' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        f"UPDATE leads SET is_top10_selected = 1, status = CASE WHEN {_PROTECTED_TERMINAL_SQL} THEN status ELSE 'outreach_ready' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (int(lid),),
                     )
             for lead in (partition.get("separate_outreach") or []) + (partition.get("quarantined") or []):
@@ -607,7 +694,7 @@ def persist_v4_top_n_partition(db_path: Optional[str], partition: Dict[str, List
             for lead in (partition.get("deprioritized") or []):
                 if (lid := lead.get("id")) is not None:
                     conn.execute(
-                        f"UPDATE leads SET is_top10_selected = 0, status = CASE WHEN LOWER(COALESCE(status, '')) IN {_TERMINAL_CUTOFF_STATUSES} THEN status ELSE 'deprioritized_cutoff' END, status_reason = COALESCE(NULLIF(TRIM(status_reason), ''), 'Did not clear Top-N cutoff'), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        f"UPDATE leads SET is_top10_selected = 0, status = CASE WHEN {_PROTECTED_TERMINAL_SQL} THEN status ELSE 'deprioritized_cutoff' END, status_reason = CASE WHEN {_PROTECTED_TERMINAL_SQL} THEN status_reason WHEN LOWER(TRIM(COALESCE(status_reason, ''))) = 'healthy website (no conversion opportunity)' OR NULLIF(TRIM(COALESCE(status_reason, '')), '') IS NULL THEN 'Did not clear Top-N cutoff' ELSE status_reason END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (int(lid),),
                     )
     finally:
@@ -624,12 +711,16 @@ def _resolve_batch_top_n(config: Optional[Dict[str, Any]], db_path: Optional[str
             raw = source.get("top_n_cutoff")
             return int(raw) if raw is not None and int(raw) > 0 else None
     orches = cfg.get("orchestrators") if isinstance(cfg.get("orchestrators"), dict) else {}
+    raw_db_low = str(db_path or "").lower()
     norm_parts = {p.lower() for p in os.path.normpath(str(db_path)).split(os.sep)} if db_path else set()
-    if "normal" in norm_parts and "test_30day" not in norm_parts and "top_n_cutoff" in (orches.get("normal") or {}):
-        raw = (orches.get("normal") or {}).get("top_n_cutoff")
-        return int(raw) if raw is not None and int(raw) > 0 else None
-    raw_30 = (orches.get("test_30day") or {}).get("top_n_cutoff", 10)
-    return int(raw_30) if raw_30 is not None and int(raw_30) > 0 else None
+    if "test_30day" in norm_parts or "test_30day.db" in raw_db_low:
+        raw_30 = (orches.get("test_30day") or {}).get("top_n_cutoff", 10)
+        return int(raw_30) if raw_30 is not None and int(raw_30) > 0 else None
+    if "sandboxes" in norm_parts and "real_world_qa" in orches:
+        raw_qa = (orches.get("real_world_qa") or {}).get("top_n_cutoff")
+        return int(raw_qa) if raw_qa is not None and int(raw_qa) > 0 else None
+    raw_norm = (orches.get("normal") or {}).get("top_n_cutoff")
+    return int(raw_norm) if raw_norm is not None and int(raw_norm) > 0 else None
 
 
 def reclassify_leads_v4_batch(leads: List[Dict[str, Any]], config: Dict[str, Any], db_path: Optional[str] = None, top_n: Optional[int] = None) -> Dict[str, int]:

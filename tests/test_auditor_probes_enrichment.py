@@ -125,7 +125,7 @@ async def test_playwright_dom_agency_lead_capture_and_embed_precision(base_cfg):
             await browser.close()
 
 
-def test_ad_trackers_json_ld_bing_redirect_and_socials(base_cfg):
+def test_ad_trackers_json_ld_bing_redirect_and_socials(base_cfg, fresh_db):
     # Ad tracker matching & dedup
     ad_cfg = base_cfg["v3_evidence"]["ad_trackers"]
     matched = {}
@@ -145,6 +145,36 @@ def test_ad_trackers_json_ld_bing_redirect_and_socials(base_cfg):
     payload = json.loads(auditor_probes.format_ad_signals_json(matched))
     assert payload["platforms"] == ["bing_ads", "google_ads", "meta_pixel", "tiktok_pixel"]
     assert auditor_probes.match_ad_tracker("https://connect.facebook.net/en_US/sdk.js", ad_cfg) is None
+    # Reject YouTube embed telemetry & publisher AdSense noise while keeping real Google Ads tags
+    for noise_url in (
+        "https://googleads.g.doubleclick.net/pagead/id",
+        "https://googleads.g.doubleclick.net/pagead/id?slf_rd=1",
+        "https://static.doubleclick.net/instream/ad_status.js",
+        "https://www.google.com/pagead/js/adsbygoogle.js",
+    ):
+        assert auditor_probes.match_ad_tracker(noise_url, ad_cfg) is None
+    for real_ad_url in (
+        "https://www.googleadservices.com/ccm/conversion/18465240867/",
+        "https://www.google.com/pagead/1p-conversion/18465240867/",
+        "https://www.google.com/pagead/1p-user-list/11465659284/",
+    ):
+        hit = auditor_probes.match_ad_tracker(real_ad_url, ad_cfg)
+        assert hit is not None and hit[0] == "google_ads"
+    # Reject requests originating from third-party embed iframes (e.g. YouTube)
+    assert auditor_probes.is_first_party_ad_frame("https://www.youtube.com/embed/t09b6V4nryk", "https://dpsvasantkunj.com") is False
+    assert auditor_probes.is_first_party_ad_frame("https://www.dpsvasantkunj.com/admissions", "https://dpsvasantkunj.com") is True
+    assert auditor_probes.is_first_party_ad_frame("", "https://dpsvasantkunj.com") is True
+
+    # format_ad_signals_json strips legacy unspecific googleads noise at write time & scrub_stale_ad_signals_db cleans DB rows
+    unspecific_only = json.loads(auditor_probes.format_ad_signals_json({"google_ads": {"googleads.g.doubleclick.net/pagead"}}))
+    assert unspecific_only == {"platforms": [], "signals": {}}
+    lid_stale = database.insert_lead({
+        "place_id": "stale_ad_1", "business_name": "Stale Ads School", "website_url": "https://stale.in",
+        "ad_signals_json": json.dumps({"platforms": ["google_ads"], "signals": {"google_ads": ["googleads.g.doubleclick.net/pagead"]}}),
+    }, db_path=fresh_db)
+    assert auditor_probes.scrub_stale_ad_signals_db(fresh_db) == 1
+    assert json.loads(database.get_lead_by_id(lid_stale, db_path=fresh_db)["ad_signals_json"]) == {"platforms": [], "signals": {}}
+    assert auditor_probes.scrub_stale_ad_signals_db(fresh_db) == 0
 
     # JSON-LD mailto normalization
     html_ld = '<script type="application/ld+json">{"@type":"LocalBusiness","email":"mailto:Owner%20Bob@ApexRoofingTX.com?subject=Hi","contactPoint":[{"email":"mailto:support@apexroofingtx.com?body=1"}]}</script>'

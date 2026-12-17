@@ -11,7 +11,7 @@
          data-domain="{{ (q_lead.clean_domain | default(q_lead.website_url) | default('')) | lower }}"
          data-niche="{{ q_lead.niche | default('') | lower }}"
          data-rating="{{ q_lead.rating | default(0) }}"
-         data-reviews="{{ q_lead.review_count | default(0) }}"
+         data-reviews="{{ q_lead.review_count if q_lead.review_count is not none else 0 }}"
          data-whatsapp="{% if q_lead.whatsapp_url %}true{% else %}false{% endif %}"
          data-flaws="{% if q_lead.audit and q_lead.audit.flaw_codes %}{{ q_lead.audit.flaw_codes | join(' ') | lower }}{% endif %} {% if q_lead.audit and q_lead.audit.flaw_labels %}{{ q_lead.audit.flaw_labels | join(' ') | lower }}{% endif %} {{ q_lead.status_reason | default('') | lower }}"
          data-search="{{ q_lead.id }} {{ q_lead.business_name | lower }} {{ q_lead.city | default('') | lower }} {{ (q_lead.clean_phone | default(q_lead.phone) | default('')) | lower }} {{ (q_lead.clean_domain | default(q_lead.website_url) | default('')) | lower }} {{ q_lead.niche | default('') | lower }} {% if q_lead.audit and q_lead.audit.flaw_labels %}{{ q_lead.audit.flaw_labels | join(' ') | lower }}{% endif %} {{ q_lead.status_reason | default('') | lower }}"
@@ -33,7 +33,7 @@
           <span class="v4-tile-lane-badge lane-{{ q_lead.lead_lane }}">{{ q_lead.v4_lane_label }}</span>
         {% endif %}
         {% if q_lead.rating and q_lead.rating > 0 %}
-          <span class="tile-rating">★ {{ "%.1f"|format(q_lead.rating) }} ({{ q_lead.review_count | default(0) }})</span>
+          <span class="tile-rating">★ {{ "%.1f"|format(q_lead.rating) }} ({% if q_lead.review_count is not none %}{{ q_lead.review_count }}{% else %}hidden{% endif %})</span>
           <span class="tile-dot">•</span>
         {% endif %}
         <span class="tile-city">📍 {{ q_lead.city | default('US') }}</span>

@@ -73,19 +73,26 @@ _STEALTH_INIT_JS = """
 """
 
 
+def _parse_compact_review_num(raw_num: str, suffix: Optional[str]) -> int:
+    val = float(raw_num.replace(",", ""))
+    mult = {"k": 1000, "m": 1000000}.get((suffix or "").strip().lower(), 1)
+    return int(round(val * mult))
+
+
 def extract_review_count_from_text(text: str) -> int:
-    """Extracts review count while avoiding US phone area codes like (214)."""
+    """Extracts review count (including 1.2K/2M compact forms) while avoiding US phone area codes."""
     if not text:
         return 0
+    cleaned = re.sub(r"(?:\+?1[\s.-]?)?\(\d{3}\)\s*\d{3}[\s.-]\d{4}", " ", text)
     for pattern, target in (
-        (r"\b([0-9,]+)\s*reviews?\b", text),
-        (r"(?<!\+)\b[1-5](?:\.\d)?\s*\(([0-9,]+)\)(?!\s*\d{3}[\s.-]\d{4})", text),
-        (r"\(([0-9,]+)\)(?!\s*\d{3}[\s.-]\d{4})", re.sub(r"(?:\+?1[\s.-]?)?\(\d{3}\)\s*\d{3}[\s.-]\d{4}", " ", text)),
+        (r"\b([0-9,]+(?:\.[0-9]+)?)\s*([KM])?\s*reviews?\b", text),
+        (r"(?<!\+)\b[1-5](?:\.\d)?\s*\(([0-9,]+(?:\.[0-9]+)?)\s*([KM])?\)(?!\s*\d{3}[\s.-]\d{4})", text),
+        (r"\(([0-9,]+(?:\.[0-9]+)?)\s*([KM])?\)(?!\s*\d{3}[\s.-]\d{4})", cleaned),
     ):
         m = re.search(pattern, target, flags=re.IGNORECASE)
         if m:
             try:
-                return int(m.group(1).replace(",", ""))
+                return _parse_compact_review_num(m.group(1), m.group(2))
             except ValueError:
                 pass
     return 0
@@ -293,6 +300,19 @@ async def handle_consent(page: Page, selectors: dict) -> None:
             continue
 
 
+_DEFAULT_REVIEW_COUNT_SEL = (
+    "span.UY7F9, button[aria-label*='reviews' i], button[aria-label*='review' i], "
+    "[role='tab'][aria-label*='reviews' i], span[aria-label*='reviews' i], span[aria-label*='review' i]"
+)
+
+
+def _resolve_stored_review_count(rating: float, review_count: int) -> Optional[int]:
+    """Stores NULL when Maps hides review count on a rated listing instead of faking 0."""
+    if review_count and review_count > 0:
+        return int(review_count)
+    return None if (rating or 0.0) > 0.0 else 0
+
+
 async def _extract_rating_from_scope(scope, rating_sel: str) -> float:
     elem = scope.locator(rating_sel).first
     if await elem.count() > 0:
@@ -305,12 +325,24 @@ async def _extract_rating_from_scope(scope, rating_sel: str) -> float:
     return 0.0
 
 
-async def _extract_review_count_from_scope(scope, rev_sel: str) -> int:
+async def _extract_review_count_from_scope(
+    scope, rev_sel: str, rating_aria_sel: str = "span[role='img'][aria-label*='stars'], span[aria-label*='stars']"
+) -> int:
     elem = scope.locator(rev_sel).first
     if await elem.count() > 0:
         rev_text = (await elem.get_attribute("aria-label")) or (await elem.inner_text())
-        if m := re.search(r"([0-9,]+)", rev_text):
-            return int(m.group(1).replace(",", ""))
+        if m := re.search(r"([0-9,]+(?:\.[0-9]+)?)\s*([KM])?", rev_text or "", flags=re.IGNORECASE):
+            try:
+                return _parse_compact_review_num(m.group(1), m.group(2))
+            except ValueError:
+                pass
+    if rating_aria_sel:
+        r_elem = scope.locator(rating_aria_sel).first
+        if await r_elem.count() > 0:
+            aria = (await r_elem.get_attribute("aria-label")) or ""
+            cnt = extract_review_count_from_text(aria)
+            if cnt > 0:
+                return cnt
     return 0
 
 
@@ -372,7 +404,7 @@ async def _extract_links_from_locator(locator, excluded_domains: List[str], soci
 def _dedup_or_save_lead(
     *,
     run_id: Optional[int], place_id: str, business_name: str, niche: str, city: str,
-    target_country: str, maps_url: Optional[str], rating: float, review_count: int,
+    target_country: str, maps_url: Optional[str], rating: float, review_count: Optional[int],
     clean_domain: Optional[str], website_url: Optional[str], phone: Optional[str],
     clean_phone: Optional[str], lead_origin: str, query: str, maps_sponsored: int,
     social_links: Dict[str, Optional[str]], db_path: str, match_reason_out: Optional[List[str]] = None,
@@ -430,12 +462,20 @@ async def extract_single_result(
         pass
 
     maps_url = page.url
-    rating = await _extract_rating_from_scope(page, selectors.get("rating_aria", "span[role='img'][aria-label*='stars'], span[aria-label*='stars']"))
-    review_count = await _extract_review_count_from_scope(page, selectors.get("review_count", "span.UY7F9, span[aria-label*='reviews'], span[aria-label*='review']"))
+    rating_aria_sel = selectors.get("rating_aria", "span[role='img'][aria-label*='stars'], span[aria-label*='stars']")
+    rating = await _extract_rating_from_scope(page, rating_aria_sel)
+    review_count = await _extract_review_count_from_scope(
+        page,
+        selectors.get("review_count", _DEFAULT_REVIEW_COUNT_SEL),
+        rating_aria_sel,
+    )
     if review_count == 0:
         review_count = extract_review_count_from_text(await page.inner_text("body"))
     if rating > 0 and review_count == 0:
         review_count = await _probe_mobile_review_count(page, maps_url, config)
+    stored_review_count = _resolve_stored_review_count(rating, review_count)
+    if rating > 0 and stored_review_count is None:
+        logging.warning(f"[MAPS LIMITED VIEW] Single-result '{business_name}' has rating={rating} but review count is hidden; saving review_count=NULL.")
 
     social_links: Dict[str, Optional[str]] = {}
     website_url, clean_domain = await _extract_links_from_locator(
@@ -451,7 +491,7 @@ async def extract_single_result(
 
     if not _dedup_or_save_lead(
         run_id=run_id, place_id=place_id, business_name=business_name, niche=niche, city=city,
-        target_country=target_country, maps_url=maps_url, rating=rating, review_count=review_count,
+        target_country=target_country, maps_url=maps_url, rating=rating, review_count=stored_review_count,
         clean_domain=clean_domain, website_url=website_url, phone=phone, clean_phone=clean_phone,
         lead_origin=scraper_cfg.get("lead_origin", "c1_google_maps"), query=query,
         maps_sponsored=maps_sponsored, social_links=social_links, db_path=db_path,
@@ -679,7 +719,17 @@ async def _extract_detail_pane_for_card(
             if rating == 0:
                 rating = await _extract_rating_from_scope(detail_pane, "span[role='img'][aria-label*='stars'], span[aria-label*='stars']")
             if review_count == 0:
-                review_count = extract_review_count_from_text(await detail_pane.inner_text())
+                rev_sel = selectors.get("review_count", _DEFAULT_REVIEW_COUNT_SEL)
+                if rating > 0:
+                    try:
+                        await detail_pane.locator(rev_sel).first.wait_for(state="attached", timeout=350)
+                    except Exception:
+                        pass
+                review_count = await _extract_review_count_from_scope(
+                    detail_pane,
+                    rev_sel,
+                    "span[role='img'][aria-label*='stars'], span[aria-label*='stars']",
+                ) or extract_review_count_from_text(await detail_pane.inner_text())
             if not website_url:
                 website_url, clean_domain = await _extract_links_from_locator(detail_pane.locator(auth_sel), excluded_domains, social_links, check_all=True)
             try:
@@ -765,7 +815,7 @@ async def _process_feed_card(
         return True, False
 
     rating = await _extract_rating_from_scope(card, selectors["rating_aria"])
-    review_count = await _extract_review_count_from_scope(card, selectors["review_count"]) or extract_review_count_from_text(await card.inner_text())
+    review_count = await _extract_review_count_from_scope(card, selectors["review_count"], selectors["rating_aria"]) or extract_review_count_from_text(await card.inner_text())
     social_links: Dict[str, Optional[str]] = {}
     website_url, clean_domain = await _extract_links_from_locator(card.locator(selectors["website_button"]), excluded_domains, social_links)
 
@@ -796,6 +846,24 @@ async def _process_feed_card(
         )
     if rating > 0 and review_count == 0:
         review_count = await _probe_mobile_review_count(page, maps_url, config)
+    stored_review_count = _resolve_stored_review_count(rating, review_count)
+    if rating > 0:
+        _record_metric("rated_leads")
+        if stored_review_count is None:
+            _record_metric("hidden_reviews")
+            if (
+                card_metrics is not None
+                and not card_metrics.get("limited_view_warned")
+                and card_metrics.get("hidden_reviews", 0) >= 3
+                and (card_metrics["hidden_reviews"] / max(1, card_metrics.get("rated_leads", 1))) >= 0.5
+            ):
+                card_metrics["limited_view_warned"] = 1
+                card_metrics["limited_view_suspected"] = 1
+                logging.warning(
+                    f"[MAPS LIMITED VIEW] {card_metrics['hidden_reviews']}/{card_metrics['rated_leads']} rated listings hid their review count "
+                    "(saving review_count=NULL instead of 0). Sign in to a Google account inside Chrome profile "
+                    f"'{scraper_cfg.get('user_data_dir', 'data/chrome_lead_profile')}' (use_profile=True) for full review counts."
+                )
 
     clean_phone = clean_phone_number(phone, phone_prefix)
     place_id = get_or_derive_place_id(maps_url, business_name, city, clean_phone)
@@ -804,7 +872,7 @@ async def _process_feed_card(
     skip_reason: List[str] = []
     if not _dedup_or_save_lead(
         run_id=run_id, place_id=place_id, business_name=business_name, niche=niche, city=city,
-        target_country=target_country, maps_url=maps_url, rating=rating, review_count=review_count,
+        target_country=target_country, maps_url=maps_url, rating=rating, review_count=stored_review_count,
         clean_domain=clean_domain, website_url=website_url, phone=phone, clean_phone=clean_phone,
         lead_origin=scraper_cfg.get("lead_origin", "c1_google_maps"), query=query,
         maps_sponsored=is_sp_final, social_links=social_links, db_path=db_path, match_reason_out=skip_reason,
@@ -943,6 +1011,9 @@ async def scrape_single_query(
             "organic_checked": card_metrics["organic_checked"],
             "dup_skips": card_metrics["dup_skips"],
             "saved": total_saved,
+            "rated_leads": card_metrics.get("rated_leads", 0),
+            "hidden_reviews": card_metrics.get("hidden_reviews", 0),
+            "limited_view_suspected": bool(card_metrics.get("limited_view_suspected")),
         })
     logging.info(f"Completed query '{search_text}'. Total new leads staged: {total_saved}")
     return total_saved
